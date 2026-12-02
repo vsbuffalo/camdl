@@ -1405,6 +1405,7 @@ fn compute_source_group_probs(
     propensities: &[f64],
     is_determ: &[bool],
     sigma_sq_by_tr: &[Option<f64>],
+    shared_driver_by_tr: &[Option<usize>],
     gammas: &[f64],
     gamma_idx: &mut usize,
     n_src: i64,
@@ -1446,8 +1447,12 @@ fn compute_source_group_probs(
         if is_determ[tr_idx] { continue; }
 
         let per_capita = rate / n_src as f64;
-        let effective = if sigma_sq_by_tr[tr_idx].is_some() {
-            // Consume one gamma per overdispersed transition — same order as step_one.
+        let effective = if let Some(d_idx) = shared_driver_by_tr[tr_idx] {
+            // Shared environmental driver: read from the fixed prefix
+            // `gammas[0..n_drivers]` without advancing `gamma_idx`.
+            per_capita * gammas[d_idx]
+        } else if sigma_sq_by_tr[tr_idx].is_some() {
+            // Consume one gamma per unshared overdispersed transition — same order as step_one.
             let g = if *gamma_idx < gammas.len() { gammas[*gamma_idx] } else { 1.0 };
             *gamma_idx += 1;
             per_capita * g
@@ -1561,9 +1566,19 @@ pub fn log_transition_density_substep(
         }
     }
 
+    let n_drivers = model.model.noise_drivers.len();
+    if gammas.len() < n_drivers {
+        log::debug!(
+            "log_transition_density_substep: record holds {} gamma multipliers \
+             but model has {n_drivers} shared noise drivers — returning -inf.",
+            gammas.len()
+        );
+        return Ok(f64::NEG_INFINITY);
+    }
+
     let mut log_p = 0.0;
     let mut handled = vec![false; n_tr];
-    let mut gamma_idx = 0;
+    let mut gamma_idx = n_drivers;
 
     // Source-grouped transitions (mirrors step_one's Euler-multinomial).
     // Stage 1: compute effective rates (gamma_idx advances here, same order as step_one).
@@ -1601,13 +1616,27 @@ pub fn log_transition_density_substep(
 
         let (probs, total_rate) = match compute_source_group_probs(
             group, flows, &propensities, &is_determ, &sigma_sq_by_tr,
+            &model.transition_noise_driver,
             gammas, &mut gamma_idx, n_src,
         ) {
             Ok(r) => r,
             Err(neg_inf) => return Ok(neg_inf),
         };
 
-        if total_rate <= RATE_EPSILON || probs.is_empty() { continue; }
+        if total_rate <= RATE_EPSILON || probs.is_empty() {
+            // Every competing exit has zero effective hazard this step (e.g.,
+            // an overdispersed exit drew a gamma multiplier of 0), so any
+            // non-zero flow on a non-deterministic member is impossible, and
+            // all group members must be marked handled so they do not fall
+            // through into the ungrouped inflow loop below.
+            for &tr_idx in group {
+                if !is_determ[tr_idx] && flows[tr_idx] > 0 {
+                    return Ok(f64::NEG_INFINITY);
+                }
+                handled[tr_idx] = true;
+            }
+            continue;
+        }
 
         let n_exit: u64 = probs.iter().map(|&(tr_idx, _)| flows[tr_idx]).sum();
         let density = exit_and_split_log_density(
@@ -1651,9 +1680,15 @@ pub fn log_transition_density_substep(
             if flows[i] != mean.round() as u64 {
                 return Ok(f64::NEG_INFINITY);
             }
+        } else if let Some(d_idx) = model.transition_noise_driver[i] {
+            let eff_mean = mean * gammas[d_idx];
+            if !eff_mean.is_finite() || (eff_mean <= 0.0 && flows[i] > 0) {
+                return Ok(f64::NEG_INFINITY);
+            }
+            log_p += poisson_logpmf(flows[i] as f64, eff_mean);
         } else {
-            // Poisson density (or overdispersed — approximate as Poisson
-            // since ungrouped overdispersed transitions are rare)
+            // Poisson density (or unshared overdispersed — approximate as Poisson
+            // since ungrouped unshared overdispersed transitions are rare)
             log_p += poisson_logpmf(flows[i] as f64, mean);
         }
     }
@@ -1701,8 +1736,15 @@ pub fn fold_gamma_multiplier_log_density_substep(
     per_eval: Option<&[f64]>,
     acc: &mut f64,
 ) -> usize {
-    if gammas.is_empty() {
+    let n_drivers = model.model.noise_drivers.len();
+    if gammas.is_empty() && n_drivers == 0 {
         return 0;
+    }
+    if gammas.len() < n_drivers {
+        // Force the caller's desync check (`consumed != gammas.len()`) to
+        // reject a truncated record (including in `splice_log_ratio` where
+        // `log_transition_density_substep` is skipped at `t == substep`).
+        return n_drivers;
     }
     let n_tr = model.model.transitions.len();
     let mut int_s_local = IntState::new(model.int_local_to_global.len());
@@ -1711,16 +1753,27 @@ pub fn fold_gamma_multiplier_log_density_substep(
     let ctx = EvalCtx {
         model, int_s: &int_s_local, real_s: &real_s_local,
         params, t, dt,
-        projected: None, aux: None, int_float_override: None, per_eval: None,
+        projected: None, aux: None, int_float_override: None, per_eval,
     };
-    let mut consumed = 0usize;
+    // Shared noise drivers live in the fixed prefix `gammas[0..n_drivers]`,
+    // scored once per driver regardless of how many transitions consume them.
+    for d in 0..n_drivers {
+        let sigma_sq = eval_resolved(&model.resolved.noise_driver_sigma_sq[d], &ctx);
+        if sigma_sq > OVERDISP_SIGMA_SQ_FLOOR {
+            *acc += crate::inference::obs_loglik::gamma_multiplier_log_density(
+                dt / sigma_sq, sigma_sq / dt, gammas[d]);
+        }
+    }
+    let mut consumed = n_drivers;
+    if !model.has_unshared_overdispersion {
+        return consumed;
+    }
+    let mut local_props = vec![0.0; n_tr];
+    let _ = eval_propensities(model, &int_s_local, &real_s_local,
+        params, ctx.t, dt, per_eval, &mut local_props);
     for &(src_local, ref group) in &model.source_groups {
         let n_src = counts_before[src_local].max(0);
         if n_src == 0 { continue; }
-        // Recompute propensities for the rate gate (same start-of-step state).
-        let mut local_props = vec![0.0; n_tr];
-        let _ = eval_propensities(model, &int_s_local, &real_s_local,
-            params, ctx.t, dt, per_eval, &mut local_props);
         for &tr_idx in group {
             let rate = local_props[tr_idx];
             if rate <= RATE_EPSILON { continue; }
@@ -1900,7 +1953,9 @@ pub fn complete_data_loglik(
             model, &rec.counts_before, &rec.gammas, params, t, dt_s, per_eval,
             &mut transition_ll,
         );
-        if !rec.gammas.is_empty() && gamma_consumed != rec.gammas.len() {
+        if (!rec.gammas.is_empty() || !model.model.noise_drivers.is_empty())
+            && gamma_consumed != rec.gammas.len()
+        {
             // Unreachable via `td` above, which refuses a state that cannot
             // consume the record. Kept as the divergence detector between that
             // walk and this one.

@@ -45,6 +45,7 @@ let class_name : Expander.name_class -> string = function
   | Name_let_hoisted _      -> "let_hoisted"
   | Name_let_inlined _      -> "let_inlined"
   | Name_forcing            -> "forcing"
+  | Name_noise              -> "noise"
   | Name_time               -> "time"
   | Name_dt                 -> "dt"
   | Name_projected          -> "projected"
@@ -59,6 +60,7 @@ let indexed_class_name : Expander.indexed_name_class -> string = function
   | Indexed_let _        -> "let"
   | Indexed_shaped_let _ -> "shaped_let"
   | Indexed_forcing _    -> "forcing"
+  | Indexed_noise _      -> "noise"
   | Indexed_param        -> "param"
   | Indexed_cell         -> "cell"
 

@@ -78,6 +78,7 @@ let empty_model
     origin_rata_die = None;
     compartments;
     transitions;
+    noise_drivers = [];
     ode_equations;
     time_functions;
     tables;

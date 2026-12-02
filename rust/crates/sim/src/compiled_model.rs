@@ -1479,6 +1479,15 @@ pub struct CompiledModel {
     /// and is a modelling error.
     pub init_depends_on_law: Vec<bool>,
 
+    /// Pre-resolved shared noise driver index per transition (`Some(d)` iff
+    /// `DrawMethod::SharedOverdispersed` naming `model.noise_drivers[d]`).
+    pub transition_noise_driver: Vec<Option<usize>>,
+
+    /// Whether any transition uses independent `DrawMethod::Overdispersed`.
+    /// Gates the per-source-group propensity walk in PGAS gamma-density
+    /// evaluation so pure shared-noise models skip it in O(1).
+    pub has_unshared_overdispersion: bool,
+
     /// Pre-resolved expression trees for all hot-path evaluations.
     pub resolved: ResolvedModel,
 }
@@ -1513,6 +1522,10 @@ pub struct ResolvedModel {
     /// consumed by the PGAS gamma-density gradient via `eval_emitted_grad`. An
     /// empty map means every σ² derivative is zero.
     pub overdispersion_grad: Vec<Option<crate::resolved_expr::ResolvedGradMap>>,
+    /// Per-noise-driver resolved intensity σ², in `model.noise_drivers` order.
+    pub noise_driver_sigma_sq: Vec<ResolvedExpr>,
+    /// Per-noise-driver resolved `∂σ²/∂θ` map, in `model.noise_drivers` order.
+    pub noise_driver_sigma_sq_grad: Vec<crate::resolved_expr::ResolvedGradMap>,
     /// Per-transition resolved rate gradient map, model-param-indexed. Each
     /// entry is a `Grad` expression or a carried `Unsupported` refusal;
     /// consumed by the PGAS transition-density gradient via
@@ -2804,6 +2817,55 @@ impl CompiledModel {
             }
         }
 
+        // Validate and resolve shared environmental noise drivers (`noise {}`).
+        // Checked here in addition to `ir::validate` so direct library callers
+        // that construct `CompiledModel::new` without running `ir::validate`
+        // cannot bypass duplicate-name, unknown-driver, or state-read guards.
+        let mut noise_driver_index: HashMap<String, usize> = HashMap::with_capacity(model.noise_drivers.len());
+        let mut noise_driver_sigma_sq: Vec<ResolvedExpr> = Vec::with_capacity(model.noise_drivers.len());
+        let mut noise_driver_sigma_sq_grad: Vec<crate::resolved_expr::ResolvedGradMap> =
+            Vec::with_capacity(model.noise_drivers.len());
+        for (idx, nd) in model.noise_drivers.iter().enumerate() {
+            if noise_driver_index.insert(nd.name.clone(), idx).is_some() {
+                return Err(SimError::Validation(format!(
+                    "duplicate noise driver name '{}'",
+                    nd.name
+                )));
+            }
+            let resolved_sq = resolve_expr(&nd.sigma_sq, &resolve_ctx)?;
+            if crate::resolved_expr::references_state(&resolved_sq, &resolved_bindings) {
+                return Err(SimError::Validation(format!(
+                    "noise driver '{}': intensity σ² expression references \
+                     compartment state (Pop / PopSum), which is not supported. \
+                     σ² must be a function of parameters, time, and constants only.",
+                    nd.name
+                )));
+            }
+            let resolved_grad = crate::resolved_expr::resolve_grad_map(&nd.sigma_sq_grad, &resolve_ctx)
+                .map_err(|e| SimError::Validation(format!(
+                    "noise driver '{}' sigma_sq_grad: {e}", nd.name
+                )))?;
+            noise_driver_sigma_sq.push(resolved_sq);
+            noise_driver_sigma_sq_grad.push(resolved_grad);
+        }
+
+        let mut transition_noise_driver: Vec<Option<usize>> = Vec::with_capacity(model.transitions.len());
+        for tr in &model.transitions {
+            match &tr.draw_method {
+                ir::transition::DrawMethod::SharedOverdispersed { driver } => {
+                    let &d_idx = noise_driver_index.get(driver).ok_or_else(|| {
+                        SimError::Validation(format!(
+                            "transition '{}' references unknown noise driver '{}'",
+                            tr.name, driver
+                        ))
+                    })?;
+                    transition_noise_driver.push(Some(d_idx));
+                }
+                _ => transition_noise_driver.push(None),
+            }
+        }
+        let has_unshared_overdispersion = overdispersion.iter().any(Option::is_some);
+
         // Resolve each transition's rate gradient map, indexed by model
         // parameter, with `resolve_grad_map`, as the observation and σ²
         // gradients are. It resolves each `Grad` expression, maps the
@@ -2970,6 +3032,8 @@ impl CompiledModel {
             per_eval_bindings: resolved_per_eval_bindings,
             overdispersion,
             overdispersion_grad,
+            noise_driver_sigma_sq,
+            noise_driver_sigma_sq_grad,
             rate_grads_indexed,
             rate_state_grads_indexed,
             ode_derivatives,
@@ -3011,6 +3075,8 @@ impl CompiledModel {
             init_order,
             has_init_law,
             init_depends_on_law,
+            transition_noise_driver,
+            has_unshared_overdispersion,
             resolved,
         })
     }
@@ -3054,7 +3120,13 @@ impl CompiledModel {
     /// Features this model requires from a backend.
     pub fn required_capabilities(&self) -> crate::Capabilities {
         let mut caps = crate::Capabilities::empty();
-        if self.model.transitions.iter().any(|t| matches!(t.draw_method, ir::transition::DrawMethod::Overdispersed { .. })) {
+        if !self.model.noise_drivers.is_empty()
+            || self.model.transitions.iter().any(|t| matches!(
+                t.draw_method,
+                ir::transition::DrawMethod::Overdispersed { .. }
+                    | ir::transition::DrawMethod::SharedOverdispersed { .. }
+            ))
+        {
             caps |= crate::Capabilities::OVERDISPERSION;
         }
         if !self.real_comp_indices.is_empty() {
@@ -3952,6 +4024,7 @@ mod tests {
             origin_rata_die: None,
             compartments: vec![Compartment { name: "S".into(), kind: CompartmentKind::Integer }],
             transitions: vec![],
+            noise_drivers: vec![],
             ode_equations: vec![],
             time_functions: vec![],
             tables: vec![],

@@ -644,6 +644,7 @@
                     "name": { "name": "pop", "kind": "time_input" }
                   }
                 },
+                { "ident": { "name": { "name": "env", "kind": "noise" } } },
                 { "ident": { "name": { "name": "a", "kind": "index_var" } } },
                 { "ident": { "name": { "name": "child", "kind": "level" } } },
                 { "ident": { "name": { "name": "t", "kind": "builtin" } } },
@@ -697,6 +698,7 @@
             { "name": "N", "kind": "definition" },
             { "name": "contact", "kind": "table" },
             { "name": "pop", "kind": "time_input" },
+            { "name": "env", "kind": "noise" },
             { "name": "a", "kind": "index_var" },
             { "name": "child", "kind": "level" },
             { "name": "t", "kind": "builtin" },
@@ -791,6 +793,23 @@
             }
           }
         ],
+        "source_text": "as written"
+      }
+    ],
+    "noise": [
+      {
+        "name": "env",
+        "indices": [ { "in": { "var": "a", "dim": "age" } } ],
+        "kind": "gamma_white_noise",
+        "intensity": {
+          "tree": {
+            "ident": { "name": { "name": "sigma_se", "kind": "parameter" } }
+          },
+          "katex": "x",
+          "katex_loss": [],
+          "reads": [ { "name": "sigma_se", "kind": "parameter" } ]
+        },
+        "expands_to": [ "env_child", "env_adult" ],
         "source_text": "as written"
       }
     ],

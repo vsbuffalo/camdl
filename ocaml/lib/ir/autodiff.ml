@@ -1368,5 +1368,23 @@ let differentiate_overdispersion (transitions : transition list)
             param_names
         in
         { t with draw_method = DrawOverdispersed { sigma_sq; sigma_sq_grad } }
-      | DrawPoisson | DrawDeterministic -> t)
+      | DrawSharedOverdispersed _ | DrawPoisson | DrawDeterministic -> t)
     transitions
+
+(** Differentiate the intensity σ² of every shared {!noise_driver} w.r.t. all
+    parameters, filling [nd_sigma_sq_grad]. Mirrors {!differentiate_overdispersion}. *)
+let differentiate_noise_drivers (drivers : noise_driver list)
+    (param_names : string list) (tfs : time_function list) (tbls : table list)
+    : noise_driver list =
+  List.map
+    (fun (nd : noise_driver) ->
+      let nd_sigma_sq_grad =
+        List.filter_map
+          (fun p ->
+            match obs_deriv_entry (differentiate nd.nd_sigma_sq (WrtParam p) tfs tbls) with
+            | Some de -> Some (p, de)
+            | None -> None)
+          param_names
+      in
+      { nd with nd_sigma_sq_grad })
+    drivers

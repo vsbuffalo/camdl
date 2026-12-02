@@ -1,6 +1,6 @@
 {
-  "ir_version": "0.51",
-  "validated_by": "ocaml-compiler-v0.51",
+  "ir_version": "0.52",
+  "validated_by": "ocaml-compiler-v0.52",
   "model": {
     "name": "spatial_lineage",
     "version": "0.3",

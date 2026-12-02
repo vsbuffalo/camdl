@@ -66,6 +66,7 @@
       "parameters",    PARAMETERS;
       "tables",        TABLES;
       "forcing",       FORCING;
+      "noise",         NOISE;
       "transitions",   TRANSITIONS;
       "via",           VIA;                               (* staged-residence dwell-law clause *)
       "observations",  OBSERVATIONS;

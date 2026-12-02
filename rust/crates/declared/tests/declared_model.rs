@@ -109,6 +109,7 @@ fn small_model() -> DeclaredModel {
         }],
         tables: vec![],
         time_inputs: vec![],
+        noise: vec![],
         timepoints: vec![],
         transitions: vec![TransitionDecl { source_text: Some("infection : S --> I @ beta * S".to_string()),
             name: "infection".into(),

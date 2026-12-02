@@ -57,6 +57,7 @@ type subject = Dim_sites.subject =
   | SForcing     of string   (** A forcing, by expanded name, for its arguments. *)
   | STable       of string   (** A table, for its inline cells. *)
   | SBalance     of string   (** The balance expression, by its target compartment. *)
+  | SNoiseDriver of string   (** A shared noise driver, by expanded name. *)
 
 (** One finding of the checker, before the compiler turns it into a
     located diagnostic. *)

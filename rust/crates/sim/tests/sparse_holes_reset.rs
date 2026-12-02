@@ -71,6 +71,7 @@ fn model(k_per_unit: f64) -> Arc<CompiledModel> {
                 lineage: None,
             },
         ],
+        noise_drivers: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

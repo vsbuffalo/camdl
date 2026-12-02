@@ -1228,6 +1228,7 @@ mod tests {
             origin_rata_die: None,
             compartments: vec![Compartment { name: "S".into(), kind: CompartmentKind::Integer }],
             transitions: vec![],
+            noise_drivers: vec![],
             ode_equations: vec![],
             time_functions: vec![],
             tables: vec![],

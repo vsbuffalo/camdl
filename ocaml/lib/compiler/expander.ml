@@ -279,6 +279,8 @@ type context = {
       (** The [ode] equations. *)
   mutable func_decls      : func_decl list;
       (** The [forcing] declarations. *)
+  mutable noise_decls     : noise_decl list;
+      (** The [noise] declarations (shared environmental drivers). *)
   mutable obs_decls       : obs_decl list;
       (** The [observations] streams. *)
   mutable interv_decls    : intervention_decl list;
@@ -359,6 +361,16 @@ type context = {
       (** The cell names of every indexed parameter, such as [R0_urban]. *)
   mutable func_tbl        : (string, func_decl) Hashtbl.t;
       (** The forcing declarations by name. *)
+  mutable noise_tbl       : (string, noise_decl) Hashtbl.t;
+      (** The [noise] declarations by base name. *)
+  mutable expanded_noise_tbl : (string, unit) Hashtbl.t;
+      (** The expanded names of every declared noise driver. *)
+  mutable used_noise_drivers : (string, unit) Hashtbl.t;
+      (** The expanded names of noise drivers referenced by at least one
+          emitted transition (after [where]-guard filtering). *)
+  mutable emitted_noise   : (string * string list) list;
+      (** Each [noise] declaration base name with the expanded driver names it
+          produced, for {!Declared_emit}. *)
   mutable expanded_comp_tbl  : (string, unit) Hashtbl.t;
       (** The cell names of every compartment, such as [S_urban]. *)
   mutable hoist_memo      : (string, bool) Hashtbl.t;   (* let name -> hoistable? (memoized) *)
@@ -500,6 +512,7 @@ let empty_context ?(source_dir = "") ?(filename = "<input>") () = {
   simulate         = None;
   ode_decls        = [];
   func_decls       = [];
+  noise_decls      = [];
   obs_decls        = [];
   interv_decls     = [];
   output_decl      = None;
@@ -527,6 +540,10 @@ let empty_context ?(source_dir = "") ?(filename = "<input>") () = {
   scalar_param_tbl     = Hashtbl.create 16;
   expanded_param_tbl   = Hashtbl.create 16;
   func_tbl             = Hashtbl.create 16;
+  noise_tbl            = Hashtbl.create 16;
+  expanded_noise_tbl   = Hashtbl.create 16;
+  used_noise_drivers   = Hashtbl.create 16;
+  emitted_noise        = [];
   expanded_comp_tbl    = Hashtbl.create 16;
   hoist_memo           = Hashtbl.create 16;
   hoisted_tbl          = Hashtbl.create 64;
@@ -1429,6 +1446,11 @@ let forcing_loc ctx name =
     ~name_of:(fun (f : func_decl) -> f.fname)
     ~loc_of:(fun f -> f.fspan) name
 
+let noise_loc ctx name =
+  find_decl_loc ctx ~decls:ctx.noise_decls
+    ~name_of:(fun (n : noise_decl) -> n.ndname)
+    ~loc_of:(fun n -> n.ndloc) name
+
 let balance_loc ctx =
   match ctx.balance_decl with
   | Some bd -> diag_loc_of_ast_ctx ctx bd.bspan
@@ -1600,6 +1622,10 @@ let collect_declarations ctx decls =
     | DSimulate sd       -> ctx.simulate <- Some sd
     | DODE odes          -> ctx.ode_decls <- List.rev_append odes ctx.ode_decls
     | DForcing fs        -> ctx.func_decls <- List.rev_append fs ctx.func_decls
+    | DNoise ns          ->
+      List.iter (fun (n : noise_decl) ->
+        check_reserved ctx ~loc:(diag_loc_of_ast_ctx ctx n.ndloc) n.ndname "noise driver") ns;
+      ctx.noise_decls <- List.rev_append ns ctx.noise_decls
     | DObservations obs  -> ctx.obs_decls <- List.rev_append obs ctx.obs_decls
     | DInterventions ivs -> ctx.interv_decls <- List.rev_append ivs ctx.interv_decls
     | DOutput od         -> ctx.output_decl <- Some od
@@ -1622,6 +1648,7 @@ let collect_declarations ctx decls =
   ctx.init_entries   <- List.rev ctx.init_entries;
   ctx.ode_decls      <- List.rev ctx.ode_decls;
   ctx.func_decls     <- List.rev ctx.func_decls;
+  ctx.noise_decls    <- List.rev ctx.noise_decls;
   ctx.obs_decls      <- List.rev ctx.obs_decls;
   ctx.interv_decls   <- List.rev ctx.interv_decls;
   ctx.table_decls    <- List.rev ctx.table_decls;
@@ -2549,18 +2576,20 @@ let lower_via_transitions ctx =
                  in a transition of its own"
                 src tr.trname src src src (List.hd others));
           (match rate with
+           | EFuncCall ("overdispersed", [ ("", _); ("noise", _) ]) -> ()
            | EFuncCall ("overdispersed", _) ->
              refuse t ~code:"E361"
                ~message:(Printf.sprintf
                  "transition '%s' leaves the staged compartment '%s' with \
-                  `overdispersed(...)` noise"
+                  independent `overdispersed(...)` noise"
                  t.trname src)
                ~hint:(Printf.sprintf
                  "'%s' has an Erlang dwell (`via` on '%s'), so this exit is \
-                  expanded to one transition per stage, and the noise \
-                  multiplier is drawn once per transition: the variance of \
-                  the total would depend on the number of stages. Write the \
-                  rate without `overdispersed(...)`"
+                  expanded to one transition per stage, and independent noise \
+                  is drawn once per transition: the variance of the total \
+                  would depend on the number of stages. Declare a shared \
+                  driver in `noise {}` and write `overdispersed(rate, noise = \
+                  <driver>)`, or write the rate without `overdispersed(...)`"
                  src tr.trname)
            | _ -> ())
         | _ -> ()
@@ -2836,6 +2865,8 @@ let lower_via_transitions ctx =
           let rate = match rate with
             | EFuncCall ("deterministic", [ ("", inner) ]) ->
               EFuncCall ("deterministic", [ ("", share inner) ])
+            | EFuncCall ("overdispersed", [ ("", inner); ("noise", drv) ]) ->
+              EFuncCall ("overdispersed", [ ("", share inner); ("noise", drv) ])
             | r -> share r
           in
           { t with
@@ -3408,6 +3439,16 @@ let check_declaration_names ctx =
     List.iter (fun n -> add n "forcing" Diagnostics.no_loc)
       (expand_indexed_decl_names ctx fd.fname dims)
   ) ctx.func_decls;
+  (* Noise drivers — base name + expanded cells over declared indices. *)
+  List.iter (fun (nd : noise_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx nd.ndloc in
+    let dims = List.filter_map (function
+      | IBind (_, d) | IConsec (_, _, d) -> Some d | IComp _ | IStages _ -> None) nd.ndindices in
+    let expanded = expand_indexed_decl_names ctx nd.ndname dims in
+    let names =
+      if dims = [] then expanded else nd.ndname :: expanded in
+    List.iter (fun n -> add n "noise driver" loc) names
+  ) ctx.noise_decls;
   (* Tables — one declaration per table name. *)
   List.iter (fun (td : table_decl) ->
     add td.tname "table" (diag_loc_of_ast_ctx ctx td.tloc)
@@ -3449,7 +3490,7 @@ let check_declaration_names ctx =
         | Some (_, l) -> l | None -> Diagnostics.no_loc in
       Diagnostics.error ctx.diags ~code:"E278" ~loc:primary ~message
         ~hint:"declaration names must be unique across compartments, \
-               parameters, lets, forcings, and tables (including after \
+               parameters, lets, forcings, noise drivers, and tables (including after \
                stratification expansion) — rename or remove one"
         ~related ()
     end
@@ -3486,6 +3527,18 @@ let build_lookup_tables ctx =
   let ft = Hashtbl.create (List.length ctx.func_decls) in
   List.iter (fun (fd : func_decl) -> Hashtbl.replace ft fd.fname fd) ctx.func_decls;
   ctx.func_tbl <- ft;
+  (* noise decls: base name -> decl; expanded names -> unit *)
+  let nt = Hashtbl.create (List.length ctx.noise_decls) in
+  let ent = Hashtbl.create 16 in
+  List.iter (fun (nd : noise_decl) ->
+    Hashtbl.replace nt nd.ndname nd;
+    let dims = List.filter_map (function
+      | IBind (_, d) -> Some d | _ -> None) nd.ndindices in
+    List.iter (fun nm -> Hashtbl.replace ent nm ())
+      (expand_indexed_decl_names ctx nd.ndname dims)
+  ) ctx.noise_decls;
+  ctx.noise_tbl <- nt;
+  ctx.expanded_noise_tbl <- ent;
   (* expanded compartment names: prime the hash table *)
   let ec = Hashtbl.create 64 in
   List.iter (fun n -> Hashtbl.replace ec n ()) (all_expanded_compartments ctx);
@@ -5079,6 +5132,8 @@ type name_class =
       (** Any other [let]: its body is inlined at the use. *)
   | Name_forcing
       (** A forcing / time function. *)
+  | Name_noise
+      (** A declared shared environmental noise driver (base or expanded name). *)
   | Name_time        (** [t] *)
   | Name_dt          (** [dt], the integrator step. *)
   | Name_projected   (** [projected], the observation projection's output. *)
@@ -5124,8 +5179,9 @@ let classify_name ctx ~(obs_aux_cols : string list) ~(suppress_hoist : bool)
     else if let_is_hoistable ctx lb && not suppress_hoist then Name_let_hoisted lb
     else Name_let_inlined lb
   | None ->
-  (* 4. Forcing / time function, then the built-in names. *)
+  (* 4. Forcing / time function, noise driver, then the built-in names. *)
   if Hashtbl.mem ctx.func_tbl name then Name_forcing
+  else if Hashtbl.mem ctx.noise_tbl name || Hashtbl.mem ctx.expanded_noise_tbl name then Name_noise
   else match name with
   | "t"         -> Name_time
   | "dt"        -> Name_dt
@@ -5149,6 +5205,8 @@ type indexed_name_class =
       (** A shaped [let] (a literal with declared dimensions). *)
   | Indexed_forcing of func_decl
       (** A forcing declared with index binders. *)
+  | Indexed_noise of noise_decl
+      (** A shared noise driver declared with index binders. *)
   | Indexed_param
       (** An indexed parameter. *)
   | Indexed_cell
@@ -5171,7 +5229,10 @@ let classify_indexed_name ctx (base_name : string) : indexed_name_class =
     match Hashtbl.find_opt ctx.func_tbl base_name with
     | Some fd when fd.findices <> [] -> Indexed_forcing fd
     | _ ->
-      if is_indexed_param ctx base_name then Indexed_param else Indexed_cell
+      match Hashtbl.find_opt ctx.noise_tbl base_name with
+      | Some nd when nd.ndindices <> [] -> Indexed_noise nd
+      | _ ->
+        if is_indexed_param ctx base_name then Indexed_param else Indexed_cell
 
 (* ── The one-step calendar rule ─────────────────────────────────────────── *)
 
@@ -5661,6 +5722,17 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
                        ~dims:(dims_of_index_bindings fd.findices) items in
          let idx_vals = List.map (index_item_to_str env) items in
          Ir.TimeFunc (String.concat "_" (base_name :: idx_vals)))
+    (* 2d. Indexed noise driver used in an ordinary expression — refused (E389) *)
+    | Indexed_noise _ ->
+      Diagnostics.error ctx.diags ~code:"E389" ~loc:idx_loc
+        ~message:(Printf.sprintf
+          "noise driver '%s' cannot be used as an ordinary expression value"
+          base_name)
+        ~hint:(Printf.sprintf
+          "a declared noise driver can only be passed to `overdispersed(rate, noise = %s[...])`"
+          base_name)
+        ();
+      Ir.Const 0.0
     (* 3. Indexed parameter → resolve index and return Ir.Param of mangled name *)
     | Indexed_param ->
       (let declared =
@@ -6246,6 +6318,8 @@ and resolve_ident_name ctx name ~loc =
        || is_expanded_indexed_param_name ctx name
        || Hashtbl.mem ctx.let_tbl name
        || Hashtbl.mem ctx.func_tbl name
+       || Hashtbl.mem ctx.noise_tbl name
+       || Hashtbl.mem ctx.expanded_noise_tbl name
     then
       Diagnostics.error ctx.diags
         ~code:"E279"
@@ -6300,6 +6374,15 @@ and resolve_ident_name ctx name ~loc =
   | Name_let_inlined lb ->
     note_typed_let ctx lb (normalize_expr (resolve_expr ctx [] lb.lbody))
   | Name_forcing -> Ir.TimeFunc name
+  | Name_noise ->
+    Diagnostics.error ctx.diags ~code:"E389" ~loc
+      ~message:(Printf.sprintf
+        "noise driver '%s' cannot be used as an ordinary expression value" name)
+      ~hint:(Printf.sprintf
+        "a declared noise driver can only be passed to `overdispersed(rate, noise = %s)`"
+        name)
+      ();
+    Ir.Const 0.0
   | Name_time -> Ir.Time
   | Name_dt ->
     (* Runtime integrator step. Has dimension T (same as `t`); the runtime
@@ -7048,17 +7131,19 @@ let binder_stage_copies ctx (tr : transition_decl) env
             src r.res_via src binder src)
     end else begin
       match rate with
-      | EFuncCall ("overdispersed", _) ->
+      | EFuncCall ("overdispersed", args)
+        when (match args with [ ("", _); ("noise", _) ] -> false | _ -> true) ->
         refuse ~code:"E361"
           ~message:(Printf.sprintf
-            "%s leaves the staged compartment '%s' with `overdispersed(...)` noise"
+            "%s leaves the staged compartment '%s' with independent `overdispersed(...)` noise"
             member src)
           ~hint:(Printf.sprintf
             "'%s' has an Erlang dwell (`via` on '%s'), so this exit is expanded \
-             to one transition per stage, and the noise multiplier is drawn \
+             to one transition per stage, and independent noise is drawn \
              once per transition: the variance of the total would depend on \
-             the number of stages. Leave '%s' out of the family with \
-             `where %s != %s`, and write its exit without `overdispersed(...)`"
+             the number of stages. Declare a shared driver in `noise {}` and \
+             write `overdispersed(rate, noise = <driver>)`, or leave '%s' out \
+             of the family with `where %s != %s`"
             src r.res_via src binder src)
       | _ ->
         let stage_var = r.res_stage_dim ^ "_x" in
@@ -7067,6 +7152,8 @@ let binder_stage_copies ctx (tr : transition_decl) env
         let rate = match rate with
           | EFuncCall ("deterministic", [ ("", inner) ]) ->
             EFuncCall ("deterministic", [ ("", share inner) ])
+          | EFuncCall ("overdispersed", [ ("", inner); ("noise", drv) ]) ->
+            EFuncCall ("overdispersed", [ ("", share inner); ("noise", drv) ])
           | e -> share e
         in
         let dest_bases = match tr.trdst with
@@ -7170,6 +7257,230 @@ let written_source ctx ~(family : transition_decl) ~(binder_copy : residence opt
       (List.assoc_opt family.trname ctx.written_rates)
   | None, None -> None
 
+(* ── Shared environmental noise drivers (`noise {}`) ───────────────────────── *)
+
+(* First compartment name read by [e], walking transitively through hoisted
+   `let` bindings ([ctx.hoisted_rev]). Used for E390 so `intensity = N` (a
+   hoisted state-only `let`) is rejected at compile time rather than only at
+   Rust model load. *)
+let first_state_in_ir ctx (e : Ir.expr) : string option =
+  let rec go visiting = function
+    | Ir.Pop c -> Some c
+    | Ir.PopSum (c :: _) -> Some c
+    | Ir.PopSum [] -> None
+    | Ir.BindingRef b when not (List.mem b visiting) ->
+      (match List.assoc_opt b ctx.hoisted_rev with
+       | Some body -> go (b :: visiting) body
+       | None -> None)
+    | Ir.BinOp { left; right; _ } ->
+      (match go visiting left with Some _ as s -> s | None -> go visiting right)
+    | Ir.UnOp { arg; _ } -> go visiting arg
+    | Ir.Cond { pred; then_; else_ } ->
+      (match go visiting pred with
+       | Some _ as s -> s
+       | None ->
+         (match go visiting then_ with Some _ as s -> s | None -> go visiting else_))
+    | Ir.Reduce es | Ir.TableLookup (_, es) ->
+      List.find_map (go visiting) es
+    | Ir.UncheckedDim { inner; _ } -> go visiting inner
+    | Ir.Const _ | Ir.Param _ | Ir.ConstRef _ | Ir.Time | Ir.Dt | Ir.TimeFunc _
+    | Ir.BindingRef _ | Ir.PerEvalRef _ | Ir.Projected | Ir.ObsColumnRef _
+    | Ir.ObsAnchor _ | Ir.ForcingBasis _ | Ir.UnitLiteral _ -> None
+  in
+  go [] e
+
+(* Expand all `noise {}` declarations into IR noise drivers, checking:
+   - only dimension binders (`[g in group]`),
+   - constructor is `gamma_white_noise` (E386),
+   - argument list is exactly `intensity = <expr>` (E387),
+   - resolved intensity reads no compartment state (E390). *)
+let expand_noise_drivers ctx : Ir.noise_driver list =
+  List.concat_map (fun (nd : noise_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx nd.ndloc in
+    (* Check constructor name *)
+    if nd.ndkind <> "gamma_white_noise" then begin
+      Diagnostics.error ctx.diags ~code:"E386" ~loc
+        ~message:(Printf.sprintf
+          "unknown noise process '%s' for driver '%s'" nd.ndkind nd.ndname)
+        ~hint:"the supported noise process is `gamma_white_noise(intensity = <expr>)`"
+        ();
+      []
+    end else
+    (* Check arguments: exactly `intensity = <expr>` *)
+    let intensity_opt = match nd.ndargs with
+      | [ ("intensity", expr) ] -> Some expr
+      | args ->
+        let has_pos = List.exists (fun (k, _) -> k = "") args in
+        Diagnostics.error ctx.diags ~code:"E387" ~loc
+          ~message:(Printf.sprintf
+            "noise driver '%s': `gamma_white_noise` takes a single named \
+             argument `intensity = <expr>`" nd.ndname)
+          ~hint:(if has_pos then
+                   Printf.sprintf
+                     "write `%s : gamma_white_noise(intensity = sigma_sq)` \
+                      (named `intensity =` is required)" nd.ndname
+                 else
+                   Printf.sprintf
+                     "write `%s : gamma_white_noise(intensity = sigma_sq)`"
+                     nd.ndname)
+          ();
+        None
+    in
+    match intensity_opt with
+    | None -> []
+    | Some intensity_expr ->
+      let bad_binder = List.exists (function IBind _ -> false | _ -> true) nd.ndindices in
+      if bad_binder then begin
+        Diagnostics.error ctx.diags ~code:"E387" ~loc
+          ~message:(Printf.sprintf
+            "noise driver '%s' may only be indexed over declared dimensions (`[g in dim]`)"
+            nd.ndname)
+          ~hint:"`compartments`, `consecutive(...)`, and `stages(...)` binders \
+                 are not supported on `noise {}` declarations"
+          ();
+        []
+      end else begin
+        let combos = cartesian_product ~loc nd.ndindices ctx in
+        let emitted = ref [] in
+        let drivers = List.map (fun env ->
+          let parts = name_parts_from_bindings nd.ndindices env in
+          let expanded_name =
+            if parts = [] then nd.ndname
+            else nd.ndname ^ "_" ^ String.concat "_" parts
+          in
+          let sigma_sq = normalize_expr (resolve_expr ctx env intensity_expr) in
+          (match first_state_in_ir ctx sigma_sq with
+           | Some comp ->
+             Diagnostics.error ctx.diags ~code:"E390" ~loc
+               ~message:(Printf.sprintf
+                 "noise driver '%s': intensity expression references \
+                  compartment '%s', which is not supported"
+                 expanded_name comp)
+               ~hint:"a noise driver's intensity must depend only on \
+                      parameters, time, and constants"
+               ()
+           | None -> ());
+          emitted := expanded_name :: !emitted;
+          { Ir.nd_name = expanded_name;
+            Ir.nd_sigma_sq = sigma_sq;
+            Ir.nd_sigma_sq_grad = [] }
+        ) combos in
+        ctx.emitted_noise <- (nd.ndname, List.rev !emitted) :: ctx.emitted_noise;
+        drivers
+      end
+  ) ctx.noise_decls
+
+(* Resolve the `noise = <expr>` argument of `overdispersed(rate, noise = <expr>)`
+   to an expanded noise driver name in `ctx.expanded_noise_tbl`. Emits E388 /
+   E299 / E263 / E332 on invalid references. *)
+let resolve_noise_driver_ref ctx env ~tr_loc (e : expr) : string option =
+  match e with
+  | EIdent (raw_name, l) ->
+    let loc = if l.line > 0 then diag_loc_of_ast_ctx ctx l else tr_loc in
+    let name = Option.value ~default:raw_name (List.assoc_opt raw_name env) in
+    (match Hashtbl.find_opt ctx.noise_tbl name with
+     | Some nd when nd.ndindices <> [] ->
+       let axes = dims_of_index_bindings nd.ndindices in
+       ignore (check_index_arity ctx ~loc ~axes ~kind:"noise driver" ~name
+                 ~declared:(List.length axes) ~provided:0 ());
+       None
+     | Some _ ->
+       Hashtbl.replace ctx.used_noise_drivers name ();
+       Some name
+     | None ->
+       if Hashtbl.mem ctx.expanded_noise_tbl name then begin
+         Hashtbl.replace ctx.used_noise_drivers name ();
+         Some name
+       end else begin
+         Diagnostics.error ctx.diags ~code:"E388" ~loc
+           ~message:(Printf.sprintf
+             "`overdispersed(..., noise = %s)` does not name a declared noise driver"
+             name)
+           ~hint:(Printf.sprintf
+             "declare `%s` in a `noise {}` block, or write `overdispersed(rate, %s)` \
+              without `noise =` for independent per-transition noise" name name)
+           ();
+         None
+       end)
+  | EIndex (raw_name, items, l) ->
+    let loc = if l.line > 0 then diag_loc_of_ast_ctx ctx l else tr_loc in
+    let base_name = Option.value ~default:raw_name (List.assoc_opt raw_name env) in
+    (match Hashtbl.find_opt ctx.noise_tbl base_name with
+     | Some nd ->
+       let axes = dims_of_index_bindings nd.ndindices in
+       if not (check_index_arity ctx ~loc ~kind:"noise driver" ~name:base_name
+                 ~axes ~declared:(List.length axes) ~provided:(List.length items) ())
+       then None
+       else begin
+         let ordered = resolve_index_order ctx ~loc
+                         ~what:(Printf.sprintf "noise driver '%s'" base_name)
+                         ~dims:axes items in
+         let idx_vals = List.map (index_item_to_str env) ordered in
+         let concrete = String.concat "_" (base_name :: idx_vals) in
+         if Hashtbl.mem ctx.expanded_noise_tbl concrete then begin
+           Hashtbl.replace ctx.used_noise_drivers concrete ();
+           Some concrete
+         end else begin
+           (* Report unknown level cleanly against the declared axes *)
+           Diagnostics.error ctx.diags ~code:"E263" ~loc
+             ~message:(Printf.sprintf
+               "noise driver '%s': index [%s] does not match any level of [%s]"
+               base_name (String.concat ", " idx_vals) (String.concat ", " axes))
+             ();
+           None
+         end
+       end
+     | None ->
+       Diagnostics.error ctx.diags ~code:"E388" ~loc
+         ~message:(Printf.sprintf
+           "`overdispersed(..., noise = %s[...])`: '%s' is not a declared noise driver"
+           base_name base_name)
+         ~hint:(Printf.sprintf
+           "declare `%s[...]` in a `noise {}` block, or pass an intensity expression \
+            positionally (`overdispersed(rate, %s[...])`) for independent noise"
+           base_name base_name)
+         ();
+       None)
+  | _ ->
+    Diagnostics.error ctx.diags ~code:"E388" ~loc:tr_loc
+      ~message:"`overdispersed(..., noise = ...)` expects a declared noise driver name"
+      ~hint:"declare a driver in `noise { env : gamma_white_noise(intensity = sigma) }` \
+             and write `overdispersed(rate, noise = env)`"
+      ();
+    None
+
+(* Check whether an AST expression directly references a declared noise driver
+   (for producing a targeted E389 fix-it when a user passes a driver positionally
+   as `overdispersed(rate, env)` instead of `overdispersed(rate, noise = env)`). *)
+let direct_noise_driver_name ctx env = function
+  | EIdent (raw_name, _) ->
+    let name = Option.value ~default:raw_name (List.assoc_opt raw_name env) in
+    if Hashtbl.mem ctx.noise_tbl name || Hashtbl.mem ctx.expanded_noise_tbl name
+    then Some name else None
+  | EIndex (raw_name, _, _) ->
+    let base = Option.value ~default:raw_name (List.assoc_opt raw_name env) in
+    if Hashtbl.mem ctx.noise_tbl base then Some (base ^ "[...]") else None
+  | _ -> None
+
+let is_noise_driver_used ctx name =
+  Hashtbl.mem ctx.used_noise_drivers name
+
+let unused_noise_warnings ctx (drivers : Ir.noise_driver list) : Diagnostics.diagnostic list =
+  List.filter_map (fun (nd : Ir.noise_driver) ->
+    if Hashtbl.mem ctx.used_noise_drivers nd.nd_name then None
+    else
+      Some (Diagnostics.mk_warning
+        ~code:"W204"
+        ~loc:(noise_loc ctx nd.nd_name)
+        ~message:(Printf.sprintf
+          "noise driver '%s' is declared but never referenced by any transition"
+          nd.nd_name)
+        ~hint:"remove the unused declaration or pass `noise = ...` to an \
+               `overdispersed(...)` transition (unused drivers are omitted \
+               from the compiled IR)"
+        ())
+  ) drivers
+
 let expand_transitions_counted ctx =
   let filtered = ref 0 in
   let expanded = List.concat_map (fun tr ->
@@ -7211,10 +7522,11 @@ let expand_transitions_counted ctx =
            fall through to the final `DrawPoisson` arm would give a pure
            Poisson draw with no diagnostic, and inference under the wrong
            noise model gives biased posteriors. *)
+        let tr_loc = diag_loc_of_ast_ctx ctx tr.trloc in
         let validate_draw_shape name args n_expected shape_hint =
           Diagnostics.error ctx.diags
             ~code:"E260"
-            ~loc:Diagnostics.no_loc
+            ~loc:tr_loc
             ~message:(Printf.sprintf
               "%s() takes %d positional argument%s: %s"
               name n_expected
@@ -7224,17 +7536,33 @@ let expand_transitions_counted ctx =
               (List.length args)
               (if List.length args = 1 then "" else "s")
               (if List.exists (fun (k, _) -> k <> "") args
-               then " (keyword args not supported here — use positional)"
+               then " (only `noise = <driver>` is accepted as a keyword argument on `overdispersed`)"
                else ""))
             ()
         in
         let raw_rate, draw_method = match rate_expr with
+          | EFuncCall ("overdispersed", [("", inner); ("noise", drv_expr)]) ->
+            (match resolve_noise_driver_ref ctx env ~tr_loc drv_expr with
+             | Some driver -> (inner, Ir.DrawSharedOverdispersed { driver })
+             | None        -> (inner, Ir.DrawPoisson))
           | EFuncCall ("overdispersed", [("", inner); ("", var)]) ->
-            let resolved_var = normalize_expr (resolve_expr ctx env var) in
-            (inner, Ir.DrawOverdispersed { sigma_sq = resolved_var; sigma_sq_grad = [] })
+            (match direct_noise_driver_name ctx env var with
+             | Some dname ->
+               Diagnostics.error ctx.diags ~code:"E389" ~loc:tr_loc
+                 ~message:(Printf.sprintf
+                   "noise driver '%s' passed positionally to `overdispersed(...)`"
+                   dname)
+                 ~hint:(Printf.sprintf
+                   "use the explicit keyword argument: `overdispersed(rate, noise = %s)`"
+                   dname)
+                 ();
+               (inner, Ir.DrawPoisson)
+             | None ->
+               let resolved_var = normalize_expr (resolve_expr ctx env var) in
+               (inner, Ir.DrawOverdispersed { sigma_sq = resolved_var; sigma_sq_grad = [] }))
           | EFuncCall ("overdispersed", args) ->
             validate_draw_shape "overdispersed" args 2
-              "overdispersed(rate, sigma_squared)";
+              "overdispersed(rate, sigma_squared) or overdispersed(rate, noise = driver)";
             (rate_expr, Ir.DrawPoisson)
           | EFuncCall ("deterministic", [("", inner)]) ->
             (inner, Ir.DrawDeterministic)
@@ -8994,6 +9322,8 @@ let build_doc_index ctx : Ir.doc_index =
       collect (fun (d : Ast.dimensions_entry) -> d.dename) (fun d -> d.dedoc) ctx.dim_decls;
     Ir.di_quantities =
       collect (fun (q : Ast.quantity_decl) -> q.qd_name) (fun q -> q.qd_doc) ctx.quantity_decls;
+    Ir.di_noise =
+      collect (fun (n : Ast.noise_decl) -> n.ndname) (fun n -> n.nddoc) ctx.noise_decls;
   }
 
 let expand_parameters ctx =
@@ -15862,6 +16192,15 @@ let check_surface_time_typing ctx =
       (Time_census.Forcing_schema.value_exprs fd)
   ) ctx.func_decls;
 
+  (* ── noise driver arguments ─────────────────────────────────────────── *)
+  List.iter (fun (nd : noise_decl) ->
+    List.iter
+      (fun (_, e) ->
+        walk ~loc:(diag_loc_of_ast_ctx ctx nd.ndloc)
+          ~context:(Printf.sprintf "noise driver '%s'" nd.ndname) e)
+      nd.ndargs
+  ) ctx.noise_decls;
+
   (* ── balance ────────────────────────────────────────────────────────── *)
   (match ctx.balance_decl with
    | Some bd ->
@@ -17679,6 +18018,7 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
   let resolved_tables = expand_tables ctx in
   build_table_index ctx resolved_tables;
   let expanded_comps = expand_compartments ctx in
+  let expanded_noise_drivers = expand_noise_drivers ctx in
   let (expanded_trs, filtered_n) = expand_transitions_counted ctx in
   lint_l401 ctx expanded_trs;
   let ms = build_model_structure ctx expanded_trs in
@@ -17739,6 +18079,7 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
     Ir.origin_rata_die;
     Ir.compartments       = expanded_comps;
     Ir.transitions        = expanded_trs;
+    Ir.noise_drivers      = expanded_noise_drivers;
     Ir.ode_equations;
     Ir.time_functions     = expanded_time_functions;
     Ir.tables             = resolved_tables;

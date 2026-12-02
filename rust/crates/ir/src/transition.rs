@@ -20,6 +20,20 @@ pub struct TransitionMetadata {
     pub dest_compartment:   Option<String>,
 }
 
+/// One shared environmental gamma white-noise driver declared in `noise {}`.
+///
+/// Over a substep of duration `dt`, the runtime draws one unit-mean multiplier
+/// `G ~ Gamma(shape = dt/σ², scale = σ²/dt)` per particle and applies it to
+/// every transition whose [`DrawMethod::SharedOverdispersed`] names `name`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NoiseDriver {
+    pub name: String,
+    pub sigma_sq: Expr,
+    /// `∂σ²/∂param` for each parameter (empty ⇒ not computed; absent key ⇒ zero).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub sigma_sq_grad: HashMap<String, DerivEntry>,
+}
+
 /// How event counts are drawn for this transition.
 ///
 /// Rate wrappers (`overdispersed`, `deterministic`) are compiler-recognized
@@ -40,6 +54,9 @@ pub enum DrawMethod {
     /// expression as a `Diffable` carries its gradient. The overdispersion
     /// argument's counterpart of the transition `rate_grad`.
     Overdispersed { sigma_sq: Expr, sigma_sq_grad: HashMap<String, DerivEntry> },
+    /// Multiplicative Gamma-Poisson sharing the realization of the named
+    /// [`NoiseDriver`] in `Model::noise_drivers`.
+    SharedOverdispersed { driver: String },
     /// Deterministic rounding: count = nearbyint(rate × dt).
     /// Used for demographic flows where Poisson noise is unphysical
     /// (e.g., constant immigration into a large population).
@@ -50,8 +67,9 @@ pub enum DrawMethod {
 // shape. `Poisson` and `Deterministic` are bare strings; `Overdispersed` is the
 // object `{"overdispersed": <σ² expr>}`, with the σ² expression as the bare
 // value, and carries its gradient under a sibling key `"overdispersed_grad"`
-// that appears only when non-empty. Distinct keys, with no shape-sniffing, keep
-// the OCaml↔Rust round trip unambiguous.
+// that appears only when non-empty; `SharedOverdispersed` is
+// `{"shared_overdispersed": "<driver>"}`. Distinct keys, with no shape-sniffing,
+// keep the OCaml↔Rust round trip unambiguous.
 impl Serialize for DrawMethod {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -66,6 +84,11 @@ impl Serialize for DrawMethod {
                 }
                 m.end()
             }
+            DrawMethod::SharedOverdispersed { driver } => {
+                let mut m = s.serialize_map(Some(1))?;
+                m.serialize_entry("shared_overdispersed", driver)?;
+                m.end()
+            }
         }
     }
 }
@@ -76,7 +99,7 @@ impl<'de> Deserialize<'de> for DrawMethod {
         impl<'de> Visitor<'de> for DrawMethodVisitor {
             type Value = DrawMethod;
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("\"poisson\", \"deterministic\", or an overdispersed object")
+                f.write_str("\"poisson\", \"deterministic\", an overdispersed object, or a shared_overdispersed object")
             }
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<DrawMethod, E> {
                 match v {
@@ -90,10 +113,16 @@ impl<'de> Deserialize<'de> for DrawMethod {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<DrawMethod, A::Error> {
                 let mut sigma_sq: Option<Expr> = None;
                 let mut sigma_sq_grad: HashMap<String, DerivEntry> = HashMap::new();
+                let mut has_overdispersed_grad = false;
+                let mut shared_driver: Option<String> = None;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "overdispersed" => sigma_sq = Some(map.next_value()?),
-                        "overdispersed_grad" => sigma_sq_grad = map.next_value()?,
+                        "overdispersed_grad" => {
+                            has_overdispersed_grad = true;
+                            sigma_sq_grad = map.next_value()?;
+                        }
+                        "shared_overdispersed" => shared_driver = Some(map.next_value()?),
                         other => {
                             return Err(serde::de::Error::custom(format!(
                                 "unexpected draw_method key \"{other}\""
@@ -101,10 +130,21 @@ impl<'de> Deserialize<'de> for DrawMethod {
                         }
                     }
                 }
-                match sigma_sq {
-                    Some(sigma_sq) => Ok(DrawMethod::Overdispersed { sigma_sq, sigma_sq_grad }),
-                    None => Err(serde::de::Error::custom(
-                        "overdispersed draw_method missing \"overdispersed\" key",
+                match (sigma_sq, shared_driver) {
+                    (Some(_), Some(_)) => Err(serde::de::Error::custom(
+                        "draw_method cannot carry both \"overdispersed\" and \"shared_overdispersed\"",
+                    )),
+                    (None, Some(driver)) => {
+                        if has_overdispersed_grad {
+                            return Err(serde::de::Error::custom(
+                                "draw_method \"shared_overdispersed\" cannot carry \"overdispersed_grad\"",
+                            ));
+                        }
+                        Ok(DrawMethod::SharedOverdispersed { driver })
+                    }
+                    (Some(sigma_sq), None) => Ok(DrawMethod::Overdispersed { sigma_sq, sigma_sq_grad }),
+                    (None, None) => Err(serde::de::Error::custom(
+                        "draw_method object missing \"overdispersed\" or \"shared_overdispersed\" key",
                     )),
                 }
             }
@@ -226,5 +266,22 @@ mod draw_method_tests {
             let back: DrawMethod = serde_json::from_str(&serde_json::to_string(&dm).unwrap()).unwrap();
             assert_eq!(dm, back);
         }
+    }
+
+    #[test]
+    fn shared_overdispersed_round_trips_and_rejects_mixed_keys() {
+        let dm = DrawMethod::SharedOverdispersed { driver: "env_child".to_string() };
+        let json = serde_json::to_string(&dm).unwrap();
+        assert_eq!(json, r#"{"shared_overdispersed":"env_child"}"#);
+        let back: DrawMethod = serde_json::from_str(&json).unwrap();
+        assert_eq!(dm, back);
+
+        // Mixed overdispersed + shared_overdispersed must be rejected.
+        let mixed = r#"{"overdispersed":{"const":0.1},"shared_overdispersed":"env_child"}"#;
+        assert!(serde_json::from_str::<DrawMethod>(mixed).is_err());
+
+        // shared_overdispersed + overdispersed_grad must be rejected.
+        let mixed_grad = r#"{"shared_overdispersed":"env_child","overdispersed_grad":{}}"#;
+        assert!(serde_json::from_str::<DrawMethod>(mixed_grad).is_err());
     }
 }

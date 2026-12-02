@@ -188,6 +188,7 @@ let kind_of_class : Expander.name_class -> D.name_kind option = function
   | Name_let_cyclic | Name_let_indexed_bare _ | Name_let_const _
   | Name_let_hoisted _ | Name_let_inlined _ -> Some KDefinition
   | Name_forcing -> Some KTimeInput
+  | Name_noise -> Some KNoise
   | Name_time | Name_dt | Name_projected | Name_pi | Name_e | Name_origin ->
     Some KBuiltin
   | Name_unresolved -> None
@@ -230,6 +231,7 @@ let kind_of_head env pos (name : string) : D.name_kind =
     | Indexed_table _ -> KTable
     | Indexed_let_cyclic | Indexed_let _ | Indexed_shaped_let _ -> KDefinition
     | Indexed_forcing _ -> KTimeInput
+    | Indexed_noise _ -> KNoise
     | Indexed_param -> KParameter
     | Indexed_cell -> kind_of_bare env pos name
 
@@ -718,6 +720,24 @@ let build_detail ~(source : Source_cache.t) (ctx : Expander.context)
     dm_time_inputs = each (function
       | DForcing fs ->
         List.map (fun (f : func_decl) -> at "forcing" f.fname time_input f) fs
+      | _ -> []);
+    dm_noise = each (function
+      | DNoise ns ->
+        List.map (fun (n : noise_decl) ->
+          at "noise" n.ndname (fun env (n : noise_decl) ->
+            let pos = with_binders top n.ndindices in
+            let intensity_expr = match List.assoc_opt "intensity" n.ndargs with
+              | Some e -> e
+              | None ->
+                (match n.ndargs with (_, e) :: _ -> e | [] -> EConst 0.0)
+            in
+            let expands_to = List.assoc_opt n.ndname env.ctx.emitted_noise in
+            { D.nd_name = n.ndname;
+              nd_indices = bindings n.ndindices;
+              nd_kind = n.ndkind;
+              nd_intensity = dexpr env pos intensity_expr;
+              nd_expands_to = expands_to;
+              nd_text = text env n.ndspan }) n) ns
       | _ -> []);
     dm_timepoints = each (function
       | DTimepoints tps ->

@@ -19451,10 +19451,398 @@ let tables_lists_one_format_tests = [
   "read() row order: scalar invariant vs list order",  test_tbl_read_row_order_scalar_vs_list;
 ]
 
+(* ── Shared environmental stochasticity (`noise {}`) ─────────────────────── *)
+
+let test_shared_noise_scalar_and_grad () =
+  let src = {|
+    time_unit = 'days
+    compartments { S, V, I, R }
+    parameters {
+      beta      : rate
+      gamma     : rate
+      ve        : probability
+      sigma_env : positive dim T
+    }
+    noise {
+      #' Shared transmission shock for unvaccinated and vaccinated susceptibles.
+      transmission : gamma_white_noise(intensity = sigma_env)
+    }
+    let N = S + V + I + R
+    transitions {
+      inf_S : S --> I @ overdispersed(beta * S * I / N, noise = transmission)
+      inf_V : V --> I @ overdispersed((1 - ve) * beta * V * I / N, noise = transmission)
+      rec   : I --> R @ gamma * I
+    }
+    init { S = 500  V = 500  I = 5 }
+    simulate { from = 0 'days  to = 30 'days  dt = 1 'days }
+  |} in
+  let m = compile_expect_ok src in
+  Alcotest.(check int) "1 noise driver" 1 (List.length m.noise_drivers);
+  let nd = List.hd m.noise_drivers in
+  Alcotest.(check string) "driver name" "transmission" nd.nd_name;
+  Alcotest.(check bool) "sigma_sq_grad has sigma_env" true
+    (List.mem_assoc "sigma_env" nd.nd_sigma_sq_grad);
+  let check_shared name =
+    let tr = List.find (fun (t : Ir.transition) -> t.name = name) m.transitions in
+    match tr.draw_method with
+    | Ir.DrawSharedOverdispersed { driver = "transmission" } -> ()
+    | _ -> Alcotest.failf "expected DrawSharedOverdispersed transmission on %s" name
+  in
+  check_shared "inf_S";
+  check_shared "inf_V";
+  match compile_with_diags src with
+  | Error e -> Alcotest.failf "expected compile success, got: %s" e
+  | Ok detail ->
+    let docs = Expander.build_doc_index detail.Compiler.ctx in
+    Alcotest.(check bool) "doc_index records noise doc" true
+      (List.mem_assoc "transmission" docs.di_noise)
+
+let test_shared_noise_indexed_multi_dim () =
+  let src = {|
+    time_unit = 'days
+    dimensions {
+      region = [north, south]
+      group  = [child, adult]
+    }
+    compartments { S, I, R }
+    stratify(by = region)
+    stratify(by = group)
+    parameters {
+      beta  : rate
+      gamma : rate
+      sigma[region, group] : positive dim T
+    }
+    noise {
+      env[r in region, g in group] : gamma_white_noise(intensity = sigma[r, g])
+    }
+    let N = S + I + R
+    transitions {
+      inf[r in region, g in group] : S[r, g] --> I[r, g]
+        @ overdispersed(beta * S[r, g] * I / N, noise = env[r, g])
+      rec[r in region, g in group] : I[r, g] --> R[r, g] @ gamma * I[r, g]
+    }
+    init { S[r in region, g in group] = 500  I[r in region, g in group] = 5 }
+    simulate { from = 0 'days  to = 10 'days  dt = 1 'days }
+  |} in
+  let m = compile_expect_ok src in
+  let names = List.map (fun (d : Ir.noise_driver) -> d.nd_name) m.noise_drivers in
+  Alcotest.(check (list string)) "4 expanded multi-index drivers"
+    [ "env_north_child"; "env_north_adult"; "env_south_child"; "env_south_adult" ]
+    names
+
+let test_shared_noise_branching_transition () =
+  let src = {|
+    time_unit = 'days
+    compartments { S, Ia, Is, R }
+    parameters {
+      beta      : rate
+      gamma     : rate
+      p_symp    : probability
+      sigma_env : positive dim T
+    }
+    noise {
+      env : gamma_white_noise(intensity = sigma_env)
+    }
+    let N = S + Ia + Is + R
+    transitions {
+      inf : S --> { Is : p_symp, Ia : 1 - p_symp }
+        @ overdispersed(beta * S * (Ia + Is) / N, noise = env)
+      rec_a : Ia --> R @ gamma * Ia
+      rec_s : Is --> R @ gamma * Is
+    }
+    init { S = 990  Ia = 5  Is = 5 }
+    simulate { from = 0 'days  to = 10 'days  dt = 1 'days }
+  |} in
+  let m = compile_expect_ok src in
+  let infs = List.filter (fun (t : Ir.transition) ->
+      String.length t.name >= 4 && String.sub t.name 0 4 = "inf_") m.transitions in
+  Alcotest.(check int) "2 expanded branch transitions" 2 (List.length infs);
+  List.iter (fun (t : Ir.transition) ->
+      match t.draw_method with
+      | Ir.DrawSharedOverdispersed { driver = "env" } -> ()
+      | _ -> Alcotest.failf "branch transition %s missing shared driver" t.name)
+    infs
+
+let test_shared_noise_via_erlang_competing_exit_allowed () =
+  let src = {|
+    time_unit = 'days
+    compartments { S, E, I, R, D }
+    parameters {
+      beta   : rate
+      gamma  : rate
+      mu     : rate
+      sigma  : positive dim T
+    }
+    noise {
+      mort_env : gamma_white_noise(intensity = sigma)
+    }
+    let N = S + E + I + R
+    transitions {
+      inf     : S --> E @ beta * S * I / N
+      prog    : E --> I via erlang(stages = 3, mean = 6 'days)
+      rec     : I --> R @ gamma * I
+      e_death : E --> D @ overdispersed(mu * E, noise = mort_env)
+    }
+    init { S = 990  I = 10 }
+    simulate { from = 0 'days  to = 10 'days  dt = 1 'days }
+  |} in
+  let m = compile_expect_ok src in
+  let deaths = List.filter (fun (t : Ir.transition) ->
+      String.length t.name >= 8 && String.sub t.name 0 8 = "e_death_") m.transitions in
+  Alcotest.(check int) "3 stage copies of competing exit" 3 (List.length deaths);
+  List.iter (fun (t : Ir.transition) ->
+      match t.draw_method with
+      | Ir.DrawSharedOverdispersed { driver = "mort_env" } -> ()
+      | _ -> Alcotest.failf "stage copy %s missing shared driver" t.name)
+    deaths
+
+let test_shared_noise_via_erlang_compartments_binder_allowed () =
+  let src = {|
+    time_unit = 'days
+    compartments { S, E, I, R }
+    parameters {
+      beta   : rate
+      gamma  : rate
+      mu     : rate
+      sigma  : positive dim T
+    }
+    noise {
+      mort_env : gamma_white_noise(intensity = sigma)
+    }
+    let N = S + E + I + R
+    transitions {
+      inf   : S --> E @ beta * S * I / N
+      prog  : E --> I via erlang(stages = 3, mean = 6 'days)
+      rec   : I --> R @ gamma * I
+      death[c in compartments] : c --> @ overdispersed(mu * c, noise = mort_env)
+    }
+    init { S = 990  I = 10 }
+    simulate { from = 0 'days  to = 10 'days  dt = 1 'days }
+  |} in
+  let m = compile_expect_ok src in
+  let e_deaths = List.filter (fun (t : Ir.transition) ->
+      String.length t.name >= 8 && String.sub t.name 0 8 = "death_E_") m.transitions in
+  Alcotest.(check int) "3 stage copies via compartments binder" 3 (List.length e_deaths);
+  List.iter (fun (t : Ir.transition) ->
+      match t.draw_method with
+      | Ir.DrawSharedOverdispersed { driver = "mort_env" } -> ()
+      | _ -> Alcotest.failf "binder stage copy %s missing shared driver" t.name)
+    e_deaths
+
+let test_unshared_overdispersed_via_erlang_still_e361 () =
+  let src = {|
+    time_unit = 'days
+    compartments { S, E, I, R, D }
+    parameters {
+      beta   : rate
+      gamma  : rate
+      mu     : rate
+      sigma  : positive dim T
+    }
+    let N = S + E + I + R
+    transitions {
+      inf     : S --> E @ beta * S * I / N
+      prog    : E --> I via erlang(stages = 3, mean = 6 'days)
+      rec     : I --> R @ gamma * I
+      e_death : E --> D @ overdispersed(mu * E, sigma)
+    }
+    init { S = 990  I = 10 }
+    simulate { from = 0 'days  to = 10 'days  dt = 1 'days }
+  |} in
+  compile_expect_error_code ~code:"E361" ~contains:"noise {}" src
+
+let test_shared_noise_e386_unknown_constructor () =
+  let src = {|
+    time_unit = 'days
+    compartments { S, I, R }
+    parameters { beta : rate  gamma : rate  sigma : positive dim T }
+    noise {
+      env : brownian(intensity = sigma)
+    }
+    transitions {
+      inf : S --> I @ overdispersed(beta * S * I / (S + I + R), noise = env)
+      rec : I --> R @ gamma * I
+    }
+    init { S = 990  I = 10 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} in
+  compile_expect_error_code ~code:"E386" ~contains:"gamma_white_noise" src
+
+let test_shared_noise_e387_bad_args_and_binder () =
+  let base noise_body = Printf.sprintf {|
+    time_unit = 'days
+    dimensions { age = [child, adult] }
+    compartments { S, I, R }
+    parameters { beta : rate  gamma : rate  sigma : positive dim T }
+    noise { %s }
+    transitions {
+      inf : S --> I @ beta * S * I / (S + I + R)
+      rec : I --> R @ gamma * I
+    }
+    init { S = 990  I = 10 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} noise_body in
+  compile_expect_error_code ~code:"E387" ~contains:"intensity"
+    (base "env : gamma_white_noise(sigma)");
+  compile_expect_error_code ~code:"E387" ~contains:"intensity"
+    (base "env : gamma_white_noise()");
+  compile_expect_error_code ~code:"E387" ~contains:"intensity"
+    (base "env : gamma_white_noise(scale = sigma)");
+  compile_expect_error_code ~code:"E387" ~contains:"dimension"
+    (base "env[c in compartments] : gamma_white_noise(intensity = sigma)")
+
+let test_shared_noise_e388_unknown_driver () =
+  let base rhs = Printf.sprintf {|
+    time_unit = 'days
+    compartments { S, I, R }
+    parameters { beta : rate  gamma : rate  sigma : positive dim T }
+    noise { env : gamma_white_noise(intensity = sigma) }
+    transitions {
+      inf : S --> I @ overdispersed(beta * S * I / (S + I + R), noise = %s)
+      rec : I --> R @ gamma * I
+    }
+    init { S = 990  I = 10 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} rhs in
+  compile_expect_error_code ~code:"E388" ~contains:"missing" (base "missing");
+  compile_expect_error_code ~code:"E388" ~contains:"sigma" (base "sigma");
+  compile_expect_error_code ~code:"E388" ~contains:"noise driver" (base "0.1")
+
+let test_shared_noise_e389_driver_outside_noise_arg () =
+  let base extra tr = Printf.sprintf {|
+    time_unit = 'days
+    compartments { S, I, R }
+    parameters { beta : rate  gamma : rate  sigma : positive dim T }
+    noise { env : gamma_white_noise(intensity = sigma) }
+    %s
+    transitions {
+      inf : S --> I @ %s
+      rec : I --> R @ gamma * I
+    }
+    init { S = 990  I = 10 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} extra tr in
+  compile_expect_error_code ~code:"E389" ~contains:"noise = env"
+    (base "" "overdispersed(beta * S * I / (S + I + R), env)");
+  compile_expect_error_code ~code:"E389" ~contains:"noise"
+    (base "" "beta * env * S * I / (S + I + R)");
+  compile_expect_error_code ~code:"E389" ~contains:"noise"
+    (base "let x = env" "beta * x * S * I / (S + I + R)")
+
+let test_shared_noise_e390_state_dependent_intensity () =
+  let base extra intensity = Printf.sprintf {|
+    time_unit = 'days
+    compartments { S, I, R }
+    parameters { beta : rate  gamma : rate  sigma : positive dim T }
+    %s
+    noise { env : gamma_white_noise(intensity = %s) }
+    transitions {
+      inf : S --> I @ overdispersed(beta * S * I / (S + I + R), noise = env)
+      rec : I --> R @ gamma * I
+    }
+    init { S = 990  I = 10 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} extra intensity in
+  compile_expect_error_code ~code:"E390" ~contains:"S" (base "" "sigma * S / 1000");
+  compile_expect_error_code ~code:"E390" ~contains:"compartment 'S'"
+    (base "let N = S + I + R" "sigma * N / 1000")
+
+let test_shared_noise_e278_name_collision () =
+  let src = {|
+    time_unit = 'days
+    compartments { S, I, R }
+    parameters { beta : rate  gamma : rate  env : positive dim T }
+    noise { env : gamma_white_noise(intensity = env) }
+    transitions {
+      inf : S --> I @ beta * S * I / (S + I + R)
+      rec : I --> R @ gamma * I
+    }
+    init { S = 990  I = 10 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} in
+  compile_expect_error_code ~code:"E278" ~contains:"env" src
+
+let test_shared_noise_e308_dimension_even_when_unused () =
+  (* `beta` has dimension 1/T, not T. Even though `unused_env` is never
+     referenced by any transition, dimcheck must run before pruning and
+     reject it with E308. *)
+  let src = {|
+    time_unit = 'days
+    compartments { S, I, R }
+    parameters { beta : rate  gamma : rate }
+    noise { unused_env : gamma_white_noise(intensity = beta) }
+    transitions {
+      inf : S --> I @ beta * S * I / (S + I + R)
+      rec : I --> R @ gamma * I
+    }
+    init { S = 990  I = 10 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} in
+  Fun.protect ~finally:(fun () -> Compiler.no_dim_check := true) (fun () ->
+    Compiler.no_dim_check := false;
+    compile_expect_error_code ~code:"E308" ~contains:"unused_env" src)
+
+let test_shared_noise_w204_unused_pruned () =
+  let src = {|
+    time_unit = 'days
+    dimensions { group = [child, adult] }
+    compartments { S, I, R }
+    parameters { beta : rate  gamma : rate  sigma[group] : positive dim T }
+    noise { env[g in group] : gamma_white_noise(intensity = sigma[g]) }
+    transitions {
+      inf : S --> I @ overdispersed(beta * S * I / (S + I + R), noise = env[child])
+      rec : I --> R @ gamma * I
+    }
+    init { S = 990  I = 10 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} in
+  let (_, diags, _) = Compiler.collect_detail ~name:"t" src in
+  let has_w204 = List.exists (fun (d : Diagnostics.diagnostic) ->
+      d.code = "W204" && d.severity = Diagnostics.Warning) diags.Diagnostics.diags in
+  Alcotest.(check bool) "W204 warning emitted for env_adult" true has_w204;
+  let m = compile_expect_ok src in
+  let names = List.map (fun (d : Ir.noise_driver) -> d.nd_name) m.noise_drivers in
+  Alcotest.(check (list string)) "unused adult driver pruned" [ "env_child" ] names
+
+let test_shared_noise_e260_bad_overdispersed () =
+  let src = {|
+    time_unit = 'days
+    compartments { S, I, R }
+    parameters { beta : rate  gamma : rate  sigma : positive dim T }
+    noise { env : gamma_white_noise(intensity = sigma) }
+    transitions {
+      inf : S --> I @ overdispersed(beta * S * I / (S + I + R), driver = env)
+      rec : I --> R @ gamma * I
+    }
+    init { S = 990  I = 10 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} in
+  compile_expect_error_code ~code:"E260" ~contains:"overdispersed" src
+
+let shared_noise_tests = [
+  "scalar noise driver, grad, and doc index", test_shared_noise_scalar_and_grad;
+  "multi-index noise family expansion", test_shared_noise_indexed_multi_dim;
+  "branching transition shares noise driver", test_shared_noise_branching_transition;
+  "via erlang competing exit allows shared noise", test_shared_noise_via_erlang_competing_exit_allowed;
+  "via erlang compartments binder allows shared noise", test_shared_noise_via_erlang_compartments_binder_allowed;
+  "via erlang independent overdispersed still E361 with noise hint", test_unshared_overdispersed_via_erlang_still_e361;
+  "E386 unknown noise process constructor", test_shared_noise_e386_unknown_constructor;
+  "E387 invalid gamma_white_noise args and binder", test_shared_noise_e387_bad_args_and_binder;
+  "E388 unknown or non-driver in noise =", test_shared_noise_e388_unknown_driver;
+  "E389 driver used outside noise = arg", test_shared_noise_e389_driver_outside_noise_arg;
+  "E390 state-dependent intensity direct and via let", test_shared_noise_e390_state_dependent_intensity;
+  "E278 name collision with parameter", test_shared_noise_e278_name_collision;
+  "E308 wrong intensity dim checked before pruning unused driver", test_shared_noise_e308_dimension_even_when_unused;
+  "W204 unused driver warns and is pruned from IR", test_shared_noise_w204_unused_pruned;
+  "E260 malformed overdispersed keyword argument", test_shared_noise_e260_bad_overdispersed;
+]
+
 let () =
   Alcotest.run "compiler" [
     "tables_lists_one_format",
       List.map (fun (name, f) -> Alcotest.test_case name `Quick f) tables_lists_one_format_tests;
+    "shared_noise",
+      List.map (fun (name, f) -> Alcotest.test_case name `Quick f) shared_noise_tests;
     "gh1211_let_cycle_under_origin",
       List.map (fun (name, f) -> Alcotest.test_case name `Quick f) gh1211_tests;
     "gh1202_simulate_requires_to",

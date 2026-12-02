@@ -214,6 +214,7 @@ type subject = Dim_sites.subject =
   | SForcing     of string
   | STable       of string
   | SBalance     of string
+  | SNoiseDriver of string
 
 type diagnostic = {
   severity : severity;
@@ -1068,7 +1069,8 @@ let as_written (sources : (string, transition_source) Hashtbl.t) (s : Dim_sites.
                     ~by:(Printf.sprintf "'%s'" src.member) s.role }
      | None -> s)
   | Some (SOde _ | SObservation _ | SBinding _ | SContrast _ | SInit _ | SParameter _
-         | SQuantity _ | SIntervention _ | SLet _ | SForcing _ | STable _ | SBalance _)
+         | SQuantity _ | SIntervention _ | SLet _ | SForcing _ | STable _ | SBalance _
+         | SNoiseDriver _)
   | None -> s
 
 let check_model_exn ?prior_args ~constant_dims ~table_dims ~typed_lets ~defines

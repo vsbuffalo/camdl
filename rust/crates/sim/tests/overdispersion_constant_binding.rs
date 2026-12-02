@@ -62,6 +62,7 @@ fn overdispersed_model(sigma_expr: Expr, bindings: Vec<Binding>) -> Model {
             rate_grad: Default::default(),
             lineage: None,
         }],
+        noise_drivers: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

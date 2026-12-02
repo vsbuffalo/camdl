@@ -195,7 +195,12 @@ pub struct StepScratch {
 }
 
 /// How event counts are drawn — resolved from the IR at step start.
-enum ResolvedDraw { Poisson, Deterministic, Overdispersed(f64) }
+enum ResolvedDraw {
+    Poisson,
+    Deterministic,
+    Overdispersed(f64),
+    SharedOverdispersed(usize),
+}
 
 impl StepScratch {
     /// Create scratch buffers sized for `model`.
@@ -781,14 +786,35 @@ pub fn step_one(
     eval_propensities(model, &scratch.int_s, &scratch.real_s, params, t, dt,
                       per_eval, &mut scratch.propensities)?;
 
-    // Pre-evaluate draw methods from start-of-step state
+    // Pre-evaluate draw methods from start-of-step state, and draw each shared
+    // environmental noise driver once per substep (unconditionally, in
+    // `model.noise_drivers` order) into the fixed prefix
+    // `scratch.gamma_used[0..n_drivers]`.
     scratch.draws.clear();
     {
         let ctx = EvalCtx { model, int_s: &scratch.int_s, real_s: &scratch.real_s, params, t, dt, projected: None, aux: None, int_float_override: None, per_eval };
+        for nd_sigma_sq in &model.resolved.noise_driver_sigma_sq {
+            let mut sigma_sq = eval_resolved(nd_sigma_sq, &ctx);
+            if !sigma_sq.is_finite() {
+                if model.eval.allow_degenerate_rates {
+                    sigma_sq = 0.0;
+                } else {
+                    return Err(SimError::NumericalCollapse {
+                        kind: crate::error::CollapseKind::UnOpNan,
+                        t,
+                    });
+                }
+            }
+            let g = rng.gamma_multiplier(sigma_sq, dt);
+            scratch.gamma_used.push(g);
+        }
         for (i, tr) in model.model.transitions.iter().enumerate() {
             scratch.draws.push(match &tr.draw_method {
                 ir::transition::DrawMethod::Poisson => ResolvedDraw::Poisson,
                 ir::transition::DrawMethod::Deterministic => ResolvedDraw::Deterministic,
+                ir::transition::DrawMethod::SharedOverdispersed { .. } => {
+                    ResolvedDraw::SharedOverdispersed(model.transition_noise_driver[i].unwrap())
+                }
                 ir::transition::DrawMethod::Overdispersed { .. } => {
                     let mut sigma_sq =
                         eval_resolved(model.resolved.overdispersion[i].as_ref().unwrap(), &ctx);
@@ -899,6 +925,11 @@ pub fn step_one(
                     scratch.noise_drawn.push((tr_idx, g));
                     per_capita * g
                 }
+                ResolvedDraw::SharedOverdispersed(driver_idx) => {
+                    let g = scratch.gamma_used[*driver_idx];
+                    scratch.noise_drawn.push((tr_idx, g));
+                    per_capita * g
+                }
                 _ => per_capita,
             };
             total_rate += effective;
@@ -969,6 +1000,11 @@ pub fn step_one(
                 let (count, g) = rng.neg_binomial(mean, *sigma_sq, dt);
                 scratch.noise_drawn.push((i, g));
                 count
+            }
+            ResolvedDraw::SharedOverdispersed(driver_idx) => {
+                let g = scratch.gamma_used[*driver_idx];
+                scratch.noise_drawn.push((i, g));
+                rng.poisson(mean * g)
             }
         };
         for &(local, delta) in &model.transition_stoich[i] {

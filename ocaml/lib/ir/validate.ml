@@ -65,6 +65,7 @@ type site =
   | InBinding     of string   (** A shared binding (a hoisted [let]), by name. *)
   | InInit        of string   (** The initial condition of the named compartment. *)
   | InQuantity    of string   (** A generated quantity, by name. *)
+  | InNoiseDriver of string   (** A shared noise driver, by expanded name. *)
 
 (** One structural defect of an expanded model. The compiler's code for each
     is given in brackets. *)
@@ -72,11 +73,13 @@ type error =
   | DuplicateCompartment  of string   (** [E500]. *)
   | DuplicateTransition   of string   (** [E501]. *)
   | DuplicateParameter    of string   (** [E502]. *)
+  | DuplicateNoiseDriver  of string   (** [E522]. *)
   | UnknownCompartment    of string * site   (** [E503]. *)
   | UnknownParameter      of string * site   (** [E504]. *)
   | UnknownConstant       of string * site   (** [E518]. *)
   | UnknownTable          of string * site   (** [E505]. *)
   | UnknownTimeFunction   of string * site   (** [E506]: no forcing of that name. *)
+  | UnknownNoiseDriver    of string * site   (** [E523]: transition names no declared noise driver. *)
   | ForcingBasisOutsideGradient of string * site
       (** [E519]: a model expression holds a basis function of the named
           forcing, a node only the derivatives autodiff writes may hold. No
@@ -114,11 +117,13 @@ let error_to_string = function
   | DuplicateCompartment s -> Printf.sprintf "duplicate compartment: %s" s
   | DuplicateTransition  s -> Printf.sprintf "duplicate transition: %s" s
   | DuplicateParameter   s -> Printf.sprintf "duplicate parameter: %s" s
+  | DuplicateNoiseDriver s -> Printf.sprintf "duplicate noise driver: %s" s
   | UnknownCompartment  (s, _) -> Printf.sprintf "unknown compartment: %s" s
   | UnknownParameter    (s, _) -> Printf.sprintf "unknown parameter: %s" s
   | UnknownConstant     (s, _) -> Printf.sprintf "unknown constant: %s" s
   | UnknownTable        (s, _) -> Printf.sprintf "unknown table: %s" s
   | UnknownTimeFunction (s, _) -> Printf.sprintf "unknown time_function: %s" s
+  | UnknownNoiseDriver  (s, _) -> Printf.sprintf "unknown noise driver: %s" s
   | ForcingBasisOutsideGradient (s, _) ->
     Printf.sprintf "forcing_basis of '%s' outside a gradient map; only derivative entries may hold it" s
   | UnknownTransition   (s, _) -> Printf.sprintf "unknown transition: %s" s
@@ -342,6 +347,7 @@ let validate (m : model) : (unit, error list) result =
   let comp_names = uniq_check (fun (c: compartment)     -> c.name) m.compartments (fun n -> DuplicateCompartment n) errors in
   let tr_set     = uniq_check (fun (t: transition)      -> t.name) m.transitions  (fun n -> DuplicateTransition  n) errors in
   let params     = uniq_check (fun (p: parameter)       -> p.name) m.parameters   (fun n -> DuplicateParameter   n) errors in
+  let noise_set  = uniq_check (fun (nd: noise_driver)   -> nd.nd_name) m.noise_drivers (fun n -> DuplicateNoiseDriver n) errors in
 
   let real_comps = List.filter_map (fun (c: compartment)     -> if c.kind = Real then Some c.name else None) m.compartments |> SS.of_list in
   let tables     = List.map (fun (t: table)         -> t.name) m.tables        |> SS.of_list in
@@ -476,8 +482,16 @@ let validate (m : model) : (unit, error list) result =
     (match tr.draw_method with
      | DrawOverdispersed { sigma_sq; _ } ->
        check_finite ~site:(InTransition tr.name) errors sigma_sq
+     | DrawSharedOverdispersed { driver } ->
+       if not (SS.mem driver noise_set) then
+         errors := UnknownNoiseDriver (driver, InTransition tr.name) :: !errors
      | DrawPoisson | DrawDeterministic -> ())
   ) m.transitions;
+
+  (* shared noise drivers *)
+  List.iter (fun (nd : noise_driver) ->
+    check_expr_r ~site:(InNoiseDriver nd.nd_name) nd.nd_sigma_sq
+  ) m.noise_drivers;
 
   (* ODE equations *)
   let ode_comps = List.map (fun (e: ode_equation) -> e.compartment) m.ode_equations |> SS.of_list in

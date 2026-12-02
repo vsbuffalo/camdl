@@ -159,7 +159,7 @@ let referenced_compartments (m : model) : (string, unit) Hashtbl.t =
     add_expr tr.rate;
     (match tr.draw_method with
      | DrawOverdispersed { sigma_sq; _ } -> add_expr sigma_sq
-     | DrawPoisson | DrawDeterministic -> ());
+     | DrawSharedOverdispersed _ | DrawPoisson | DrawDeterministic -> ());
     (match tr.lineage with
      | Some lin ->
        List.iter (fun (parent, weight) -> add parent; add_expr weight)

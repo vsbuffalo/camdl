@@ -261,7 +261,8 @@ const BASELINES: &[(&str, &str, u64)] = &[
     ("sir_reservoir_mixed", "chain_binomial", 0x0597d93ff326fb1b),
     ("sir_spatial_sum", "gillespie", 0x65d363618fc40fb4),
     ("sir_spatial_sum", "chain_binomial", 0xd38ed3b3bfe9c9fa),
-    // overdispersion model: gillespie/ode capability-skip, so chain-binomial only
+    // overdispersion models: gillespie/ode capability-skip, so chain-binomial only
+    ("sir_shared_noise", "chain_binomial", 0x62731aca4f4f5d71),
     ("sir_two_overdispersed", "chain_binomial", 0x47b4ab5edd2fb5c4),
     ("sir_two_patch", "gillespie", 0xe9f432f7882e9b70),
     ("sir_two_patch", "chain_binomial", 0xa1c9f945649cc4fa),

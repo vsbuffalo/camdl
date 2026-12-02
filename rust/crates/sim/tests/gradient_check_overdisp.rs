@@ -470,6 +470,7 @@ fn spine_oracle_deterministic_inflow_not_poisson_scored() {
                 rate_grad: Default::default(), lineage: None,
             },
         ],
+        noise_drivers: vec![],
         ode_equations: vec![], time_functions: vec![], tables: vec![], interventions: vec![],
         observations: vec![],
         bindings: vec![],

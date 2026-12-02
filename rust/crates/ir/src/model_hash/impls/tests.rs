@@ -93,6 +93,7 @@ fn representative_model() -> Model {
             rate_grad,
             lineage: None,
         }],
+        noise_drivers: vec![],
         ode_equations: vec![OdeEquation {
             compartment: "R".into(),
             derivative: Expr::bin_op(BinOp::Mul, Expr::param("gamma"), Expr::pop("I")),
@@ -1177,4 +1178,44 @@ fn a_grouped_transfer_is_model_identity_in_every_field() {
         Action::FractionTransfer(FractionTransfer { src: "I".into(), dst: "R".into(), fraction: Expr::const_(0.5), fraction_grad: Default::default() }),
     ];
     assert_ne!(base, model_ir_hash(&plain));
+}
+
+#[test]
+fn shared_noise_drivers_affect_hash_and_grad_map_does_not() {
+    use crate::deriv::DerivEntry;
+    use crate::model_hash::model_ir_hash;
+    use crate::transition::NoiseDriver;
+
+    let base = representative_model();
+    let mut with_driver = base.clone();
+    with_driver.noise_drivers.push(NoiseDriver {
+        name: "env".into(),
+        sigma_sq: Expr::param("beta"),
+        sigma_sq_grad: HashMap::new(),
+    });
+    with_driver.transitions[0].draw_method =
+        DrawMethod::SharedOverdispersed { driver: "env".into() };
+
+    assert_ne!(model_ir_hash(&base), model_ir_hash(&with_driver), "adding a shared driver re-keys");
+
+    // Changing only sigma_sq_grad must NOT re-key.
+    let mut with_grad = with_driver.clone();
+    with_grad.noise_drivers[0]
+        .sigma_sq_grad
+        .insert("beta".into(), DerivEntry::Grad(Expr::const_(1.0)));
+    assert_eq!(
+        model_ir_hash(&with_driver),
+        model_ir_hash(&with_grad),
+        "sigma_sq_grad is compiler-derived and must not move model_ir_hash"
+    );
+
+    // Changing driver name or sigma_sq MUST re-key.
+    let mut renamed = with_driver.clone();
+    renamed.noise_drivers[0].name = "env2".into();
+    renamed.transitions[0].draw_method = DrawMethod::SharedOverdispersed { driver: "env2".into() };
+    assert_ne!(model_ir_hash(&with_driver), model_ir_hash(&renamed));
+
+    let mut changed_sigma = with_driver.clone();
+    changed_sigma.noise_drivers[0].sigma_sq = Expr::const_(0.25);
+    assert_ne!(model_ir_hash(&with_driver), model_ir_hash(&changed_sigma));
 }

@@ -3055,7 +3055,11 @@ fn path_column_names(model: &ir::Model) -> Vec<String> {
         .collect();
     names.extend(model.transitions.iter().map(|t| format!("flow_{}", t.name)));
     names.extend(model.transitions.iter()
-        .filter(|t| matches!(t.draw_method, ir::transition::DrawMethod::Overdispersed { .. }))
+        .filter(|t| matches!(
+            t.draw_method,
+            ir::transition::DrawMethod::Overdispersed { .. }
+                | ir::transition::DrawMethod::SharedOverdispersed { .. }
+        ))
         .map(|t| format!("noise_{}", t.name)));
     names
 }
@@ -3092,7 +3096,11 @@ impl PathColumns {
                 .collect()
         };
         let noise = model.transitions.iter().enumerate()
-            .filter(|(_, t)| matches!(t.draw_method, ir::transition::DrawMethod::Overdispersed { .. }))
+            .filter(|(_, t)| matches!(
+                t.draw_method,
+                ir::transition::DrawMethod::Overdispersed { .. }
+                    | ir::transition::DrawMethod::SharedOverdispersed { .. }
+            ))
             .filter(|(_, t)| want(&format!("noise_{}", t.name)))
             .map(|(i, _)| i)
             .collect();

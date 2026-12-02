@@ -131,6 +131,8 @@ pub enum Category {
     Table,
     /// A `forcing` declaration.
     TimeInput,
+    /// A `noise` declaration.
+    Noise,
     Timepoint,
     Transition,
     OdeEquation,
@@ -153,7 +155,7 @@ pub enum Category {
 
 impl Category {
     /// The categories that hold declarations, in report order.
-    const DECLARED: [Category; 23] = [
+    const DECLARED: [Category; 24] = [
         Category::CompileInput,
         Category::Description,
         Category::Dimension,
@@ -163,6 +165,7 @@ impl Category {
         Category::Definition,
         Category::Table,
         Category::TimeInput,
+        Category::Noise,
         Category::Timepoint,
         Category::Transition,
         Category::OdeEquation,
@@ -198,6 +201,7 @@ impl Category {
             Category::Definition => "definition",
             Category::Table => "table",
             Category::TimeInput => "time input",
+            Category::Noise => "noise driver",
             Category::Timepoint => "timepoint",
             Category::Transition => "transition",
             Category::OdeEquation => "ODE equation",

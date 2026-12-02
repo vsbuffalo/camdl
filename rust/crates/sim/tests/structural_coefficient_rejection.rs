@@ -35,6 +35,7 @@ fn model_with_forcing(kind: TimeFuncKind) -> Model {
         origin: None, origin_rata_die: None,
         compartments: vec![Compartment { name: "S".into(), kind: CompartmentKind::Integer }],
         transitions: vec![],
+        noise_drivers: vec![],
         ode_equations: vec![],
         time_functions: vec![TimeFunction { name: "f".into(), kind, dim: (0, 0), lag: None,
                                         data_source: None }],

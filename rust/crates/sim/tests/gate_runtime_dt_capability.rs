@@ -116,6 +116,7 @@ fn dt_hidden_in_binding_requires_runtime_dt() {
             rate_grad: HashMap::new(),
             lineage: None,
         }],
+        noise_drivers: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

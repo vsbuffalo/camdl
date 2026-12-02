@@ -87,3 +87,8 @@ val differentiate_observations :
 val differentiate_overdispersion :
   transition list -> string list -> time_function list -> table list ->
   transition list
+
+(** Fill the per-parameter gradients of each shared noise driver's intensity. *)
+val differentiate_noise_drivers :
+  noise_driver list -> string list -> time_function list -> table list ->
+  noise_driver list

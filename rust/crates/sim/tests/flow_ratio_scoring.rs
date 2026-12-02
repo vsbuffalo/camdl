@@ -107,6 +107,7 @@ fn model(kc: f64, kf: f64, observations: Vec<IrObs>) -> Arc<CompiledModel> {
             Compartment { name: "Df".into(), kind: CompartmentKind::Integer },
         ],
         transitions: vec![deterministic("comm", "Dc", kc), deterministic("fac", "Df", kf)],
+        noise_drivers: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

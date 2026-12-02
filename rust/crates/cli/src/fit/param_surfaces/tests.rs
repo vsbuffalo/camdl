@@ -100,6 +100,18 @@ fn an_overdispersion_variance_is_the_dynamics() {
 }
 
 #[test]
+fn a_noise_driver_intensity_is_the_dynamics() {
+    let s = resolved(&model(|m| {
+        m.noise_drivers.push(ir::transition::NoiseDriver {
+            name: "transmission".into(),
+            sigma_sq: Expr::param("sigma_env"),
+            sigma_sq_grad: Default::default(),
+        });
+    }));
+    assert_eq!(s.dynamics["sigma_env"], Surface::NoiseDriver { driver: "transmission".into() });
+}
+
+#[test]
 fn a_lineage_weight_is_the_dynamics() {
     let s = resolved(&model(|m| {
         let mut t = transition("spillover", Expr::const_(1.0));

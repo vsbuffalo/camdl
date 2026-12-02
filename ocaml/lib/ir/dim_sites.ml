@@ -91,6 +91,7 @@ type subject =
   | SForcing     of string   (** A forcing, by expanded name, for its arguments. *)
   | STable       of string   (** A table, for its inline cells. *)
   | SBalance     of string   (** The balance expression, by its target compartment. *)
+  | SNoiseDriver of string   (** A shared noise driver, by expanded name. *)
 
 (** A name whose dimension positions of the model refer to: each key is one
     unknown of the dimension checker's system. *)
@@ -203,6 +204,7 @@ let transition_sites acc (tr : transition) =
        ~note:"σ² is the variance of the integrated noise per unit time; with \
               time_unit = 'days it is in days. Declare it `positive dim T`."
        (Has time) (E sigma_sq)
+   | DrawSharedOverdispersed { driver = _ } -> ()
    | DrawPoisson | DrawDeterministic -> ());
   match lineage with
   | None -> ()
@@ -210,6 +212,14 @@ let transition_sites acc (tr : transition) =
     (* Each weight is the rate with one parent count factored out, derived by
        the expander from the rate checked above. *)
     ()
+
+let noise_driver_site acc ({ nd_name; nd_sigma_sq; nd_sigma_sq_grad = _ } : noise_driver) =
+  add acc ~subject:(SNoiseDriver nd_name)
+    ~role:(Printf.sprintf "noise driver '%s' intensity" nd_name)
+    ~code:"E308"
+    ~note:"intensity is the variance of the integrated noise per unit time; \
+           with time_unit = 'days it is in days. Declare it `positive dim T`."
+    (Has time) (E nd_sigma_sq)
 
 let ode_site acc ({ compartment; derivative } : ode_equation) =
   add acc ~subject:(SOde compartment)
@@ -525,7 +535,7 @@ let sites (m : model) : site list =
         ic_grad = _;              (* derivative map *)
         lets = _;                 (* a let is checked at its use sites; a
                                      `--define` arrives as its own site *)
-        transitions; ode_equations; time_functions; tables; interventions;
+        transitions; noise_drivers; ode_equations; time_functions; tables; interventions;
         observations; parameters; bindings; initial_conditions; balance;
         quantities; contrasts } = m in
   let acc = { out = [] } in
@@ -533,6 +543,7 @@ let sites (m : model) : site list =
      explains. *)
   List.iter (binding_site acc) bindings;
   List.iter (transition_sites acc) transitions;
+  List.iter (noise_driver_site acc) noise_drivers;
   List.iter (ode_site acc) ode_equations;
   List.iter (forcing_sites acc) time_functions;
   List.iter (table_sites acc) tables;

@@ -112,7 +112,7 @@ type run_namespace = NsQuantities | NsObservations
     [beta] is a [KParameter], [season] a [KTimeInput] (a forcing), [S] a
     [KCompartment] and [p] a [KIndexVar]. *)
 type name_kind =
-  | KCompartment | KParameter | KDefinition | KTable | KTimeInput
+  | KCompartment | KParameter | KDefinition | KTable | KTimeInput | KNoise
   | KIndexVar
       (** A variable bound by the declaration's index binders or by an
           enclosing [sum]. *)
@@ -573,7 +573,23 @@ type transition_decl = {
   tn_text : source_text;
 }
 
-(** One equation of the [ode] block: the time derivative of a real
+(** One entry of the [noise] block: a shared stochastic driving process.
+
+    {@camdl[
+      noise {
+        transmission[g in group] : gamma_white_noise(intensity = sigma_env[g])
+      }
+    ]} *)
+type noise_decl = {
+  nd_name       : string;
+  nd_indices    : index_binding list;
+  nd_kind       : string;
+  nd_intensity  : declared_expr;
+  nd_expands_to : string list option;
+  nd_text       : source_text;
+}
+
+(** One entry of the [ode] block: the time derivative of a real
     compartment. *)
 type ode_decl     = { od_compartment : string; od_derivative : declared_expr;
   od_text : source_text }
@@ -867,6 +883,7 @@ type declared_model = {
   dm_definitions            : definition_decl list;
   dm_tables                 : table_decl list;
   dm_time_inputs            : time_input_decl list;
+  dm_noise                  : noise_decl list;
   dm_timepoints             : timepoint_decl list;
   dm_transitions            : transition_decl list;
   dm_ode_equations          : ode_decl list;
@@ -980,7 +997,7 @@ let run_namespace_table =
 let name_kind_table =
   [ (KCompartment, "compartment"); (KParameter, "parameter");
     (KDefinition, "definition"); (KTable, "table");
-    (KTimeInput, "time_input");
+    (KTimeInput, "time_input"); (KNoise, "noise");
     (KIndexVar, "index_var"); (KLevel, "level"); (KBuiltin, "builtin");
     (KDataColumn, "data_column"); (KQuantity, "quantity");
     (KStream, "stream"); (KTransition, "transition");
@@ -1887,12 +1904,30 @@ let contrast_of_json j =
   { ct_name = as_str (g "name"); ct_body = xd (g "body");
     ct_text = source_text_of_json (g "source_text") }
 
+let noise_to_json (n : noise_decl) : json =
+  obj
+    [ ("name", str n.nd_name);
+      ("indices", bindings n.nd_indices);
+      ("kind", str n.nd_kind);
+      ("intensity", dx n.nd_intensity);
+      ("expands_to", opt strs n.nd_expands_to);
+      ("source_text", source_text_to_json n.nd_text) ]
+
+let noise_of_json j : noise_decl =
+  let g = record "noise" [ "name"; "indices"; "kind"; "intensity"; "expands_to"; "source_text" ] j in
+  { nd_name = as_str (g "name");
+    nd_indices = of_bindings (g "indices");
+    nd_kind = as_str (g "kind");
+    nd_intensity = xd (g "intensity");
+    nd_expands_to = of_opt of_strs (g "expands_to");
+    nd_text = source_text_of_json (g "source_text") }
+
 (* ── The document ────────────────────────────────────────────────────────── *)
 
 let model_fields =
   [ "schema_version"; "compile_inputs"; "time_unit"; "description"; "origin";
     "dimensions"; "compartments"; "stratify"; "parameters"; "definitions";
-    "tables"; "time_inputs"; "timepoints"; "transitions"; "ode_equations";
+    "tables"; "time_inputs"; "noise"; "timepoints"; "transitions"; "ode_equations";
     "balance"; "initial"; "observations"; "interventions"; "events";
     "reactive_interventions"; "scenarios"; "simulation"; "output";
     "quantities"; "contrasts" ]
@@ -1901,40 +1936,56 @@ let model_fields =
     [Invalid_argument] on a non-finite number, which JSON cannot hold. *)
 let to_json (m : declared_model) : json =
   obj
-    [ ("schema_version", int m.dm_schema_version);
-      ("compile_inputs", compile_inputs_to_json m.dm_compile_inputs);
-      ("time_unit", opt unit_lit_to_json m.dm_time_unit);
-      ("description", opt str m.dm_description);
-      ("origin", opt str m.dm_origin);
-      ("dimensions", list dimension_to_json m.dm_dimensions);
-      ("compartments", list compartment_to_json m.dm_compartments);
-      ("stratify", list stratify_to_json m.dm_stratify);
-      ("parameters", list parameter_to_json m.dm_parameters);
-      ("definitions", list definition_to_json m.dm_definitions);
-      ("tables", list table_to_json m.dm_tables);
-      ("time_inputs", list time_input_to_json m.dm_time_inputs);
-      ("timepoints", list timepoint_to_json m.dm_timepoints);
-      ("transitions", list transition_to_json m.dm_transitions);
-      ("ode_equations", list ode_to_json m.dm_ode_equations);
-      ("balance", list balance_to_json m.dm_balance);
-      ("initial", list initial_to_json m.dm_initial);
-      ("observations", list observation_to_json m.dm_observations);
-      ("interventions", list intervention_to_json m.dm_interventions);
-      ("events", list intervention_to_json m.dm_events);
-      ("reactive_interventions",
-       list reactive_to_json m.dm_reactive_interventions);
-      ("scenarios", list scenario_to_json m.dm_scenarios);
-      ("simulation", opt simulation_to_json m.dm_simulation);
-      ("output", opt output_to_json m.dm_output);
-      ("quantities", list quantity_to_json m.dm_quantities);
-      ("contrasts", list contrast_to_json m.dm_contrasts) ]
+    ([ ("schema_version", int m.dm_schema_version);
+       ("compile_inputs", compile_inputs_to_json m.dm_compile_inputs);
+       ("time_unit", opt unit_lit_to_json m.dm_time_unit);
+       ("description", opt str m.dm_description);
+       ("origin", opt str m.dm_origin);
+       ("dimensions", list dimension_to_json m.dm_dimensions);
+       ("compartments", list compartment_to_json m.dm_compartments);
+       ("stratify", list stratify_to_json m.dm_stratify);
+       ("parameters", list parameter_to_json m.dm_parameters);
+       ("definitions", list definition_to_json m.dm_definitions);
+       ("tables", list table_to_json m.dm_tables);
+       ("time_inputs", list time_input_to_json m.dm_time_inputs) ]
+     @ (match m.dm_noise with
+        | [] -> []
+        | ns -> [ ("noise", list noise_to_json ns) ])
+     @ [ ("timepoints", list timepoint_to_json m.dm_timepoints);
+         ("transitions", list transition_to_json m.dm_transitions);
+         ("ode_equations", list ode_to_json m.dm_ode_equations);
+         ("balance", list balance_to_json m.dm_balance);
+         ("initial", list initial_to_json m.dm_initial);
+         ("observations", list observation_to_json m.dm_observations);
+         ("interventions", list intervention_to_json m.dm_interventions);
+         ("events", list intervention_to_json m.dm_events);
+         ("reactive_interventions",
+          list reactive_to_json m.dm_reactive_interventions);
+         ("scenarios", list scenario_to_json m.dm_scenarios);
+         ("simulation", opt simulation_to_json m.dm_simulation);
+         ("output", opt output_to_json m.dm_output);
+         ("quantities", list quantity_to_json m.dm_quantities);
+         ("contrasts", list contrast_to_json m.dm_contrasts) ])
 
 (** Reads a section {!to_json} wrote. Raises [Serde.DeserError] on a missing
     or unknown field or tag, a wrong JSON type, and a [schema_version] other
     than {!schema_version}. An unknown top-level field is reported before the
     version is compared. *)
 let of_json (j : json) : declared_model =
-  let g = record "declared model" model_fields j in
+  let g_opt = match j with
+    | `Assoc kvs ->
+      List.iter
+        (fun (k, _) ->
+          if not (List.mem k model_fields) then
+            fail "declared model: unknown field '%s'" k)
+        kvs;
+      fun k -> List.assoc_opt k kvs
+    | _ -> fail "declared model: expected an object, got %s" (Yojson.Safe.to_string j)
+  in
+  let g k = match g_opt k with
+    | Some v -> v
+    | None -> fail "declared model: missing field '%s'" k
+  in
   let version = as_int (g "schema_version") in
   if version <> schema_version then
     fail "declared model: schema_version %d is not the supported version %d"
@@ -1951,6 +2002,9 @@ let of_json (j : json) : declared_model =
     dm_definitions = of_list definition_of_json (g "definitions");
     dm_tables = of_list table_of_json (g "tables");
     dm_time_inputs = of_list time_input_of_json (g "time_inputs");
+    dm_noise = (match g_opt "noise" with
+                | None -> []
+                | Some v -> of_list noise_of_json v);
     dm_timepoints = of_list timepoint_of_json (g "timepoints");
     dm_transitions = of_list transition_of_json (g "transitions");
     dm_ode_equations = of_list ode_of_json (g "ode_equations");

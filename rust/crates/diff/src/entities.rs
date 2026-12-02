@@ -120,6 +120,7 @@ pub fn entities(model: &DeclaredModel) -> Vec<Entity> {
         definitions,
         tables,
         time_inputs,
+        noise,
         timepoints,
         transitions,
         ode_equations,
@@ -181,6 +182,10 @@ pub fn entities(model: &DeclaredModel) -> Vec<Entity> {
     for t in time_inputs {
         let e = entity(Category::TimeInput, t.name.clone(), t, &t.source_text);
         out.push(provided(e, "time_input", std::slice::from_ref(&t.name)));
+    }
+    for n in noise {
+        let e = entity(Category::Noise, n.name.clone(), n, &n.source_text);
+        out.push(provided(e, "noise", std::slice::from_ref(&n.name)));
     }
     for t in timepoints {
         out.push(entity(Category::Timepoint, t.name.clone(), t, &t.source_text));

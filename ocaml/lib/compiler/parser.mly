@@ -577,7 +577,7 @@
 %token HASH_LBRACKET (* #[ — attribute opener *)
 
 (* ── Keywords ───────────────────────────────────────────────────────────── *)
-%token TIME_UNIT COMPARTMENTS PARAMETERS TABLES FORCING
+%token TIME_UNIT COMPARTMENTS PARAMETERS TABLES FORCING NOISE
 %token TRANSITIONS OBSERVATIONS INTERVENTIONS ODE OUTPUT SIMULATE
 %token INIT TIMEPOINTS SCENARIOS EXTENDS STRATIFY LET FROM TO WHERE SUM
 %token CONSECUTIVE IN BY DIMENSIONS ONLY REAL INTEGER RATE PROBABILITY POSITIVE COUNT
@@ -644,6 +644,8 @@ declaration:
       { DTables ts }
   | FORCING LBRACE fs = func_list RBRACE
       { DForcing fs }
+  | NOISE LBRACE ns = noise_list RBRACE
+      { DNoise ns }
   | TRANSITIONS LBRACE trs = transition_list RBRACE
       { DTransitions trs }
   | OBSERVATIONS LBRACE obs = obs_list RBRACE
@@ -1005,6 +1007,22 @@ func_args:
 func_arg:
   | k = IDENT EQ s = STRING { (k, FStr s) }
   | k = IDENT EQ v = expr   { (k, FExpr v) }
+
+(* ── Noise block ────────────────────────────────────────────────────────── *)
+
+noise_list:
+  | ns = list(noise_decl_sep) { ns }
+
+noise_decl_sep:
+  | n = noise_decl       { n }
+  | n = noise_decl COMMA { comma_sep_error ~sp:$startpos ~ep:$endpos "noise"; n }
+
+noise_decl:
+  | d = doc_opt name = IDENT ibs = index_bindings_opt COLON kind = IDENT
+    LPAREN args = separated_list(COMMA, kw_expr) RPAREN
+      { { ndname = name; ndindices = ibs; ndkind = kind; ndargs = args; nddoc = d;
+          ndloc  = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos;
+          ndspan = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos } }
 
 (* ── Transitions block ──────────────────────────────────────────────────── *)
 
@@ -1989,6 +2007,7 @@ kw_arg_name:
   | EVERY       { "every" }  (* date_range(start, end, every = 7 'days) — §4 *)
   | TO          { "to" }     (* hyper_erlang branch(..., to = D) — staged-residence §4 *)
   | DIM         { "dim" }    (* unchecked_dim(e, dim = population, ...) *)
+  | NOISE       { "noise" }  (* overdispersed(rate, noise = driver) *)
 
 kw_expr:
   | k = kw_arg_name EQ v = expr { (k, v) }

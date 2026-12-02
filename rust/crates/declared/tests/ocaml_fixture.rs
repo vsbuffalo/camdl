@@ -48,7 +48,12 @@ fn minimal_has_every_optional_absent() {
     assert!(m.time_unit.is_none() && m.description.is_none() && m.origin.is_none());
     assert!(m.simulation.is_none());
     assert_eq!(m.output, Some(OutputDecl { trajectories: None, source_text: None }));
-    assert!(m.dimensions.is_empty() && m.transitions.is_empty() && m.contrasts.is_empty());
+    assert!(
+        m.dimensions.is_empty()
+            && m.noise.is_empty()
+            && m.transitions.is_empty()
+            && m.contrasts.is_empty()
+    );
 }
 
 /// Every variant of every expression-level enum appears in `all_variants`.
@@ -65,7 +70,7 @@ fn all_variants_uses_every_expression_level_variant() {
         patterns.push(format!("{{\"{tag}\":{{"));
     }
     for kind in [
-        "compartment", "parameter", "definition", "table", "time_input", "index_var",
+        "compartment", "parameter", "definition", "table", "time_input", "noise", "index_var",
         "level", "builtin", "data_column", "quantity", "stream", "transition", "dimension",
         "obs_anchor", "keyword", "unresolved",
     ] {
@@ -150,6 +155,7 @@ fn all_variants_uses_every_declaration_level_variant() {
     assert!(arg_values().any(|v| matches!(v, TimeInputValue::Str { .. })));
     assert!(arg_values().any(|v| matches!(v, TimeInputValue::Expr { .. })));
 
+    assert!(!m.noise.is_empty());
     assert!(m.transitions.iter().any(|t| matches!(t.to, Destination::Sum { .. })));
     assert!(m.transitions.iter().any(|t| matches!(t.to, Destination::Branch { .. })));
     assert!(m.transitions.iter().any(|t| matches!(t.dynamics, Dynamics::Rate { .. })));

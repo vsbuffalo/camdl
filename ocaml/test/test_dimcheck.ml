@@ -37,6 +37,7 @@ let empty_model
     ?(name = "test")
     ?(compartments = [])
     ?(transitions = [])
+    ?(noise_drivers = [])
     ?(parameters = [])
     ?(observations = [])
     ?(ode_equations = [])
@@ -52,6 +53,7 @@ let empty_model
     origin_rata_die = None;
     compartments;
     transitions;
+    noise_drivers;
     ode_equations;
     time_functions;
     tables;

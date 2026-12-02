@@ -97,7 +97,7 @@ let expansion_of bases name =
 (* The kinds that name a declaration. A name may not be two of them. *)
 let declaring_kinds =
   [ "compartment"; "parameter"; "definition"; "table"; "time_input";
-    "quantity"; "stream"; "transition"; "dimension" ]
+    "noise"; "quantity"; "stream"; "transition"; "dimension" ]
 
 let check_names file (d : D.declared_model) =
   let j = D.to_json d in
@@ -106,6 +106,7 @@ let check_names file (d : D.declared_model) =
   let defs = List.map (fun (l : D.definition_decl) -> l.df_name) d.dm_definitions in
   let tables = List.map (fun (t : D.table_decl) -> t.tb_name) d.dm_tables in
   let inputs = List.map (fun (f : D.time_input_decl) -> f.ti_name) d.dm_time_inputs in
+  let noises = List.map (fun (n : D.noise_decl) -> n.nd_name) d.dm_noise in
   let quantities = List.map (fun (q : D.quantity_decl) -> q.qd_name) d.dm_quantities in
   let streams = List.map (fun (o : D.observation_decl) -> o.ob_name) d.dm_observations in
   let transitions = List.map (fun (t : D.transition_decl) -> t.tn_name) d.dm_transitions in
@@ -125,6 +126,7 @@ let check_names file (d : D.declared_model) =
       | "definition" -> List.mem name defs
       | "table" -> List.mem name tables
       | "time_input" -> List.mem name inputs
+      | "noise" -> List.mem name noises
       | "quantity" -> List.mem name quantities
       | "stream" -> List.mem name streams
       | "transition" -> expansion_of transitions name

@@ -129,6 +129,7 @@ fn model(rates: &[Expr], bindings: Vec<Binding>) -> Model {
                 lineage: None,
             })
             .collect(),
+        noise_drivers: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

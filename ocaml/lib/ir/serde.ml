@@ -475,19 +475,37 @@ let draw_method_to_json (dm : draw_method) : Yojson.Safe.t =
   | DrawOverdispersed { sigma_sq; sigma_sq_grad } ->
     obj ([("overdispersed", expr_to_json sigma_sq)]
          @ grad_field "overdispersed_grad" sigma_sq_grad)
+  | DrawSharedOverdispersed { driver } ->
+    obj [("shared_overdispersed", str driver)]
 
 let draw_method_of_json j =
   match j with
   | `String "poisson"       -> Ir.DrawPoisson
   | `String "deterministic" -> Ir.DrawDeterministic
   | `Assoc fields when List.mem_assoc "overdispersed" fields ->
+    if List.mem_assoc "shared_overdispersed" fields then
+      fail "draw_method cannot carry both \"overdispersed\" and \"shared_overdispersed\"";
     let sigma_sq = expr_of_json (List.assoc "overdispersed" fields) in
     let sigma_sq_grad = match List.assoc_opt "overdispersed_grad" fields with
       | None | Some `Null -> []
       | Some g -> grad_map_of_json g
     in
     Ir.DrawOverdispersed { sigma_sq; sigma_sq_grad }
-  | _ -> fail "draw_method must be \"poisson\", \"deterministic\", or {\"overdispersed\": expr}"
+  | `Assoc [("shared_overdispersed", d)] ->
+    Ir.DrawSharedOverdispersed { driver = as_string d }
+  | _ -> fail "draw_method must be \"poisson\", \"deterministic\", {\"overdispersed\": expr}, or {\"shared_overdispersed\": string}"
+
+let noise_driver_to_json (nd : noise_driver) : Yojson.Safe.t =
+  obj ([ ("name",     str nd.nd_name);
+         ("sigma_sq", expr_to_json nd.nd_sigma_sq) ]
+       @ grad_field "sigma_sq_grad" nd.nd_sigma_sq_grad)
+
+let noise_driver_of_json (j : Yojson.Safe.t) : noise_driver =
+  { nd_name = as_string (member "name" j);
+    nd_sigma_sq = expr_of_json (member "sigma_sq" j);
+    nd_sigma_sq_grad = match member_opt "sigma_sq_grad" j with
+      | None | Some `Null -> []
+      | Some g -> grad_map_of_json g }
 
 let transition_lineage_to_json (l : transition_lineage) : Yojson.Safe.t =
   obj [
@@ -1754,7 +1772,8 @@ let doc_index_to_json (di : doc_index) : Yojson.Safe.t =
     category "transitions"  di.di_transitions @
     category "observations" di.di_observations @
     category "dimensions"   di.di_dimensions @
-    category "quantities"   di.di_quantities)
+    category "quantities"   di.di_quantities @
+    category "noise"        di.di_noise)
 
 let doc_index_of_json j : doc_index =
   let category name = match member_opt name j with
@@ -1770,12 +1789,13 @@ let doc_index_of_json j : doc_index =
     di_transitions  = category "transitions";
     di_observations = category "observations";
     di_dimensions   = category "dimensions";
-    di_quantities   = category "quantities"; }
+    di_quantities   = category "quantities";
+    di_noise        = category "noise"; }
 
 let doc_index_is_empty (di : doc_index) : bool =
   di.di_model = None
   && di.di_parameters = [] && di.di_constants = [] && di.di_compartments = [] && di.di_transitions = []
-  && di.di_observations = [] && di.di_dimensions = [] && di.di_quantities = []
+  && di.di_observations = [] && di.di_dimensions = [] && di.di_quantities = [] && di.di_noise = []
 
 let parameter_to_json (p : parameter) : Yojson.Safe.t =
   obj [
@@ -2129,6 +2149,10 @@ let model_to_json (m : model) : Yojson.Safe.t =
     @ (match m.origin_rata_die with None -> [] | Some n -> [("origin_rata_die", `Int n)]) @ [
     ("compartments",       arr (List.map compartment_to_json m.compartments));
     ("transitions",        arr (List.map transition_to_json m.transitions));
+  ] @ (match m.noise_drivers with
+       | [] -> []
+       | ds -> [("noise_drivers", arr (List.map noise_driver_to_json ds))])
+    @ [
     ("ode_equations",      arr (List.map ode_equation_to_json m.ode_equations));
     ("time_functions",     arr (List.map time_function_to_json m.time_functions));
     ("tables",             arr (List.map table_to_json m.tables));
@@ -2183,6 +2207,8 @@ let model_of_json (j : Yojson.Safe.t) : model =
     origin_rata_die    = (match member_opt "origin_rata_die" j with Some (`Int n) -> Some n | _ -> None);
     compartments       = List.map compartment_of_json      (as_list (member "compartments"   j));
     transitions        = List.map transition_of_json       (as_list (member "transitions"    j));
+    noise_drivers      = (match member_opt "noise_drivers" j with
+                          | Some (`List v) -> List.map noise_driver_of_json v | _ -> []);
     ode_equations      = List.map ode_equation_of_json     (as_list (member "ode_equations"  j));
     time_functions     = List.map time_function_of_json    (as_list (member "time_functions" j));
     tables             = List.map table_of_json            (as_list (member "tables"         j));

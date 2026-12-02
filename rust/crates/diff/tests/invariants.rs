@@ -158,6 +158,7 @@ fn every_declaration_has_exactly_one_row() {
             + m.definitions.len()
             + m.tables.len()
             + m.time_inputs.len()
+            + m.noise.len()
             + m.timepoints.len()
             + m.transitions.len()
             + m.ode_equations.len()

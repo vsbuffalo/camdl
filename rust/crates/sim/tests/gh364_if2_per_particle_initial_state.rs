@@ -279,6 +279,7 @@ fn pure_ic_sir_model() -> (CompiledModel, Vec<f64>) {
                 lineage: None,
             },
         ],
+        noise_drivers: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

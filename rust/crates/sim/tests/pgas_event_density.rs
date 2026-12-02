@@ -126,6 +126,7 @@ fn sir_with_seed_event() -> Model {
             mk_transition("infection", "S", "I", infection_rate),
             mk_transition("recovery",  "I", "R", recovery_rate),
         ],
+        noise_drivers: vec![],
         ode_equations: vec![], time_functions: vec![], tables: vec![],
         observations: vec![],
         parameters: vec![param("beta", 0.4), param("gamma", 0.143)],
@@ -216,6 +217,7 @@ fn seir_with_seed_event(n_seed: i64, tau: f64) -> Model {
             mk_transition("progression", "E", "I", progression_rate),
             mk_transition("recovery",    "I", "R", recovery_rate),
         ],
+        noise_drivers: vec![],
         ode_equations: vec![], time_functions: vec![], tables: vec![],
         observations: vec![],
         parameters: vec![

@@ -2,6 +2,7 @@
 # Source: the committed *.ir.json files under ocaml/golden and tests/fixtures/*/ir (primary).
 # Recorded at commit: 295068bf6
 # Regenerate: make update-golden-model-hashes
+# Rows added at commit 715cffbb1: ocaml/golden/sir_shared_noise.ir.json
 file	model_ir_hash
 ocaml/golden/bimolecular.ir.json	c5f1ce12f64ddd80a236805d23350b2fe87fc9f17049ccc9e791d075124a2ef7
 ocaml/golden/branching_si_symp_asym.ir.json	ddb7e9b4fbe471aba787ebbc9cb7af0bee64fa2f15042a286f85553b148b6fb4
@@ -56,6 +57,7 @@ ocaml/golden/sir_patches_5.ir.json	8fc5059ce8a30265cce19829b2df83b0c80d27e1a03dd
 ocaml/golden/sir_priors.ir.json	3693dac7eb0eb4df8acc2e7e4ee7feb3f81f4e34099ebff77bc062bec9bb3d41
 ocaml/golden/sir_reservoir.ir.json	84b7f0760d815c080fcb344057716a310e89c7af6098d8a35a048344abf1e990
 ocaml/golden/sir_reservoir_mixed.ir.json	5057d7ce0c578efd9383b8019d067a47da98c2977e0934d03c778eed0c6f2fe5
+ocaml/golden/sir_shared_noise.ir.json	0f0c368ebd585308bdb6909dd0c305fb36e805e14e3dc3185c51e746f05ae640
 ocaml/golden/sir_spatial_sum.ir.json	9761f8bafd2cee0e46c2f481db67fa38cc442f2a8986c3bde05fba42c243d337
 ocaml/golden/sir_spatial_where.ir.json	b380d3f10c6e99a8cabbd00d5bfee9f3c2a87271acc166acb77350c6a2ab3e7d
 ocaml/golden/sir_two_overdispersed.ir.json	ddf286dac3d1c5be9897166753532f5256a8908b07260127b3769762d6d214ae

@@ -360,6 +360,7 @@ let diagnose_validate_error ctx (err : Validate.error) : Diagnostics.diagnostic 
     | Validate.InBinding      b -> Expander.let_loc ctx b
     | Validate.InInit         c -> comp_loc c
     | Validate.InQuantity     q -> Expander.quantity_loc ctx q
+    | Validate.InNoiseDriver  n -> Expander.noise_loc ctx n
   in
   let (code, message, hint, loc) = match err with
     | DuplicateCompartment s ->
@@ -378,6 +379,12 @@ let diagnose_validate_error ctx (err : Validate.error) : Diagnostics.diagnostic 
       Some "two `parameters` entries (or a stratified family) share this name; \
             rename or remove one",
       par_loc s
+    | DuplicateNoiseDriver s ->
+      "E524",
+      Printf.sprintf "duplicate noise driver after expansion: '%s'" s,
+      Some "two `noise` entries (or an indexed family) share this name; \
+            rename or remove one",
+      Expander.noise_loc ctx s
     | UnknownCompartment (s, site) ->
       "E503",
       Printf.sprintf "unknown compartment referenced: '%s'" s,
@@ -403,6 +410,11 @@ let diagnose_validate_error ctx (err : Validate.error) : Diagnostics.diagnostic 
       "E506",
       Printf.sprintf "unknown time_function referenced: '%s'" s,
       Some "check the `time_functions` block for a matching declaration",
+      site_loc site
+    | UnknownNoiseDriver (s, site) ->
+      "E525",
+      Printf.sprintf "unknown noise driver referenced: '%s'" s,
+      Some "check the `noise` block for a matching declaration",
       site_loc site
     | ForcingBasisOutsideGradient (s, site) ->
       (* No DSL spelling reaches this: autodiff writes the node only into
@@ -433,6 +445,7 @@ let diagnose_validate_error ctx (err : Validate.error) : Diagnostics.diagnostic 
         | Validate.InBinding      b -> Printf.sprintf "let '%s'" b
         | Validate.InInit         c -> Printf.sprintf "the initial value of '%s'" c
         | Validate.InQuantity     q -> Printf.sprintf "quantity '%s'" q
+        | Validate.InNoiseDriver  n -> Printf.sprintf "noise driver '%s'" n
       in
       let value =
         if Float.is_nan v then "NaN"
@@ -596,6 +609,7 @@ let run_dimcheck_full (d : compile_detail)
       | Some (Dimcheck.SForcing f)     -> Expander.forcing_loc     d.ctx f
       | Some (Dimcheck.STable t)       -> Expander.table_loc       d.ctx t
       | Some (Dimcheck.SBalance _)     -> Expander.balance_loc     d.ctx
+      | Some (Dimcheck.SNoiseDriver n) -> Expander.noise_loc       d.ctx n
       | Some (Dimcheck.SBinding _) | None -> Diagnostics.no_loc
     in
     let result =
@@ -797,6 +811,7 @@ let run_analysis (d : compile_detail)
   else begin
     let (ddiags, qdims) = Passtime.time "dimcheck" (fun () -> run_dimcheck_full d) in
     emit_all ddiags;
+    emit_all (Expander.unused_noise_warnings d.ctx d.model.Ir.noise_drivers);
     emit_all (Passtime.time "lint" (fun () -> run_lint d));
     if Diagnostics.has_errors d.ctx.diags then None
     else begin
@@ -837,6 +852,16 @@ let finish_compile (d : compile_detail) : (Ir.model, string) result =
     let transitions =
       Passtime.time "autodiff-sigma"
         (fun () -> Autodiff.differentiate_overdispersion transitions param_names tfs tbls) in
+    (* Prune declared noise drivers that no emitted transition references
+       (W204 was already emitted during run_analysis, after Validate and
+       Dimcheck checked all declared drivers). *)
+    let active_noise_drivers =
+      List.filter (fun (nd : Ir.noise_driver) ->
+        Expander.is_noise_driver_used d.ctx nd.nd_name)
+        d.model.Ir.noise_drivers in
+    let noise_drivers =
+      Passtime.time "autodiff-noise"
+        (fun () -> Autodiff.differentiate_noise_drivers active_noise_drivers param_names tfs tbls) in
     let observations =
       Passtime.time "autodiff-obs"
         (fun () -> Autodiff.differentiate_observations d.model.Ir.observations param_names tfs tbls) in
@@ -905,6 +930,7 @@ let finish_compile (d : compile_detail) : (Ir.model, string) result =
        be written before them. *)
     let m = annotate_quantity_dims qdims
               { d.model with Ir.transitions = transitions;
+                             Ir.noise_drivers;
                              Ir.observations = observations;
                              Ir.interventions;
                              Ir.initial_conditions;

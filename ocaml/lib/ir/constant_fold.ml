@@ -203,7 +203,7 @@ let fold_draw_method fe (dm : draw_method) : draw_method =
   | DrawOverdispersed { sigma_sq; sigma_sq_grad } ->
       DrawOverdispersed
         { sigma_sq = fe sigma_sq; sigma_sq_grad = fold_grad_map fe sigma_sq_grad }
-  | (DrawPoisson | DrawDeterministic) as dm -> dm
+  | (DrawSharedOverdispersed _ | DrawPoisson | DrawDeterministic) as dm -> dm
 
 (* Observation projection ([DerivedExpr] only) + every likelihood argument and
    its gradient map. Exhaustive so a new likelihood variant is a compile error. *)
@@ -244,6 +244,12 @@ let fold_model (m : model) : model =
                      rate_state_grad = fold_grad_map fe t.rate_state_grad;
                      draw_method = fold_draw_method fe t.draw_method })
           m.transitions;
+      noise_drivers =
+        List.map
+          (fun (nd : noise_driver) ->
+            { nd with nd_sigma_sq = fe nd.nd_sigma_sq;
+                      nd_sigma_sq_grad = fold_grad_map fe nd.nd_sigma_sq_grad })
+          m.noise_drivers;
       bindings = List.map (fun (b : binding) -> { b with bexpr = fe b.bexpr }) m.bindings;
       ode_equations =
         List.map (fun (eq : ode_equation) -> { eq with derivative = fe eq.derivative }) m.ode_equations;

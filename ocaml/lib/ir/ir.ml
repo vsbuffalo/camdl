@@ -291,9 +291,24 @@ type draw_method =
           chain-binomial backend supports it. [sigma_sq_grad] is the
           derivative of [sigma_sq] with respect to each parameter, empty when
           not computed. *)
+  | DrawSharedOverdispersed of { driver : string }
+      (** [overdispersed(rate, noise = driver)]: the rate is multiplied in each
+          step by the unit-mean Gamma multiplier of the named entry in
+          {!model.noise_drivers}, shared across every transition that references
+          [driver]. *)
   | DrawDeterministic
       (** [deterministic(rate)]: the transition fires [rate * dt] times,
           rounded to the nearest integer, with no noise. *)
+
+(** One shared environmental gamma white-noise driver declared in [noise {}].
+    Over a substep of duration [dt], the runtime draws one multiplier
+    [G ~ Gamma(dt / nd_sigma_sq, nd_sigma_sq / dt)] per particle and multiplies
+    the propensity of every transition whose [draw_method] names [nd_name]. *)
+type noise_driver = {
+  nd_name:          string;
+  nd_sigma_sq:      expr;
+  nd_sigma_sq_grad: (string * deriv_entry) list;
+}
 
 (** How a [#[lineage]] transition chooses which existing individual caused
     each firing, so that the runtime can record a genealogy. The compiler
@@ -1126,12 +1141,13 @@ type doc_index = {
   di_observations: (string * doc) list;
   di_dimensions:   (string * doc) list;
   di_quantities:   (string * doc) list;
+  di_noise:        (string * doc) list;
 }
 
 let empty_doc_index = {
   di_model = None;
   di_parameters = []; di_constants = []; di_compartments = []; di_transitions = [];
-  di_observations = []; di_dimensions = []; di_quantities = [];
+  di_observations = []; di_dimensions = []; di_quantities = []; di_noise = [];
 }
 
 (** A model constant: a typed [let] with a constant body, such as
@@ -1535,6 +1551,10 @@ type model = {
   origin_rata_die:    int option;       (** The proleptic Gregorian day number of [origin], so the runtime need not parse the date. *)
   compartments:       compartment list;
   transitions:        transition list;
+  noise_drivers:      noise_driver list;
+      (** Shared environmental gamma white-noise drivers referenced by
+          {!DrawSharedOverdispersed} transitions; empty when the model declares
+          none. *)
   ode_equations:      ode_equation list;
   time_functions:     time_function list;
   tables:             table list;

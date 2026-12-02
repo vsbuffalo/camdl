@@ -1,0 +1,61 @@
+# SIR cohort model with group-shared environmental transmission noise
+time_unit = 'days
+
+dimensions {
+  cohort = [c1, c2, c3, c4]
+  group  = [child, adult]
+}
+
+compartments { S, I, R }
+stratify(by = cohort)
+
+parameters {
+  beta      : rate
+  gamma     : rate
+  sigma_env[group] : positive dim T
+  S0        : count
+  I0        : count
+}
+
+tables {
+  in_group[cohort, group] : positive = [[1, 0], [1, 0], [0, 1], [0, 1]]
+}
+
+noise {
+  #' Shared environmental transmission shock per broad contact group
+  transmission[g in group] : gamma_white_noise(intensity = sigma_env[g])
+}
+
+let N = S + I + R
+
+transitions {
+  infection[c in cohort, g in group] : S[c] --> I[c]
+    @ overdispersed(beta * S[c] * I / N, noise = transmission[g])
+    where in_group[c, g] == 1
+  recovery[c in cohort] : I[c] --> R[c]
+    @ gamma * I[c]
+}
+
+init {
+  S[c in cohort] = S0
+  I[c in cohort] = I0
+}
+
+simulate {
+  from = 0 'days
+  to   = 30 'days
+  dt   = 1 'days
+}
+
+scenarios {
+  baseline {
+    set = {
+      beta = 0.3
+      gamma = 0.1
+      sigma_env_child = 0.05
+      sigma_env_adult = 0.02
+      S0 = 2500
+      I0 = 10
+    }
+  }
+}

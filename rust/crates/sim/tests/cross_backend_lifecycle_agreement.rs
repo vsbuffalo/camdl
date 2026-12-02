@@ -426,6 +426,7 @@ fn zero_rate_model(
             rate_grad: Default::default(),
             lineage: None,
         }],
+        noise_drivers: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

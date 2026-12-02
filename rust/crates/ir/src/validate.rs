@@ -17,6 +17,12 @@ pub enum ValidationError {
     #[error("duplicate parameter name: {0}")]
     DuplicateParameter(String),
 
+    #[error("duplicate noise driver name: {0}")]
+    DuplicateNoiseDriver(String),
+
+    #[error("transition '{transition}' references unknown noise driver '{driver}'")]
+    UnknownNoiseDriver { transition: String, driver: String },
+
     #[error("transition '{transition}' stoichiometry references unknown compartment '{compartment}'")]
     UnknownCompartmentInStoichiometry { transition: String, compartment: String },
 
@@ -353,6 +359,23 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
         }
     }
 
+    let mut noise_names: HashSet<&str> = HashSet::new();
+    for nd in &model.noise_drivers {
+        if !noise_names.insert(nd.name.as_str()) {
+            errors.push(ValidationError::DuplicateNoiseDriver(nd.name.clone()));
+        }
+    }
+    for tr in &model.transitions {
+        if let crate::transition::DrawMethod::SharedOverdispersed { driver } = &tr.draw_method {
+            if !noise_names.contains(driver.as_str()) {
+                errors.push(ValidationError::UnknownNoiseDriver {
+                    transition: tr.name.clone(),
+                    driver: driver.clone(),
+                });
+            }
+        }
+    }
+
     // ── Stoichiometry checks ──────────────────────────────────────────────────
 
     for tr in &model.transitions {
@@ -406,6 +429,9 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
 
     for tr in &model.transitions {
         check_expr(&tr.rate, &ctx, false, &mut errors);
+    }
+    for nd in &model.noise_drivers {
+        check_expr(&nd.sigma_sq, &ctx, false, &mut errors);
     }
     check_gradient_forcing_basis(model, &mut errors);
     for eq in &model.ode_equations {
@@ -989,6 +1015,7 @@ fn check_misplaced_forcing_basis(model: &Model, errors: &mut Vec<ValidationError
             sites.push(sigma_sq);
         }
     }
+    sites.extend(model.noise_drivers.iter().map(|nd| &nd.sigma_sq));
     sites.extend(model.ode_equations.iter().map(|eq| &eq.derivative));
     sites.extend(model.bindings.iter().map(|b| &b.expr));
     sites.extend(model.per_eval_bindings.iter().map(|b| &b.expr));
@@ -1145,6 +1172,9 @@ fn check_gradient_forcing_basis(model: &Model, errors: &mut Vec<ValidationError>
         if let crate::transition::DrawMethod::Overdispersed { sigma_sq_grad, .. } = &tr.draw_method {
             sigma_sq_grad.values().for_each(&mut each);
         }
+    }
+    for nd in &model.noise_drivers {
+        nd.sigma_sq_grad.values().for_each(&mut each);
     }
     for obs in &model.observations {
         obs.projection_state_grad.iter().for_each(|(_, d)| each(d));
@@ -2171,5 +2201,34 @@ mod tests {
             assert!(errs.iter().any(|e| matches!(e, ValidationError::InvalidHorizon { .. })),
                 "expected InvalidHorizon for ({t_start}, {t_end}), got: {errs:?}");
         }
+    }
+
+    #[test]
+    fn noise_driver_validation_rejects_duplicate_and_unknown() {
+        use std::collections::HashMap;
+        use crate::transition::{DrawMethod, NoiseDriver};
+
+        let mut m = load_sir();
+        m.noise_drivers.push(NoiseDriver {
+            name: "env".into(),
+            sigma_sq: Expr::const_(0.1),
+            sigma_sq_grad: HashMap::new(),
+        });
+        m.noise_drivers.push(NoiseDriver {
+            name: "env".into(),
+            sigma_sq: Expr::const_(0.2),
+            sigma_sq_grad: HashMap::new(),
+        });
+        let errs = validate(&m).expect_err("duplicate noise driver must fail");
+        assert!(errs.iter().any(|e| matches!(e, ValidationError::DuplicateNoiseDriver(n) if n == "env")),
+            "expected DuplicateNoiseDriver, got: {errs:?}");
+
+        let mut m2 = load_sir();
+        m2.transitions[0].draw_method = DrawMethod::SharedOverdispersed { driver: "missing".into() };
+        let errs2 = validate(&m2).expect_err("unknown noise driver must fail");
+        assert!(errs2.iter().any(|e| matches!(e,
+            ValidationError::UnknownNoiseDriver { transition, driver }
+                if *transition == m2.transitions[0].name && driver == "missing")),
+            "expected UnknownNoiseDriver, got: {errs2:?}");
     }
 }

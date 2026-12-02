@@ -45,7 +45,7 @@ let const v = ex ~katex:(Printf.sprintf "%g" v) (num v)
 (* Every name kind, once. *)
 let all_name_kinds =
   [ nr KCompartment "S"; nr KParameter "beta"; nr KDefinition "N";
-    nr KTable "contact"; nr KTimeInput "pop";
+    nr KTable "contact"; nr KTimeInput "pop"; nr KNoise "env";
     nr KIndexVar "a"; nr KLevel "child"; nr KBuiltin "t";
     nr KDataColumn "tested"; nr KQuantity "peak"; nr KStream "cases";
     nr KTransition "infection"; nr KDimension "age";
@@ -210,6 +210,11 @@ let model : declared_model =
           ti_args =
             [ { ta_name = "file"; ta_value = TvStr "data/pop.tsv" };
               { ta_name = "period"; ta_value = TvExpr (ex (TUnit (1.0, UYears))) } ] } ];
+    dm_noise =
+      [ { nd_text = written; nd_name = "env"; nd_indices = [ BIn ("a", "age") ];
+          nd_kind = "gamma_white_noise";
+          nd_intensity = ex ~reads:[ nr KParameter "sigma_se" ] (param "sigma_se");
+          nd_expands_to = Some [ "env_child"; "env_adult" ] } ];
     dm_timepoints = [ { tp_text = written; tp_name = "sia1"; tp_time = ex (TUnit (30.0, UDays)) } ];
     dm_transitions =
       [ { tn_text = written_transition; tn_name = "infection"; tn_indices = [ BIn ("a", "age") ];
@@ -391,7 +396,7 @@ let minimal : declared_model =
     dm_time_unit = None; dm_description = None; dm_origin = None;
     dm_dimensions = []; dm_compartments = []; dm_stratify = [];
     dm_parameters = []; dm_definitions = []; dm_tables = [];
-    dm_time_inputs = []; dm_timepoints = []; dm_transitions = [];
+    dm_time_inputs = []; dm_noise = []; dm_timepoints = []; dm_transitions = [];
     dm_ode_equations = []; dm_balance = []; dm_initial = [];
     dm_observations = []; dm_interventions = []; dm_events = [];
     dm_reactive_interventions = []; dm_scenarios = [];

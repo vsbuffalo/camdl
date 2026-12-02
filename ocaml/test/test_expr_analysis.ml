@@ -78,7 +78,7 @@ let model_with_bindings bs =
   {
     name = "t"; version = "1"; time_unit = "days"; description = None;
     origin = None; origin_rata_die = None;
-    compartments = []; transitions = []; ode_equations = [];
+    compartments = []; transitions = []; noise_drivers = []; ode_equations = [];
     time_functions = []; tables = []; interventions = []; observations = [];
     parameters = []; constants = []; bindings = bs; per_eval_bindings = [];
     initial_conditions = [];

@@ -409,6 +409,7 @@ fn prior_only_model() -> Arc<CompiledModel> {
             rate_grad,
             lineage: None,
         }],
+        noise_drivers: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

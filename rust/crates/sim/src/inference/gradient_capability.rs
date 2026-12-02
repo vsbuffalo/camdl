@@ -193,12 +193,16 @@ pub(crate) fn scan_unsupported_gradients(
             note(&d.grad, &mut refused);
         }
     }
-    // (b) Transition rate gradients + σ² overdispersion gradients.
+    // (b) Transition rate gradients + σ² overdispersion gradients (per-transition
+    //     and shared noise drivers).
     for t in &model.transitions {
         note(&t.rate_grad, &mut refused);
         if let DrawMethod::Overdispersed { sigma_sq_grad, .. } = &t.draw_method {
             note(sigma_sq_grad, &mut refused);
         }
+    }
+    for nd in &model.noise_drivers {
+        note(&nd.sigma_sq_grad, &mut refused);
     }
     // (c) An estimated param reaching a Binomial/BetaBinomial `n` (after
     //     projection inlining). `n` carries no grad field, so scan it directly.

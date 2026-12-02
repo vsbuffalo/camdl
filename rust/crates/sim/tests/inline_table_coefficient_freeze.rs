@@ -62,6 +62,7 @@ fn decay_model() -> Model {
             rate_grad: HashMap::new(),
             lineage: None,
         }],
+        noise_drivers: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![Table {

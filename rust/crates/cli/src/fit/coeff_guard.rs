@@ -352,6 +352,9 @@ pub fn ic_coefficient_only_estimated(model: &ir::Model, estimated: &HashSet<Stri
     for t in &model.transitions {
         collect_forcing_table_refs(&t.rate, &mut rate_forcings, &mut rate_tables);
     }
+    for nd in &model.noise_drivers {
+        collect_forcing_table_refs(&nd.sigma_sq, &mut rate_forcings, &mut rate_tables);
+    }
     let mut ic_forcings = HashSet::new();
     let mut ic_tables = HashSet::new();
     for (_, spec) in &model.initial_conditions {
@@ -385,6 +388,9 @@ pub fn ic_coefficient_only_estimated(model: &ir::Model, estimated: &HashSet<Stri
     let mut body = HashSet::new();
     for t in &model.transitions {
         collect(&t.rate, &mut body);
+    }
+    for nd in &model.noise_drivers {
+        collect(&nd.sigma_sq, &mut body);
     }
     for o in &model.observations {
         collect_likelihood(&o.likelihood, &mut body);
@@ -477,6 +483,13 @@ pub fn ic_coefficient_only_estimated(model: &ir::Model, estimated: &HashSet<Stri
             }
         }
     }
+    for nd in &model.noise_drivers {
+        for (name, entry) in &nd.sigma_sq_grad {
+            if matches!(entry, DerivEntry::Grad(_)) {
+                has_grad.insert(name.as_str());
+            }
+        }
+    }
     for o in &model.observations {
         for name in obs_grad_keys(&o.likelihood) {
             has_grad.insert(name);
@@ -534,6 +547,7 @@ mod tests {
                 kind: ir::model::CompartmentKind::Integer,
             }],
             transitions: vec![],
+            noise_drivers: vec![],
             ode_equations: vec![],
             time_functions: vec![],
             tables: vec![],

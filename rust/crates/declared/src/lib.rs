@@ -261,6 +261,8 @@ pub struct DeclaredModel {
     pub definitions: Vec<DefinitionDecl>,
     pub tables: Vec<TableDecl>,
     pub time_inputs: Vec<TimeInputDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub noise: Vec<NoiseDecl>,
     pub timepoints: Vec<TimepointDecl>,
     pub transitions: Vec<TransitionDecl>,
     pub ode_equations: Vec<OdeDecl>,
@@ -444,6 +446,8 @@ pub enum NameKind {
     Table,
     /// A `forcing` declaration.
     TimeInput,
+    /// A `noise` declaration (shared environmental stochasticity driver).
+    Noise,
     /// A variable bound by an index binding or a `sum`.
     IndexVar,
     /// A level of a dimension, written as a literal index: `S[child]`.
@@ -811,6 +815,22 @@ pub struct TimeInputArg {
 pub enum TimeInputValue {
     Str { value: String },
     Expr { value: DeclaredExpr },
+}
+
+/// An entry of a `noise {}` block: a shared environmental stochasticity driver.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoiseDecl {
+    pub name: String,
+    pub indices: Vec<IndexBinding>,
+    /// The noise process constructor as written: `gamma_white_noise`.
+    pub kind: String,
+    pub intensity: DeclaredExpr,
+    /// The expanded noise driver names this declaration produced. `None`:
+    /// not recorded.
+    pub expands_to: Option<Vec<String>>,
+    /// The declaration exactly as its author wrote it; see [`SourceText`].
+    pub source_text: SourceText,
 }
 
 /// An entry of a `timepoints {}` block: a named instant.

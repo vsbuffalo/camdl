@@ -536,6 +536,9 @@ let decl_found ~instant_params (d : declaration) : found =
     cat (List.map (fun { tname = _; taxes = _; tkind = _; tunit = _; tcell = _; tvalue; tloc = _; tspan = _ } ->
       in_exprs [tvalue]) tds)
   | DForcing fs -> cat (List.map forcing_found fs)
+  | DNoise ns ->
+    cat (List.map (fun { ndname = _; ndindices = _; ndkind = _; ndargs; nddoc = _; ndloc = _; ndspan = _ } ->
+      in_exprs (List.map snd ndargs)) ns)
   | DTransitions trs -> cat (List.map transition_found trs)
   | DObservations obs -> cat (List.map obs_found obs)
   | DInterventions ivs | DEvents ivs -> cat (List.map intervention_found ivs)

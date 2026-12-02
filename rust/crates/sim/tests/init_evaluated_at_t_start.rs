@@ -44,6 +44,7 @@ fn model(t_start: f64, init: Vec<(&str, InitSpec)>) -> Model {
             Compartment { name: "B".into(), kind: CompartmentKind::Integer },
         ],
         transitions: vec![],
+        noise_drivers: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

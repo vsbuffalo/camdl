@@ -85,10 +85,15 @@ pub fn log_transition_density_grad(
         model, int_s: &int_s, real_s: &real_s, params, t, dt, projected: None, aux: None, int_float_override: None, per_eval,
     };
 
+    let n_drivers = model.model.noise_drivers.len();
+    if gammas.len() < n_drivers {
+        return Ok((f64::NEG_INFINITY, vec![0.0; d]));
+    }
+
     let mut log_p = 0.0;
     let mut grad = vec![0.0; d];
     let mut handled = vec![false; n_tr];
-    let mut gamma_idx = 0;
+    let mut gamma_idx = n_drivers;
 
     // Source-grouped transitions (mirrors step_one + log_transition_density_substep)
     for &(src_local, ref group) in &model.source_groups {
@@ -146,19 +151,25 @@ pub fn log_transition_density_grad(
                 d_rate[*est_idx] = eval_deriv_entry(entry, &ctx) / n_src as f64;
             }
 
-            let (effective, d_effective) = if let ir::transition::DrawMethod::Overdispersed { .. } =
-                &model.model.transitions[tr_idx].draw_method
-            {
-                // Consume one gamma per overdispersed transition, in the
-                // order step_one pushes them to `gamma_used` and the value
-                // fn's `compute_source_group_probs` consumes them.
-                let g = if gamma_idx < gammas.len() { gammas[gamma_idx] } else { 1.0 };
-                gamma_idx += 1;
-                let eff = per_capita * g;
-                let d_eff: Vec<f64> = d_rate.iter().map(|&dr| dr * g).collect();
-                (eff, d_eff)
-            } else {
-                (per_capita, d_rate)
+            let (effective, d_effective) = match &model.model.transitions[tr_idx].draw_method {
+                ir::transition::DrawMethod::SharedOverdispersed { .. } => {
+                    let d_idx = model.transition_noise_driver[tr_idx].unwrap();
+                    let g = gammas[d_idx];
+                    let eff = per_capita * g;
+                    let d_eff: Vec<f64> = d_rate.iter().map(|&dr| dr * g).collect();
+                    (eff, d_eff)
+                }
+                ir::transition::DrawMethod::Overdispersed { .. } => {
+                    // Consume one gamma per unshared overdispersed transition,
+                    // in the order step_one pushes them to `gamma_used` and the
+                    // value fn's `compute_source_group_probs` consumes them.
+                    let g = if gamma_idx < gammas.len() { gammas[gamma_idx] } else { 1.0 };
+                    gamma_idx += 1;
+                    let eff = per_capita * g;
+                    let d_eff: Vec<f64> = d_rate.iter().map(|&dr| dr * g).collect();
+                    (eff, d_eff)
+                }
+                _ => (per_capita, d_rate),
             };
 
             total_rate += effective;
@@ -166,7 +177,19 @@ pub fn log_transition_density_grad(
             probs.push((tr_idx, effective, d_effective));
         }
 
-        if total_rate <= crate::chain_binomial::RATE_EPSILON || probs.is_empty() { continue; }
+        if total_rate <= crate::chain_binomial::RATE_EPSILON || probs.is_empty() {
+            for &tr_idx in group {
+                if !matches!(
+                    model.model.transitions[tr_idx].draw_method,
+                    ir::transition::DrawMethod::Deterministic
+                ) && flows[tr_idx] > 0
+                {
+                    return Ok((f64::NEG_INFINITY, vec![0.0; d]));
+                }
+                handled[tr_idx] = true;
+            }
+            continue;
+        }
 
         // Total exits: Binom(n_exit; n_src, p_total).
         //
@@ -256,6 +279,10 @@ pub fn log_transition_density_grad(
         }
     }
 
+    if gamma_idx != gammas.len() {
+        return Ok((f64::NEG_INFINITY, vec![0.0; d]));
+    }
+
     // Ungrouped / inflow transitions: Poisson density (or deterministic
     // exact-count check). Mirrors the value fn's ungrouped loop in
     // `pgas::log_transition_density_substep` so the grad-path energy matches
@@ -277,16 +304,26 @@ pub fn log_transition_density_grad(
             continue;
         }
 
+        let g = model.transition_noise_driver[tr_idx].map(|d_idx| gammas[d_idx]);
+        let eff_mean = match g {
+            Some(mult) => mean * mult,
+            None => mean,
+        };
+        if !eff_mean.is_finite() || (eff_mean <= 0.0 && flows[tr_idx] > 0) {
+            return Ok((f64::NEG_INFINITY, vec![0.0; d]));
+        }
+
         // log Poisson(k; λ) = k*ln(λ) - λ - lgamma(k+1)
         // d/dλ = k/λ - 1
-        // dλ/dθ = d(rate)/dθ * dt
-        log_p += crate::inference::obs_loglik::poisson_logpmf(flow, mean);
+        // dλ/dθ = d(rate)/dθ * dt (* g when driven by a shared noise driver)
+        log_p += crate::inference::obs_loglik::poisson_logpmf(flow, eff_mean);
 
-        for (est_idx, entry) in &rate_grads_for_run[tr_idx] {
-            let d_rate = eval_deriv_entry(entry, &ctx);
-            let d_mean = d_rate * dt;
-            if mean > 0.0 {
-                grad[*est_idx] += (flow / mean - 1.0) * d_mean;
+        if eff_mean > 0.0 {
+            let mult = g.unwrap_or(1.0);
+            for (est_idx, entry) in &rate_grads_for_run[tr_idx] {
+                let d_rate = eval_deriv_entry(entry, &ctx);
+                let d_mean = d_rate * dt * mult;
+                grad[*est_idx] += (flow / eff_mean - 1.0) * d_mean;
             }
         }
     }
@@ -345,7 +382,8 @@ fn gamma_density_value_and_grad_substep(
 
     let d = estimated_to_model.len();
     let mut grad = vec![0.0; d];
-    if gammas.is_empty() {
+    let n_drivers = model.model.noise_drivers.len();
+    if (gammas.is_empty() && n_drivers == 0) || gammas.len() < n_drivers {
         return Ok(grad);
     }
 
@@ -354,16 +392,46 @@ fn gamma_density_value_and_grad_substep(
     int_s.counts.copy_from_slice(counts_before);
     let real_s = RealState::new(model.real_local_to_global.len());
 
-    let n_tr = model.model.transitions.len();
-    let mut propensities = vec![0.0; n_tr];
-    eval_propensities(model, &int_s, &real_s, params, t, dt, per_eval, &mut propensities)?;
-
     let ctx = EvalCtx {
         model, int_s: &int_s, real_s: &real_s, params, t, dt,
         projected: None, aux: None, int_float_override: None, per_eval,
     };
 
-    let mut gamma_idx_local: usize = 0;
+    // Shared environmental noise drivers occupy `gammas[0..n_drivers]`,
+    // scored once per driver in the same left-fold order as
+    // `pgas::fold_gamma_multiplier_log_density_substep`.
+    for drv_idx in 0..n_drivers {
+        let sigma_sq = eval_resolved(&model.resolved.noise_driver_sigma_sq[drv_idx], &ctx);
+        let od_grad = &model.resolved.noise_driver_sigma_sq_grad[drv_idx];
+        if sigma_sq > OVERDISP_SIGMA_SQ_FLOOR {
+            let g = gammas[drv_idx];
+            let shape = dt / sigma_sq;
+            let scale = sigma_sq / dt;
+            *log_p += gamma_multiplier_log_density(shape, scale, g);
+            if g > 0.0 {
+                let dlg_dshape = g.ln() - scale.ln() - digamma(shape);
+                let dlg_dscale = g / (scale * scale) - shape / scale;
+                let dshape_dsq = -dt / (sigma_sq * sigma_sq);
+                let dscale_dsq = 1.0 / dt;
+                let dlg_dsq = dlg_dshape * dshape_dsq + dlg_dscale * dscale_dsq;
+
+                for (est_idx, &model_idx) in estimated_to_model.iter().enumerate() {
+                    let d_sigma_sq = eval_emitted_grad(od_grad, model_idx, &ctx);
+                    grad[est_idx] += dlg_dsq * d_sigma_sq;
+                }
+            }
+        }
+    }
+
+    if !model.has_unshared_overdispersion {
+        return Ok(grad);
+    }
+
+    let n_tr = model.model.transitions.len();
+    let mut propensities = vec![0.0; n_tr];
+    eval_propensities(model, &int_s, &real_s, params, t, dt, per_eval, &mut propensities)?;
+
+    let mut gamma_idx_local: usize = n_drivers;
     for &(src_local, ref group) in &model.source_groups {
         let n_src = counts_before[src_local].max(0);
         if n_src == 0 { continue; }

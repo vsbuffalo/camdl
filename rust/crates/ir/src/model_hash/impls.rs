@@ -72,7 +72,7 @@ use crate::time_func::{
     Sinusoidal, SplineCoefs, SplineLink, TimeFuncKind, TimeFunction,
 };
 use crate::transition::{
-    DrawMethod, StoichiometryEntry, Transition, TransitionLineage, TransitionMetadata,
+    DrawMethod, NoiseDriver, StoichiometryEntry, Transition, TransitionLineage, TransitionMetadata,
 };
 
 use super::hash::{CanonicalHasher, ContentAddressed};
@@ -341,6 +341,19 @@ impl ContentAddressed for TransitionMetadata {
     }
 }
 
+impl ContentAddressed for NoiseDriver {
+    fn hash_into(&self, h: &mut CanonicalHasher) {
+        // Exhaustive destructure: a new IR field must not silently escape the
+        // model hash — add it below, or bind it `_` with the reason.
+        let NoiseDriver { name, sigma_sq, sigma_sq_grad: _ } = self;
+        header(h, "ir::transition::NoiseDriver");
+        h.write_str(name);
+        // Only the semantic σ² expr is identity; `sigma_sq_grad` is
+        // compiler-derived and not hashed.
+        sigma_sq.hash_into(h);
+    }
+}
+
 impl ContentAddressed for DrawMethod {
     fn hash_into(&self, h: &mut CanonicalHasher) {
         header(h, "ir::transition::DrawMethod");
@@ -353,6 +366,10 @@ impl ContentAddressed for DrawMethod {
                 sigma_sq.hash_into(h);
             }
             DrawMethod::Deterministic => h.write_u32(2),
+            DrawMethod::SharedOverdispersed { driver } => {
+                h.write_u32(3);
+                h.write_str(driver);
+            }
         }
     }
 }
@@ -1632,7 +1649,7 @@ impl HashFields for Model {
             // copying the file must not re-key the model.
             name: _,
             version, time_unit, description, origin, origin_rata_die,
-            compartments, transitions, ode_equations, time_functions, tables,
+            compartments, transitions, noise_drivers, ode_equations, time_functions, tables,
             interventions, observations, parameters, constants, bindings,
             // Not hashed as a list; see below, at `bindings`.
             per_eval_bindings: _,
@@ -1680,6 +1697,14 @@ impl HashFields for Model {
         model_structure.hash_into(h);
         balance.hash_into(h);
         identity_tracked_compartments.hash_into(h);
+        // Shared environmental noise drivers are model identity, hashed only
+        // when present with a domain-separated tag after the fixed fields so
+        // models without `noise {}` keep their exact `model_ir_hash` and never
+        // re-key stored fits.
+        if !noise_drivers.is_empty() {
+            h.write_type_tag("ir::model::Model::noise_drivers");
+            noise_drivers.hash_into(h);
+        }
     }
 }
 

@@ -111,6 +111,7 @@ fn model_shell(name: &str, compartments: &[&str], transitions: Vec<Transition>,
             .map(|n| Compartment { name: (*n).into(), kind: CompartmentKind::Integer })
             .collect(),
         transitions,
+        noise_drivers: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

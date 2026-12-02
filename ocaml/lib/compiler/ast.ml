@@ -1411,6 +1411,23 @@ type dimensions_entry = {
     ]} *)
 type balance_decl = { bcomp: string; bexpr: expr; bspan: loc }
 
+(** One entry of the [noise] block: a shared stochastic driving process.
+
+    {@camdl[
+      noise {
+        transmission[g in group] : gamma_white_noise(intensity = sigma_env[g])
+      }
+    ]} *)
+type noise_decl = {
+  ndname    : string;
+  ndindices : index_binding list;
+  ndkind    : string;
+  ndargs    : (string * expr) list;
+  nddoc     : doc option;
+  ndloc     : loc;
+  ndspan    : loc;
+}
+
 (** One top-level item of a model file. A file parses to a list of these, in
     source order. The expander joins the entries of repeated list blocks
     ([compartments], [parameters], [transitions], ...); [time_unit],
@@ -1435,6 +1452,7 @@ type declaration =
   | DParameters   of param_decl list
   | DTables       of table_decl list
   | DForcing      of func_decl list
+  | DNoise        of noise_decl list
   | DTransitions  of transition_decl list
   | DObservations of obs_decl list
   | DInterventions of intervention_decl list

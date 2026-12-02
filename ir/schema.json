@@ -43,6 +43,12 @@
       "items": { "$ref": "#/definitions/transition" }
     },
 
+    "noise_drivers": {
+      "comment": "Shared environmental stochasticity drivers declared in `noise {}` (proposal 2026-12-01-shared-environmental-noise.md). Each driver draws one unit-mean Gamma(dt/sigma_sq, sigma_sq/dt) multiplier per substep per particle, shared by every transition whose draw_method references it. Omitted when empty.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/noise_driver" }
+    },
+
     "ode_equations": {
       "type": "array",
       "items": { "$ref": "#/definitions/ode_equation" }
@@ -465,6 +471,18 @@
       "additionalProperties": false
     },
 
+    "noise_driver": {
+      "type": "object",
+      "description": "One shared environmental gamma white-noise driver; `sigma_sq` has dimension T and `sigma_sq_grad` is its compiler-derived d(sigma^2)/d(parameter), omitted when empty.",
+      "required": ["name", "sigma_sq"],
+      "properties": {
+        "name": { "type": "string" },
+        "sigma_sq": { "$ref": "#/definitions/expr" },
+        "sigma_sq_grad": { "$ref": "#/definitions/grad_map" }
+      },
+      "additionalProperties": false
+    },
+
     "draw_method": {
       "description": "How a transition's event count is drawn. Omitted for the default `poisson`.",
       "oneOf": [
@@ -476,6 +494,15 @@
           "properties": {
             "overdispersed": { "$ref": "#/definitions/expr" },
             "overdispersed_grad": { "$ref": "#/definitions/grad_map" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Multiplicative Gamma-Poisson noise sharing the named driver in `model.noise_drivers`.",
+          "required": ["shared_overdispersed"],
+          "properties": {
+            "shared_overdispersed": { "type": "string" }
           },
           "additionalProperties": false
         }
