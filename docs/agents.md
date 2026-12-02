@@ -616,6 +616,28 @@ camdl predict @jigawa-baseline --model models/jigawa.camdl
 It is refused if the file is not the model the fit ran on apart from its
 `quantities {}` and `contrasts {}`.
 
+**Share environmental noise across subdivided strata with `noise {}`.** Do not
+put independent `@ overdispersed(rate, sigma_se)` on every birth cohort or
+sub-compartment that represents a single contact group: independent draws shrink
+aggregate environmental variance by $1/K$ and eliminate cross-cohort covariance.
+Declare one process per group in `noise {}` and bind transitions to it with
+`noise =`:
+
+```
+noise {
+  transmission[g in group] : gamma_white_noise(intensity = sigma_env[g])
+}
+transitions {
+  infection[c in cohort, g in group] : S[c] --> E[c]
+    @ overdispersed(lambda[c] * S[c], noise = transmission[g])
+    where in_group[c, g] == 1
+}
+```
+
+`intensity` must have dimension `T` (`positive dim T`) and be state-independent.
+This also enables overdispersed competing exits out of `via erlang` compartments
+(where independent `overdispersed(rate, sigma)` is refused with `E361`).
+
 **Don't reach for these escape hatches without understanding them:**
 
 - `--allow-degenerate-rates` — restores legacy silent-zero on `Div by zero` etc.

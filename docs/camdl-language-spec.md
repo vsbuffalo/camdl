@@ -418,7 +418,7 @@ error.
 | Position                                                                              | Dimension                                     | Code |
 | ------------------------------------------------------------------------------------- | --------------------------------------------- | ---- |
 | transition rate                                                                       | P·T⁻¹                                         | E300 |
-| overdispersion σ² in `overdispersed(rate, σ²)`                                        | T (the noise's Gamma shape is dt/σ²)          | E308 |
+| overdispersion σ² in `overdispersed(rate, σ²)` or `gamma_white_noise(intensity = σ²)` | T (the noise's Gamma shape is dt/σ²)          | E308 |
 | ODE derivative                                                                        | P·T⁻¹                                         | E306 |
 | balance expression                                                                    | P                                             | E305 |
 | forcing `lag`; periods, phases, breakpoints, knots; smooth `per`                      | T                                             | E309, E312 |
@@ -3284,13 +3284,17 @@ wherever a cell name is accepted; it does not exist at `stages = 1`.
   branch, or a missing `weight` on an earlier one, is **E256**; a branch with
   neither its own `to` nor an arrow target is **E257**; duplicate labels are
   **E258**.
-- Competing exits: one with `overdispersed(...)` noise is **E361**, since the
-  noise is drawn per transition and the variance of the total would depend on
-  the stage count; one that consumes more than one member of the staged
-  compartment per event is **E362**; a transition with two or more staged
-  sources is **E363**; a staged source together with an unstaged one is
-  **E365**; and any `@` transition out of a `hyper_erlang` compartment, whose
-  branches are separate chains with no shared stage dimension, is **E364**.
+- Competing exits: one with independent `overdispersed(rate, σ²)` noise is
+  **E361**, since the noise is drawn per transition and the variance of the
+  total would depend on the stage count (a shared driver declared in `noise {}`
+  and referenced via `overdispersed(rate, noise = driver)` is permitted because
+  every stage copy shares one realization per step, keeping the total exit
+  distribution independent of the stage count); one that consumes more than one
+  member of the staged compartment per event is **E362**; a transition with two
+  or more staged sources is **E363**; a staged source together with an unstaged
+  one is **E365**; and any `@` transition out of a `hyper_erlang` compartment,
+  whose branches are separate chains with no shared stage dimension, is
+  **E364**.
 
 #### 9.4.2 Aging across a stratified model
 
@@ -3487,10 +3491,11 @@ over `i` and `j` substitutes each level for its variable and is refused with
 Each wraps the whole rate after `@` and is not a function elsewhere; inside
 arithmetic (`2 * overdispersed(…)`) it is **E100**, an undeclared function.
 
-| Wrapper                   | Syntax                                        | Effect                                                    |
-| ------------------------- | --------------------------------------------- | --------------------------------------------------------- |
-| `overdispersed(rate, σ²)` | `@ overdispersed(beta * S * I / N, sigma_se)` | gamma-noised rate, negative-binomial counts (§9.8)        |
-| `deterministic(rate)`     | `@ deterministic(mu * N)`                     | the count `rate × dt`, rounded to the nearest integer     |
+| Wrapper                               | Syntax                                                          | Effect                                                                      |
+| ------------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `overdispersed(rate, σ²)`             | `@ overdispersed(beta * S * I / N, sigma_se)`                   | independent per-transition gamma-noised rate, negative-binomial counts (§9.8) |
+| `overdispersed(rate, noise = driver)` | `@ overdispersed(beta * S[c] * I / N, noise = transmission[g])` | shared gamma white-noise driver across transitions (§9.8.1)                 |
+| `deterministic(rate)`                 | `@ deterministic(mu * N)`                                       | the count `rate × dt`, rounded to the nearest integer                       |
 
 `deterministic(rate)` is a chain-binomial construct. Each step fires the count
 `rate · dt` rounded to the nearest integer, halves away from zero, and for a
@@ -3504,8 +3509,8 @@ does not apply the restriction. Gillespie fires a `deterministic(...)`
 transition as an ordinary stochastic event at its rate.
 
 **Names.** A name is declared in one namespace only: a name declared as two of
-compartment, parameter, `let`, forcing and table is **E278**. A user name cannot
-be a reserved identifier (§14); a parameter named `t` is E100.
+compartment, parameter, `let`, forcing, table and `noise` driver is **E278**. A
+user name cannot be a reserved identifier (§14); a parameter named `t` is E100.
 
 ### 9.8 Extra-Demographic Stochasticity (`overdispersed`)
 
@@ -3547,13 +3552,142 @@ simulation and in inference. Gillespie and the ODE backend refuse the model at
 dispatch with an error naming the capability, since Gillespie's waiting times
 assume rates that are constant between events and the ODE backend has no noise.
 
-Each transition chooses its own noise intensity, or none:
+Each transition chooses its own independent noise intensity, or none:
 
 ```
 infection : S --> I  @ overdispersed(beta * S * I / N, sigma_inf)
 recovery  : I --> R  @ overdispersed(gamma * I, sigma_rec)
 waning    : R --> S  @ omega * R   # no extra noise
 ```
+
+#### 9.8.1 Shared Environmental Noise (`noise {}`)
+
+When a population is stratified (for example into birth cohorts within a broad
+contact group, or into unvaccinated and vaccinated susceptibles), writing
+`@ overdispersed(rate, σ²)` on each transition draws an *independent* gamma
+multiplier per transition. Subdividing a group into $K$ identical cohorts then
+shrinks the aggregate environmental variance by a factor of $K$ and eliminates
+cross-cohort covariance.
+
+To share one environmental noise process across multiple transitions, declare
+the driving process in a `noise {}` block and reference it via the explicit
+`noise =` argument of `overdispersed`:
+
+```camdl
+time_unit = 'days
+
+dimensions {
+  cohort = [c1, c2, c3, c4]
+  group  = [child, adult]
+}
+
+compartments { S, I, R }
+stratify(by = cohort)
+
+parameters {
+  beta             : rate
+  gamma            : rate
+  sigma_env[group] : positive dim T
+  S0               : count
+  I0               : count
+}
+
+tables {
+  in_group[cohort, group] : positive = [
+    [1, 0],
+    [1, 0],
+    [0, 1],
+    [0, 1]
+  ]
+}
+
+noise {
+  transmission[g in group] : gamma_white_noise(intensity = sigma_env[g])
+}
+
+let N = S + I + R
+
+transitions {
+  infection[c in cohort, g in group] : S[c] --> I[c]
+    @ overdispersed(beta * S[c] * I / N, noise = transmission[g])
+    where in_group[c, g] == 1
+  recovery[c in cohort] : I[c] --> R[c] @ gamma * I[c]
+}
+
+init {
+  S[c in cohort] = S0
+  I[c in cohort] = I0
+}
+
+simulate {
+  from = 0 'days
+  to   = 30 'days
+  dt   = 1 'days
+}
+```
+
+**Declaration semantics.**
+
+- `noise {}` is a repeatable top-level block (multiple `noise {}` blocks
+  concatenate). Entries are separated by newlines and accept `#'` doc comments.
+- Each entry declares a scalar driver `NAME : gamma_white_noise(intensity = EXPR)`
+  or an indexed family `NAME[g in dim, ...] : gamma_white_noise(intensity = EXPR)`
+  with dimension binders (`in <dim>`). Other binder forms (`in compartments`,
+  `consecutive(...)`, `stages(...)`) are **E387**.
+- `gamma_white_noise` is the only process constructor (**E386** for any other
+  name) and requires a single named `intensity = EXPR` argument (**E387** for
+  positional, missing, or unknown arguments).
+- `intensity` has dimension `T` (**E308**) and must be state-independent: it may
+  read parameters, constants, tables, `t`, and forcings, but not compartment
+  state, directly or through a `let` (**E390**).
+- Drivers have process identity, not value semantics: two declarations with
+  identical intensities (`env1`, `env2`) are independent processes. A driver
+  name may only appear as the right-hand side of `noise =` inside
+  `overdispersed(rate, noise = driver)`. Using a driver in arithmetic, a `let`,
+  or positionally as `overdispersed(rate, env)` is **E389**; passing an unknown
+  name or non-driver expression to `noise =` is **E388**.
+- A declared driver (or member of an indexed family) never referenced by any
+  emitted transition emits **W204**, is still validated and dimension-checked,
+  and is pruned from the compiled IR.
+
+**Step and subdivision semantics.**
+
+- On every simulation substep of length `dt` and independently for every
+  particle and replicate, each active driver $d$ draws a single multiplier
+  $G_d \sim \mathrm{Gamma}(\text{shape} = \mathrm{dt}/\sigma_d^2, \text{scale} = \sigma_d^2/\mathrm{dt})$
+  (or $G_d = 1$ without consuming RNG state when $\sigma_d^2 \le 0$ or
+  $\mathrm{dt}/\sigma_d^2 < 10^{-6}$).
+- Every transition referencing driver $d$ multiplies its instantaneous rate by
+  the *same* realization $G_d$ on that step. Transitions referencing different
+  drivers receive independent draws; independent particles and simulation
+  replicates never share realizations.
+- **Exact vs. approximate subdivision equivalence.** When a population
+  $S = \sum_c S_c$ is subdivided into cohorts with identical per-capita hazards
+  $\lambda$ and identical competing exit rates $\mu$ sharing one driver $G$, the
+  sum of independent $\mathrm{Multinomial}(S_c; p_{\mathrm{inf}}(G), p_{\mathrm{mort}}(G), \dots)$
+  draws conditional on $G$ equals
+  $\mathrm{Multinomial}(S; p_{\mathrm{inf}}(G), p_{\mathrm{mort}}(G), \dots)$
+  *exactly* at every finite `dt` — preserving both aggregate environmental
+  variance and cross-cohort covariance $S_i S_j \mathrm{Var}(p_{\mathrm{inf}}(G))$.
+  The same exact additivity holds for source-less inflows sharing a driver
+  ($\sum_c \mathrm{Poisson}(G r_c \mathrm{dt}) \stackrel{d}{=} \mathrm{Poisson}(G (\sum_c r_c) \mathrm{dt})$)
+  and for competing exits out of an Erlang-staged compartment (`via erlang`)
+  sharing a driver. When cohorts have *heterogeneous* per-capita hazards
+  $\lambda_c$, exact lumpability does not hold at finite `dt` because
+  $1 - \exp(-G \lambda_c \mathrm{dt})$ is nonlinear in $\lambda_c$; agreement
+  with a lumped model is then an $O(\mathrm{dt})$ approximation.
+- **Time-step additivity caveat.** Integrated gamma white noise
+  $W(\Delta) = \sum G_d \cdot \mathrm{dt} \sim \mathrm{Gamma}(\Delta/\sigma_d^2, \sigma_d^2)$
+  is strictly invariant to step subdivision when $\sigma_d^2$ is constant over
+  the interval and $\mathrm{dt}/\sigma_d^2 \ge 10^{-6}$. When $\sigma_d^2(t)$
+  varies with time, the discrete increments are independent Gammas with
+  time-varying scale $\sigma_d^2(t_k)$ whose sum is not a single Gamma
+  distribution; and at very small `dt` where $\mathrm{dt}/\sigma_d^2 < 10^{-6}$,
+  the numerical guard clamps $G_d = 1$.
+- **Inference.** In PGAS and NUTS, each active shared driver contributes its
+  Gamma density $\log p(G_d \mid \sigma_d^2, \mathrm{dt})$ and parameter
+  gradient *once per driver per substep*, regardless of how many transitions
+  consume it.
 
 ---
 
@@ -7654,6 +7788,14 @@ information.
 | E383 | Error   | Table file header or `ignore = [...]` error: blank or duplicate header, missing expected axis or value column, unread dimension-named column without `ignore`, or invalid/stale `ignore` entry (§6.2) |
 | E384 | Error   | Invalid `default = ...` argument on a `read(...)` or `external(...)` table for its cell cardinality or kind (§6.2) |
 | E385 | Error   | List table (`kind[]`) used where a scalar or dimension is expected, or a non-`instant[]` list passed to an `at` schedule (§6.1, §13.2) |
+| E386 | Error   | Unknown process constructor in a `noise {}` declaration — only `gamma_white_noise(intensity = ...)` is supported (§9.8.1) |
+| E387 | Error   | Invalid arguments or binder in a `noise {}` declaration — `gamma_white_noise` requires a single named `intensity = EXPR` argument and dimension binders (`in <dim>`) (§9.8.1) |
+| E388 | Error   | `overdispersed(..., noise = ...)` does not name a declared `noise {}` driver (§9.8.1) |
+| E389 | Error   | A declared `noise {}` driver is referenced outside `overdispersed(..., noise = ...)` — including as a positional second argument (§9.8.1) |
+| E390 | Error   | A `noise {}` driver's `intensity` expression depends on compartment state directly or via a `let` (§9.8.1) |
+| E524 | Error   | IR backstop: duplicate `noise_drivers` name after expansion (§9.8.1) |
+| E525 | Error   | IR backstop: `shared_overdispersed` draw method names an unknown driver in `noise_drivers` (§9.8.1) |
+| W204 | Warning | A declared `noise {}` driver is never referenced by any transition and is pruned from the compiled IR (§9.8.1) |
 | E423 | Error   | A destination split's constant weights are not a probability distribution: a weight is not finite or lies outside [0, 1], or all are constant and do not sum to 1 (within `1e-9`) (§9.1.2) |
 | E424 | Error   | A forcing's `lag` is a constant below 0, or not a finite number (§7, "Lagged forcing") |
 | E425 | Error   | A forcing's `lag` that the compiler cannot establish is zero or more: it reads a parameter whose declared range admits a negative value or an `instant` parameter, or is an expression such as a difference (§7, "Lagged forcing") |
@@ -7886,8 +8028,10 @@ NAME[indices] : --> DST @ RATE       inflow (birth, importation)
 NAME[indices] : SRC --> @ RATE       outflow (death)
 ... where PRED                       guard clause (compile-time filtering)
 
-# Rate wrappers
-@ overdispersed(RATE, σ²)            Gamma-Poisson (NegBinomial) draws
+# Rate wrappers and shared environmental noise
+noise { NAME[g in dim] : gamma_white_noise(intensity = σ²) }  shared environmental noise driver (§9.8.1)
+@ overdispersed(RATE, σ²)            independent Gamma-Poisson (NegBinomial) draws (§9.8)
+@ overdispersed(RATE, noise = DRV)   shared Gamma white-noise driver (§9.8.1)
 @ deterministic(RATE)                nearbyint(rate × dt), no stochasticity
 
 # Data
@@ -7917,5 +8061,5 @@ forcing { NAME : interpolated 'UNIT { ... } }     data-driven (linear or spline)
 
 # Reserved identifiers
 t, t_start, t_end, dt, pi, e                # reserved (E100 if used as a name)
-compartments, sum, consecutive, origin      # keywords (E001 if used as a name)
+compartments, sum, consecutive, origin, noise  # keywords (E001 if used as a name)
 ```

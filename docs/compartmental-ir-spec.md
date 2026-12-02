@@ -928,13 +928,20 @@ transition: {
     dest_compartment: string | null
   } | null,
 
-  draw_method: DrawPoisson             -- omitted in JSON when Poisson (default)
-             | DrawDeterministic       -- string "deterministic"
-             | DrawOverdispersed(expr) -- {"overdispersed": expr} — requires chain-binomial
+  draw_method: DrawPoisson                    -- omitted in JSON when Poisson (default)
+             | DrawDeterministic              -- string "deterministic"
+             | DrawOverdispersed(expr)        -- {"overdispersed": expr} — requires chain-binomial
+             | DrawSharedOverdispersed(name)  -- {"shared_overdispersed": name} — references model.noise_drivers
 
   rate_grad: { param_name: expr, ... } -- ∂rate/∂param for each estimated param (autodiff output).
                                        -- omitted when empty (forward-simulation-only models).
                                        -- absent entries = zero gradient (Rust backend contract).
+}
+
+noise_driver: {                        -- model.noise_drivers (omitted when empty)
+  name: string,                        -- unique expanded driver name
+  sigma_sq: expr,                      -- state-independent intensity (dim T)
+  sigma_sq_grad: { param_name: deriv_entry, ... } -- ∂sigma_sq/∂param (omitted when empty)
 }
 ```
 

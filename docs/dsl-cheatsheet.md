@@ -361,12 +361,44 @@ with the replacement; the cell name `E_pre_s2` still works.
 Diagnostics: `E243` unknown law, `E244` stages, `E245` mean-XOR-rate, `E246`
 second `via` on one source, `E255` <2 branches, `E256` last-branch weight,
 `E258` duplicate labels, `E248` stratified `hyper_erlang` (deferred). Competing
-exits: `E361` `overdispersed(...)`, `E362` takes more than one individual,
-`E363` two staged sources, `E364` out of a `hyper_erlang` compartment, `E365`
-staged plus unstaged source. Stages: `E369` not a residence reference, `E370` no
-such location, `E371` another compartment's stage variable, `E372` a stage
-variable used elsewhere, `E373` `hyper_erlang`, `E374` `stages(...)` misused.
-Full section: language spec §9.4.1.
+exits: `E361` independent `overdispersed(rate, σ²)` (shared `noise = driver` is
+permitted), `E362` takes more than one individual, `E363` two staged sources,
+`E364` out of a `hyper_erlang` compartment, `E365` staged plus unstaged source.
+Stages: `E369` not a residence reference, `E370` no such location, `E371`
+another compartment's stage variable, `E372` a stage variable used elsewhere,
+`E373` `hyper_erlang`, `E374` `stages(...)` misused. Full section: language spec
+§9.4.1.
+
+## Shared environmental noise — `noise {}`
+
+Share one Gamma white-noise shock across multiple transitions (e.g., birth
+cohorts within a contact group, or unvaccinated and vaccinated susceptibles) so
+subdividing a population does not collapse aggregate environmental variance:
+
+```
+parameters {
+  sigma_env[group] : positive dim T
+}
+
+noise {
+  transmission[g in group] : gamma_white_noise(intensity = sigma_env[g])
+}
+
+transitions {
+  infection[c in cohort, g in group] : S[c] --> I[c]
+    @ overdispersed(beta * S[c] * I / N, noise = transmission[g])
+    where in_group[c, g] == 1
+}
+```
+
+- `intensity` has dimension `T` (`E308`) and must be state-independent (`E390`).
+- Always pass the explicit `noise =` keyword; positional `overdispersed(r, drv)`
+  is `E389`.
+- Unused drivers emit `W204` and are pruned from the IR after validation and
+  dimensional checking.
+- Chain-binomial only (forward simulation, `pfilter`, and PGAS/NUTS); Gillespie
+  and ODE refuse `OVERDISPERSION` at dispatch.
+- Full section: language spec §9.8.1.
 
 ## Generated quantities — `quantities {}`
 
@@ -443,7 +475,13 @@ The compiler issues E-codes with source locations and fix-hints.
 | E304 | dim      | `sqrt` of odd-exponent dimension                                                                                                                                                             |
 | E305 | dim      | balance expression must have dimension P                                                                                                                                                     |
 | E306 | dim      | ODE derivative must have dimension P·T⁻¹                                                                                                                                                     |
-| E308 | dim      | overdispersion σ² must have dimension T (`positive dim T`)                                                                                                                                   |
+| E308 | dim      | overdispersion σ² or `gamma_white_noise(intensity = σ²)` must have dimension T (`positive dim T`)                                                                                            |
+| E386 | noise    | unknown process constructor in `noise {}` — only `gamma_white_noise(intensity = ...)` is supported                                                                                           |
+| E387 | noise    | invalid arguments or binder on a `noise {}` declaration                                                                                                                                      |
+| E388 | noise    | `overdispersed(..., noise = ...)` does not name a declared `noise {}` driver                                                                                                                 |
+| E389 | noise    | declared `noise {}` driver used outside `overdispersed(..., noise = ...)` (including positionally)                                                                                           |
+| E390 | noise    | `noise {}` driver `intensity` depends on compartment state (directly or via a `let`)                                                                                                         |
+| W204 | noise    | declared `noise {}` driver never referenced by any transition (pruned from the IR)                                                                                                           |
 | E309 | dim      | forcing `lag` must be a duration (dimension T)                                                                                                                                               |
 | E314 | dim      | intervention `fraction` not dimensionless, or `count`/assigned value not a count                                                                                                             |
 | E315 | dim      | intervention or schedule time not T, or trigger threshold not its stream's dimension                                                                                                         |

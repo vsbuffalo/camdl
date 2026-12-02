@@ -53,6 +53,7 @@
       <item>compartments</item>
       <item>parameters</item>
       <item>forcing</item>
+      <item>noise</item>
       <item>quantities</item>
       <item>contrasts</item>
       <item>ode</item>
@@ -156,6 +157,7 @@
       <item>prevalence</item>
       <item>cumulative</item>
       <item>overdispersed</item>
+      <item>gamma_white_noise</item>
       <item>deterministic</item>
       <!-- math -->
       <item>exp</item>

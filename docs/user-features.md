@@ -179,6 +179,29 @@ Models with `overdispersed()` transitions produce a hard error on
 `--backend gillespie` — the capabilities system catches incompatible backend
 choices before simulation starts.
 
+**Shared environmental noise across transitions.** By default,
+`overdispersed(rate, sigma_se)` draws an independent Gamma multiplier per
+transition. When multiple strata (such as birth cohorts in the same contact
+group, or vaccinated and unvaccinated susceptibles) should experience the same
+environmental transmission shock, declare a driver in a `noise {}` block and
+pass it with `noise =`:
+
+```
+noise {
+  transmission[g in group] : gamma_white_noise(intensity = sigma_env[g])
+}
+
+transitions {
+  infection[c in cohort, g in group] : S[c] --> E[c]
+    @ overdispersed(lambda[c] * S[c], noise = transmission[g])
+    where in_group[c, g] == 1
+}
+```
+
+Every transition naming the same driver shares its per-step Gamma realization,
+preserving aggregate environmental variance and cross-cohort covariance under
+population subdivision. See the language spec §9.8.1 for details.
+
 ---
 
 ## Uncertain initial conditions

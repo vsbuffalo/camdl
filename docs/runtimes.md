@@ -456,6 +456,29 @@ implementation (`rgammawn` noise on the rate passed to `reulermultinom`). When
 σ² → 0 the Gamma concentrates at 1 and the draw converges to the plain binomial
 or Poisson draw.
 
+**Shared environmental noise (`noise {}`).** When multiple transitions reference
+the same driver declared in `noise {}` via `@ overdispersed(rate, noise = drv)`:
+
+1. At the start of each substep (independently per particle and per replicate),
+   each active driver `d` evaluates its state-independent intensity `σ_d²` and
+   draws a single multiplier `G_d ~ Gamma(shape = Δt/σ_d², scale = σ_d²/Δt)` (or
+   `G_d = 1.0` without consuming RNG state when `σ_d² ≤ 0` or `Δt/σ_d² < 1e-6`).
+2. Every transition referencing driver `d` multiplies its start-of-step rate by
+   the same `G_d` before drawing its competing-risk Euler-multinomial exit or
+   Poisson inflow. Distinct drivers receive independent draws.
+3. Because drivers are drawn unconditionally at step start, PGAS ancestor
+   sampling stays synchronized across trajectories even when individual cohorts
+   temporarily empty, and PGAS/NUTS scores `log p(G_d | σ_d², Δt)` and its
+   parameter gradient once per driver per substep (not once per consuming
+   transition).
+
+**Time-step caveats.** Integrated gamma white noise
+`W(Δ) = Σ G_d · Δt ~ Gamma(Δ/σ_d², σ_d²)` is invariant to step subdivision when
+`σ_d²` is constant over the interval and `Δt/σ_d² ≥ 1e-6`. A time-varying
+`σ_d²(t)` produces independent Gammas with step-varying scale whose sum is not
+strictly a single Gamma, and a step with `Δt/σ_d² < 1e-6` clamps `G_d = 1`
+silently.
+
 **Backend capability system.** Each model declares required capabilities
 (derived from the IR at compile time). Each backend declares what it supports.
 Mismatch produces a hard error before simulation starts — no silent wrong
