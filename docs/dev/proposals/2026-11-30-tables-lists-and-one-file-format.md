@@ -138,10 +138,11 @@ language: the name on its left has the type on its right.
 
 A label is required when a table has the same dimension on two axes, because the
 dimension's name can no longer tell them apart. Duplicate axis labels on one
-table (such as `foo[a: age, a: patch]`) are refused, as is an explicit axis
-label whose name matches a _different_ declared dimension (so an axis label
-cannot shadow another dimension in section 4's unread-column check). The label
-is used in two places:
+table (such as `foo[a: age, a: patch]`), an axis label equal to the table's own
+name (such as `age[age] : duration 'years`, where one header column would be
+both index and value; write `age[group: age]`), and an explicit axis label whose
+name matches a _different_ declared dimension are all refused. The label is used
+in two places:
 
 - A file's index column is matched to an axis by its label (section 4).
 - A lookup may name its slots, in the form a compartment index already has
@@ -199,16 +200,23 @@ and made required where its absence is ambiguous. No kind or unit is added.
 
 ### Values are checked against the kind
 
-A table's values are checked against the range of its kind when they are loaded,
-whether read from a file or written as constants in the model, with the ranges a
-parameter's supplied value is checked against (spec §4.1): `rate`, `positive`,
-`count` and `duration` are at least 0, with 0 accepted; `probability` is in [0,
-1]; `real` and `instant` are unconstrained. Non-finite values (`NaN`, `inf`,
-`-inf`) are refused for every kind. A value outside the range is refused, naming
-the table, the row (or cell) and the value as written before unit scaling. A
-`default` is checked the same way. An entry written as a parameter expression
-(spec §6.6) is not checked here; its parameters are checked when their values
-are resolved.
+A table's constant values are checked against the range of its kind when they
+are loaded, whether read from a file or written as constants in the model, with
+the ranges a parameter's supplied value is checked against (spec §4.1): `rate`,
+`positive`, `count` and `duration` are at least 0, with 0 accepted;
+`probability` is in [0, 1]; `real` and `instant` are unconstrained. Non-finite
+values (`NaN`, `inf`, `-inf`) are refused for every kind, both as written and
+after applying the unit conversion factor. A value outside the range is refused,
+naming the table, the row (or cell) and the value as written before unit
+scaling. A `default` is checked the same way.
+
+An entry written as a compound parameter expression (spec §6.6, such as
+`[2 * p, p]` on a `probability` table or `[a - b]` on a `positive` table) is
+**not** range-checked at evaluation time on this branch: only the constituent
+parameters are checked against their own kinds and bounds, which does not
+guarantee that the compound expression stays inside the table's kind range.
+Runtime range-checking of expression-valued table cells is tracked as a
+follow-up (section 8).
 
 Today a table's kind fixes its dimension and nothing else, so a `probability`
 table holding 1.7 loads.
@@ -248,7 +256,9 @@ no use in a model until a reader for it exists (section 8).
 
 The fixed size, `real[6]`, is defined here so that the three forms have one
 meaning, and is not implemented by this proposal: nothing reads a fixed-size
-table until spline coefficients can come from one (section 8).
+table until spline coefficients can come from one (section 8). Writing a
+fixed-size table cell (`coefs[patch] : real[6] = ...`) is parsed and refused
+with a dedicated unsupported-feature diagnostic rather than a bare syntax error.
 
 ### What a list can do
 
@@ -270,11 +280,22 @@ when the file is read (when the model is compiled, or when it is run) and
 nothing else. Switching a table between the two changes one word in the model
 and nothing in the file.
 
-The format is the long format `read()` has today (spec §6.2): the separator
-comes from the extension (`.tsv`, `.csv`), blank lines and lines starting with
-`#` are skipped, and the first remaining line is the header. A level name is
-checked against its dimension's levels, and a value against the table's kind. A
-cell of an `instant` table may be an ISO date in a model with an `origin`.
+The format is the unquoted delimited long format `read()` and `read_series` use
+today (spec §6.2):
+
+- the separator comes from the extension (`.tsv` → tab, `.csv` → comma);
+- a leading UTF-8 BOM (`\u{FEFF}`) on line 1 is stripped;
+- line splitting strips only line endings (`\r\n` or `\n`), never trailing tabs,
+  and trims ASCII spaces around each cell; quotes are not parsed or escaped
+  (embedded commas or quotes fail column-count or value parsing);
+- whitespace-only lines and lines whose first non-space character is `#` are
+  skipped both before the header and among data rows;
+- the first remaining line is the header; every data row must have the same
+  number of columns as the header.
+
+A level name is checked against its dimension's levels, and a value against the
+table's kind. A cell of an `instant` table may be an ISO date in a model with an
+`origin`.
 
 An ISO date in a `duration` cell is refused. Today it is accepted and converted
 through the origin (spec §6.1), which reads a point in time as a length of time
@@ -394,9 +415,11 @@ campaigns. Without it the file is refused, naming `east`.
 The `default` argument matches the table's cell count and kind:
 
 - On a one-value table, `default = VALUE` takes a signed constant number (such
-  as `0.0` or `-1.0`), or a `date("YYYY-MM-DD")` literal on an `instant` table.
-  It is interpreted in the table's declared unit (same as file values) and
-  checked against the kind's range. `default = []` is refused.
+  as `0.0` or `-1.0`), or a `date("YYYY-MM-DD")` literal on an `instant` table
+  (resolved at compile time through `origin` and `time_unit` into model time,
+  with `scale = 1.0` so it is never scaled twice). A numeric default is
+  interpreted in the table's declared unit (same as file values) and checked
+  against the kind's range. `default = []` is refused.
 - On an indexed list table (`campaigns[patch] : instant[]`), only `default = []`
   is accepted; `default = VALUE` is refused.
 - On a list with no axis (`summer_start : instant[]`), a header with no rows is
@@ -409,11 +432,24 @@ Duplicate column headers anywhere in the file are refused. When external files
 are bound, `bind` emits an informational notice (`Severity::Info`, once per
 bound file) naming the columns read and those left unread.
 
-One case is refused: an unread column whose header is the name of a declared
-dimension, in a file read by a table that does not have that dimension as an
-axis. A calendar file with a `patch` column, read by `summer_start : instant[]`,
-would otherwise put every patch's dates into one list. The diagnostic names the
-column and the two repairs: add the axis, or remove the column from the file.
+One case is refused by default: an unread column whose header is the name of a
+declared dimension, in a file read by a table that does not have that dimension
+as an axis. A calendar file with a `patch` column, read by
+`summer_start : instant[]`, would otherwise put every patch's dates into one
+list. If the column is genuinely metadata (for instance, a `year` column in a
+calendar file in a model that declares a `year` dimension elsewhere), the table
+may explicitly acknowledge it with `ignore = ["year"]` on `read(...)` or
+`external(...)`:
+
+```camdl
+summer_start : instant[] = read("calendar.tsv", ignore = ["year"])
+summer_start : instant[] = external("calendar", ignore = ["year"])
+```
+
+The diagnostic names the column and the three repairs: add the axis, remove the
+column from the file, or acknowledge it with `ignore = ["..."]`. Any `ignore`
+entry that is not present in the file, or that names one of the table's axis or
+value columns, is refused so stale ignores cannot hide mistakes.
 
 ### Rows
 
@@ -513,11 +549,29 @@ The check covers instants known once the run's files are bound: those written as
 constants and those read from tables — both list tables (`at summer_start`) and
 constant scalar table lookups (`at [start[p]]`, which fold into `AtTimes` at
 compile time for inline/`read()` tables and in `bind` for `external()` tables).
-An instant that depends on a parameter is evaluated for each parameter vector,
-as it is today, and keeps today's behaviour, because a fit has no point at which
-it checks a schedule against each proposed vector (`validate_schedule`,
-`rust/crates/sim/src/compiled_model.rs`). Closing that is a change to the fit
-path and is not part of this proposal.
+In a mixed schedule that contains both constant entries and parameter-dependent
+entries (such as `at [2.3, 2.4, campaign_day]`), the constant entries are still
+checked against each other and refused if they collide. Collisions involving a
+parameter-dependent entry remain legacy deduplication behavior because a fit has
+no point at which it checks a schedule against each proposed vector
+(`validate_schedule`, `rust/crates/sim/src/compiled_model.rs`); establishing
+uniform resolved-schedule validation across all parameter proposals is tracked
+as a follow-up (section 8).
+
+### Forecast provenance
+
+On this branch, externally bound schedules are treated as planned/model
+schedules (matching existing `events {}` / `interventions {}` and scalar
+`external()` tables): `camdl predict` replays the fitted model's stored tables
+from `[data.tables]` and does not replace a fitted model's external schedule,
+and scenario arms already check snapped fire times against the forecast origin
+via `forecast_arms::first_fire` (`earliest_grid_instant`). So that lowering
+`AtUnbound` into `AtTimes` does not erase where a schedule came from, each
+`Intervention` preserves an optional `schedule_sources: Vec<String>` listing the
+external input name(s) that contributed to its schedule (omitted when empty).
+Full ex-ante/ex-post forecast provenance gating for externally bound schedules
+(analogous to `--covariate` and `--design-provenance`) is tracked as a follow-up
+(section 8).
 
 ## 6. Types and stages
 
@@ -566,9 +620,14 @@ pub struct ExternalTable {
     pub cell:     CellCount,            // One | Many
     /// Stored in the table's declared unit (same scale as the file's cells;
     /// range-checked at compile time, scaled by `scale` when filling missing
-    /// cells in `bind`).
+    /// cells in `bind`; an `instant` date default is resolved to model time
+    /// with `scale = 1.0`).
     pub default:  Option<TableDefault>, // Value(f64) | EmptyList
     pub scale:    f64,
+    /// Unread column headers explicitly acknowledged with `ignore = [...]`
+    /// when a column shares a name with a declared dimension not on this table.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore:   Vec<String>,
 }
 ```
 
@@ -578,14 +637,34 @@ table stays one flat vector, as now. `TableAxis` holds `{ label, dim }` without
 duplicating level lists: the ordered levels of every declared dimension already
 live once in `model.model_structure.dimensions`, which `bind` also reads to
 enforce section 4's unread dimension-column refusal. The IR validators
-(`rust/crates/ir/src/validate.rs` and `ocaml/lib/ir/validate.ml`) check that
-every axis `dim` exists in `model_structure.dimensions` (when present), that
-axis labels are unique, that `Scalars` has one entry per cell and `offsets` has
-one more entry than cells, is non-decreasing and ends at `values.len()`, that no
-`TableLookup` targets a `Lists` table or an `External` table with
-`CellCount::Many`, and that every `AtUnbound` `ScheduleEntry::List` names a list
-table with a valid cell index. `out_of_bounds` is unchanged and applies to a
-lookup by index.
+(`rust/crates/ir/src/validate.rs` and `ocaml/lib/ir/validate.ml`) enforce:
+
+- every axis `dim` exists in `model_structure.dimensions` (when present);
+- axis labels are unique and no axis label equals `table.name`;
+- expected cell count is computed with checked multiplication (`checked_mul`),
+  with zero axes yielding 1 cell (so an unindexed list has
+  `offsets.len() == 2`);
+- `Scalars` has length equal to the expected cell count;
+- `Lists` has `offsets.len() == cell_count + 1`, `offsets[0] == 0`, `offsets`
+  non-decreasing, and `*offsets.last() == values.len()`;
+- `External`: `scale` is finite and strictly positive (`> 0.0`); `default`
+  matches cardinality (`Value` only with `One`; `EmptyList` only with `Many` and
+  `!axes.is_empty()`) and `kind` range (finite, `>= 0.0` for nonnegative kinds,
+  `[0.0, 1.0]` for `Probability`); `ignore` names no axis label and not
+  `table.name`;
+- no `TableLookup` targets a `Lists` table or an `External` table with
+  `CellCount::Many`;
+- every `AtUnbound` `ScheduleEntry::List` targets a table with
+  `kind == ParamKind::Instant`, list storage (`Lists` or
+  `External { cell: Many }`), and `cell < cell_count`.
+
+`out_of_bounds` is unchanged and applies to a lookup by index.
+
+`Intervention` also carries an optional
+`#[serde(default, skip_serializing_if = "Vec::is_empty")] pub schedule_sources: Vec<String>`
+listing the external input name(s) that contributed to its schedule, populated
+at compile time when emitting `AtUnbound` and preserved when `bind` rewrites
+`AtUnbound` into `AtTimes` or `AtTimesExpr`.
 
 A schedule gains one variant, for a schedule that depends on an external table
 (either a list table via `ScheduleEntry::List`, or a scalar table lookup via
@@ -660,12 +739,17 @@ vector is the existing `resolve_fire_times`.
 Two programs read the long format: `camdlc` for `read()`, in OCaml, and `bind`
 for `external()`, in Rust. A shared set of fixture files, each with its expected
 values or its expected refusal, is run through both, and the two must agree on
-every one. The set covers what loads and what is refused: an unknown level, a
-repeated header, a missing cell with and without a default, a repeated key, a
-blank value, a value outside its kind's range, each unit conversion, an ISO date
-in each kind of cell, a table with a repeated dimension and its columns in
-either order, a dimension-named column the table does not read, an empty list,
-and a list per level with a level absent.
+every one, supplemented by generated differential test cases spanning valid and
+malformed CSV/TSV inputs. The set covers what loads and what is refused: an
+unknown level, a repeated header, a leading UTF-8 BOM, CRLF endings, trailing
+blank TSV cells, short/long rows, a missing cell with and without a default, a
+repeated key, a blank value, a non-finite value (before and after scaling), a
+value outside its kind's range, each unit conversion, an ISO date in each kind
+of cell (including dates before `origin`, leap years, and all four model time
+units), a table with a repeated dimension and its columns in either order,
+scalar row-order invariance vs list row-order preservation, a dimension-named
+column the table does not read (both refused and acknowledged via
+`ignore = [...]`), an empty list, and a list per level with a level absent.
 
 ## 7. What is refused, and the migration
 
@@ -680,6 +764,8 @@ change has an entry in `docs/language-changes.md`.
 | `w : age = …`                                    | `w[age] : positive = …`, or `real`                                |
 | `pop, init_sus : patch = read(…)`                | the two declarations, written out                                 |
 | `x : count = 5` (no axes, single cell)           | `parameters { }` or `let` (not a table)                           |
+| `age[age] : duration 'years = …`                 | axis label colliding with value column name (`age[group: age]`)   |
+| `coefs[patch] : real[6] = …`                     | fixed-size table cells not yet supported (`real[]` or dimension)  |
 | a `rate` or `duration` table with no unit        | the units for its kind                                            |
 | a file whose headers are not the labels and name | the headers the table expects, and those the file has             |
 | an `external` file with no header, or JSON       | the long format, with the header the table expects                |
@@ -815,21 +901,26 @@ What changes for a user: lists (section 3) and schedules (section 5).
   with one member per date, on chain-binomial, Gillespie and ODE in simulation,
   and under each inference method that steps a backend. The London model's shape
   (four transfers at fifteen dates a year apart) is one such fixture, with its
-  list bound at run time, compiled in, and written in the model.
+  list bound at run time, compiled in, and written in the model. Named indexing
+  is tested in both label orders on an asymmetric matrix. Empty schedules are
+  tested across simulation, fitted-model serialization, `camdl inspect`,
+  contrasts, and `camdl predict`.
 - **Docs**: spec §6, §13.2 and §13.3; `docs/language-changes.md` (including the
   §13.2 same-step schedule refusal); the user guide's interventions section.
 
 Done when: the list form and the family form give byte-identical trajectories on
-every cell of the matrix where no two dates share a step; a fixture with two
-in-window dates on one step (or within `EFFECT_EPS` on a continuous backend) is
+controlled fixtures where firing order and RNG consumption are preserved (such
+as the London fixture) and match semantically elsewhere across the matrix; a
+fixture with two in-window dates on one step (or within `EFFECT_EPS` on a
+continuous backend) — including constant entries inside a mixed schedule — is
 refused at the start of a run and at a fit's pre-flight, naming the event and
-both dates; an empty list runs and fires nothing; a level with no rows is
-refused without `default = []`; `make test` passes with one atomic
-`ir/VERSION` + `declared` + golden update.
+both dates; an empty list runs and fires nothing across simulate/inspect/
+contrast/predict; a level with no rows is refused without `default = []`;
+`make test` passes with one atomic `ir/VERSION` + `declared` + golden update.
 
 ### What follows in other proposals
 
-Five things have design of their own:
+Eight things have design of their own:
 
 - **Forcings read tables.** An `interpolated` forcing has four sources today
   (section 10, item 4). With lists, its times and values can be two tables from
@@ -838,7 +929,13 @@ Five things have design of their own:
 - **Other places that take a list**: `piecewise` breakpoints and values, spline
   coefficients, an output's `at`. The fixed-size cell (`real[6]`) and an index
   by position arrive with the spline consumer.
-- **Schedule checks for parameter-dependent times under a fit** (section 5).
+- **Uniform resolved-schedule collision validation** across parameter-dependent
+  schedules under a fit (section 5).
+- **Runtime range checking for parameter-expression table cells** (section 3).
+- **Ex-ante/ex-post forecast provenance gating** for externally bound schedules,
+  reading `Intervention::schedule_sources` (section 5).
+- **Typed bound vs unbound IR phase separation** (`UnboundModel` → `BoundModel`)
+  once external tables, forcings, and schedules justify a dedicated refactor.
 - **Renaming `ParamKind` to `ValueKind`** across `declared` and `ir` (a separate
   cleanup once this branch lands).
 - **Dimension levels at run time** stay out. A dimension fixes the model's
@@ -847,7 +944,7 @@ Five things have design of their own:
 ## 9. Decisions and alternatives
 
 The maintainer decided five questions in Rally Review on 2026-11-30, one in
-conversation on 2026-11-30, and five implementation/schema questions on
+conversation on 2026-11-30, and six implementation/schema questions on
 2026-12-01. Each is stated as a rule in the section named; the alternatives are
 below.
 
@@ -856,9 +953,10 @@ below.
 | The declaration form                            | index on the name, a list as `kind[]`                                       | 3       |
 | How an axis is labelled                         | `label: dimension`                                                          | 3       |
 | Where a unit goes                               | after the kind; required on a rate or duration                              | 3       |
-| Whether a kind checks values                    | yes, with the ranges a parameter's value is held to                         | 3       |
+| Whether a kind checks values                    | yes, for constant cells and `default` (expression cells deferred)           | 3       |
 | How a file's columns are matched                | by header name, with no mapping block                                       | 4       |
-| Two times of one schedule on one step           | the run is refused                                                          | 5       |
+| Unread column named after a declared dimension  | hard error by default, with `ignore = ["col"]` opt-out on `read`/`external` | 4       |
+| Two times of one schedule on one step           | the run is refused (including constant entries in mixed schedules)          | 5       |
 | Staging across `ir` and `declared` schemas      | all three stages on one branch; one `ir/VERSION` + `declared` + golden bump | 8       |
 | IR type for `Table.kind`                        | reuse `ParamKind` (defer `ValueKind` rename to a separate cleanup)          | 6       |
 | Where axis levels live in IR                    | `TableAxis` holds `{ label, dim }`; levels come from `model_structure`      | 6       |
