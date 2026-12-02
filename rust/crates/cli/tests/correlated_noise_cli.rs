@@ -20,8 +20,10 @@ fn camdl_bin() -> PathBuf {
     p
 }
 
-fn camdl_cmd() -> Command {
+fn camdl_cmd(cwd: &Path) -> Command {
     let mut cmd = Command::new(camdl_bin());
+    cmd.current_dir(cwd);
+    cmd.env("CAMDL_STORE", cwd.join("camdl-store"));
     cmd.env_remove("CLICOLOR_FORCE");
     if std::env::var_os("CAMDLC").is_none() {
         let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
@@ -56,9 +58,10 @@ fn tempdir(tag: &str) -> PathBuf {
 
 #[test]
 fn inspect_noise_via_camdl_cli_shows_structure_and_symbolic_correlations() {
+    let tmp = tempdir("inspect_noise");
     let model = golden_path("sir_correlated_noise.camdl");
 
-    let out = camdl_cmd()
+    let out = camdl_cmd(&tmp)
         .args(["inspect", model.to_str().unwrap(), "--noise", "--ascii"])
         .output()
         .expect("camdl inspect --noise");
@@ -76,10 +79,11 @@ fn inspect_noise_via_camdl_cli_shows_structure_and_symbolic_correlations() {
 
 #[test]
 fn eval_noise_prints_evaluated_matrix_and_q_zero_nominal_label() {
+    let tmp = tempdir("eval_noise");
     let model = golden_path("sir_correlated_noise.camdl");
 
     // 1. Evaluated numeric matrix at q = 0.4, u = 0.3, r = 2/7 (~0.2857142857142857).
-    let out = camdl_cmd()
+    let out = camdl_cmd(&tmp)
         .args([
             "eval",
             model.to_str().unwrap(),
@@ -114,7 +118,7 @@ fn eval_noise_prints_evaluated_matrix_and_q_zero_nominal_label() {
     assert!(stdout.contains("0.3000"), "expected 0.3000 adult corr in:\n{stdout}");
 
     // 2. q = 0.0 prints explicit nominal variance-sharing label.
-    let out_q0 = camdl_cmd()
+    let out_q0 = camdl_cmd(&tmp)
         .args([
             "eval",
             model.to_str().unwrap(),
@@ -147,7 +151,7 @@ fn eval_noise_prints_evaluated_matrix_and_q_zero_nominal_label() {
     );
 
     // 3. Invalid parameter (u = 1.5 -> out of [0, 1]) exits non-zero.
-    let out_bad = camdl_cmd()
+    let out_bad = camdl_cmd(&tmp)
         .args([
             "eval",
             model.to_str().unwrap(),
@@ -223,7 +227,7 @@ simulate { from = 0 'days  to = 10 'days }
          a\ta_only\t0.6\n",
     )
     .unwrap();
-    let out_good = camdl_cmd()
+    let out_good = camdl_cmd(&tmp)
         .args([
             "eval",
             model.to_str().unwrap(),
@@ -261,7 +265,7 @@ simulate { from = 0 'days  to = 10 'days }
          a\ta_only\t0.599999999999\n",
     )
     .unwrap();
-    let out_bad = camdl_cmd()
+    let out_bad = camdl_cmd(&tmp)
         .args([
             "eval",
             model.to_str().unwrap(),
@@ -291,10 +295,11 @@ simulate { from = 0 'days  to = 10 'days }
 
 #[test]
 fn simulate_refuses_gillespie_and_ode_for_correlated_noise() {
+    let tmp = tempdir("sim_refuse");
     let model = golden_path("sir_correlated_noise.camdl");
 
     for backend in ["gillespie", "ode"] {
-        let out = camdl_cmd()
+        let out = camdl_cmd(&tmp)
             .args([
                 "simulate",
                 model.to_str().unwrap(),
@@ -428,8 +433,7 @@ burn_in = 1
     )
     .unwrap();
 
-    let out = camdl_cmd()
-        .current_dir(&tmp)
+    let out = camdl_cmd(&tmp)
         .args(["fit", "run", fit_toml.to_str().unwrap()])
         .output()
         .expect("camdl fit run pgas");
