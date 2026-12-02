@@ -59,3 +59,18 @@ simulate {
   to   = 30 'days
   dt   = 1 'days
 }
+
+scenarios {
+  baseline {
+    set = {
+      beta = 0.4
+      sigma = 0.2
+      gamma = 0.1
+      q = 0.04
+      u = 0.25
+      r = 0.5
+      S0 = 500
+      I0 = 10
+    }
+  }
+}

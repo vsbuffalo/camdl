@@ -1,6 +1,6 @@
 # model_ir_hash of every compiled golden model.
 # Source: the committed *.ir.json files under ocaml/golden and tests/fixtures/*/ir (primary).
-# Recorded at commit: d3272a4e4
+# Recorded at commit: 385311f0a
 # Regenerate: make update-golden-model-hashes
 file	model_ir_hash
 ocaml/golden/bimolecular.ir.json	c5f1ce12f64ddd80a236805d23350b2fe87fc9f17049ccc9e791d075124a2ef7
@@ -44,7 +44,7 @@ ocaml/golden/seir_vaccine_seasonal.ir.json	0956b5b30957d637f938128c9cbadb100b26a
 ocaml/golden/sia_anchored_dates.ir.json	49642ee3a05da554c003783fe858b6e43f4cc46f8678529244e23089d37d2cbe
 ocaml/golden/sia_instance_enable.ir.json	de92ec5e64945f7be799c72110de7abce4751be30b79e584a7cb252450bb1577
 ocaml/golden/sir_basic.ir.json	b3625fc83ec89908b6072a5094f76ce05e5ff97b579dbdcf8eb50737ce25ba3d
-ocaml/golden/sir_correlated_noise.ir.json	55aa2e3391c45f18169c1c3ece3354c1a5a86db829d4d7e098ccea3f137b5f01
+ocaml/golden/sir_correlated_noise.ir.json	5c2a28d91a568edf04a1d999351e875c11538cb80958656713bccf91eb3c1728
 ocaml/golden/sir_coupling.ir.json	ebafb4d9aa9e7c7bfa03ee9634bfe30e55c8b8a413b2daa6adc59b0935539c9d
 ocaml/golden/sir_demography.ir.json	b0f182664e9ca06d114f7f27c07576b3c278104ff8b0ef9019913893366d987c
 ocaml/golden/sir_dim_annotated.ir.json	1b27d7d41acaa83a759f0e2b5a6a93df2b1d2a7a05e10cf2930ac339f8f268a2
