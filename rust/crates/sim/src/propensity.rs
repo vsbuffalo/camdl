@@ -45,6 +45,15 @@ pub(crate) fn take_flat_binding_cache_hits() -> u64 {
     FLAT_STATE.with(|st| st.borrow_mut().cache.take_hits())
 }
 
+/// Add a workspace-local flat-cache hit count (e.g. from `ode.rs`, which owns
+/// its own `FlatCache` to avoid per-stage TLS lookups) into this thread's
+/// tally so `resolved_expr::take_binding_cache_hits` reports it identically.
+pub(crate) fn add_flat_binding_cache_hits(hits: u64) {
+    if hits > 0 {
+        FLAT_STATE.with(|st| st.borrow_mut().cache.add_hits(hits));
+    }
+}
+
 /// Evaluation context: all read-only simulation state an expression can read
 /// at one evaluation point (model, compartment state, parameters, time, step,
 /// and the observation-scoring extras). Passed by reference to `eval_expr`,
@@ -443,6 +452,31 @@ pub fn interpolated_value(times: &[f64], values: &[f64], t: f64) -> f64 {
     values[hi - 1] + frac * (values[hi] - values[hi - 1])
 }
 
+/// Linear interpolation between knots with a monotonic bracket hint;
+/// bit-for-bit identical to [`interpolated_value`] (same left-open,
+/// right-closed bracket `(times[hi-1], times[hi]]` and same lerp arithmetic).
+#[inline]
+pub fn interpolated_value_hinted(times: &[f64], values: &[f64], t: f64, hint: &mut usize) -> f64 {
+    if times.is_empty() || values.is_empty() { return 0.0; }
+    if t <= times[0] { return values[0]; }
+    if t >= *times.last().unwrap() { return *values.last().unwrap(); }
+    let h = *hint;
+    let hi = if h + 1 < times.len() && times[h] < t && t <= times[h + 1] {
+        h + 1
+    } else if h + 2 < times.len() && times[h + 1] < t && t <= times[h + 2] {
+        *hint = h + 1;
+        h + 2
+    } else {
+        let idx = match times.binary_search_by(|x| x.partial_cmp(&t).unwrap()) {
+            Ok(i) | Err(i) => i,
+        };
+        *hint = idx - 1;
+        idx
+    };
+    let frac = (t - times[hi - 1]) / (times[hi] - times[hi - 1]);
+    values[hi - 1] + frac * (values[hi] - values[hi - 1])
+}
+
 /// Piecewise-constant lookup: value at the largest grid point ≤ t. Matches
 /// pomp's `covariate_table(order = "constant")`.
 #[inline]
@@ -456,6 +490,29 @@ pub fn constant_value(times: &[f64], values: &[f64], t: f64) -> f64 {
         Ok(i) => values[i],
         Err(i) => values[i - 1], // insertion point; i-1 is the last point <= t
     }
+}
+
+/// Piecewise-constant lookup with a monotonic bracket hint; bit-for-bit
+/// identical to [`constant_value`].
+#[inline]
+pub fn constant_value_hinted(times: &[f64], values: &[f64], t: f64, hint: &mut usize) -> f64 {
+    if times.is_empty() || values.is_empty() { return 0.0; }
+    if t <= times[0] { return values[0]; }
+    if t >= *times.last().unwrap() { return *values.last().unwrap(); }
+    let h = *hint;
+    if h + 1 < times.len() && times[h] <= t && t < times[h + 1] {
+        return values[h];
+    }
+    if h + 2 < times.len() && times[h + 1] <= t && t < times[h + 2] {
+        *hint = h + 1;
+        return values[h + 1];
+    }
+    let idx = match times.binary_search_by(|x| x.partial_cmp(&t).unwrap()) {
+        Ok(i) => i,
+        Err(i) => i - 1,
+    };
+    *hint = idx;
+    values[idx]
 }
 
 /// Which periodic bin `t` falls in (equal sub-intervals over `period`), or
@@ -544,6 +601,25 @@ pub fn eval_forcing(kind: &CompiledTimeFuncKind, t: f64, ctx: &EvalCtx<'_>) -> f
         }
         CompiledTimeFuncKind::PeriodicSpline(ps) => ps.eval(t, |c| eval_resolved(c, ctx)),
         CompiledTimeFuncKind::BSpline(b) => b.eval(t, |c| eval_resolved(c, ctx)),
+    }
+}
+
+/// Evaluate a compiled time function at `t`, accelerating table lookups
+/// (`Interpolated` / `Constant`) with a per-caller monotonic bracket `hint`.
+/// Bit-for-bit identical to [`eval_forcing`].
+#[inline]
+pub fn eval_forcing_hinted(
+    kind: &CompiledTimeFuncKind,
+    t: f64,
+    ctx: &EvalCtx<'_>,
+    hint: &mut usize,
+) -> f64 {
+    match kind {
+        CompiledTimeFuncKind::Interpolated { times, values } =>
+            interpolated_value_hinted(times, values, t, hint),
+        CompiledTimeFuncKind::Constant { times, values } =>
+            constant_value_hinted(times, values, t, hint),
+        other => eval_forcing(other, t, ctx),
     }
 }
 
@@ -661,22 +737,19 @@ pub fn eval_propensities(
     per_eval: Option<&[f64]>,
     out: &mut Vec<f64>,
 ) -> Result<(), SimError> {
-    // Detect non-finite parameter values before rate eval runs. They would
-    // propagate into every rate expression that touches them and surface
-    // downstream as a generic NumericalCollapse{DivByZero} that blames the
-    // rate expression, when the fault is upstream: a NUTS leapfrog step or
-    // PMMH proposal produced a NaN/Inf parameter. Naming the offending
-    // parameter here gives "parameter `beta` is non-finite at t=…" instead
-    // of "DivByZero in rate expression at t=…", which points the user at
-    // the proposal mechanism.
-    for (name, &idx) in model.param_index.iter() {
-        let v = params[idx];
-        if !v.is_finite() {
-            return Err(SimError::NonFiniteParameter {
-                name: name.clone(),
-                value: v,
-                t,
-            });
+    // Detect non-finite parameter values before rate eval runs. Scan the flat
+    // slice first (fast path, zero HashMap probing); only on a non-finite value
+    // look up the parameter's name to build the error.
+    if params.iter().any(|v| !v.is_finite()) {
+        for (name, &idx) in model.param_index.iter() {
+            let v = params[idx];
+            if !v.is_finite() {
+                return Err(SimError::NonFiniteParameter {
+                    name: name.clone(),
+                    value: v,
+                    t,
+                });
+            }
         }
     }
 
@@ -706,52 +779,37 @@ pub fn eval_propensities(
     }
 
     // The flat-bytecode propensity path, built once at construction.
-    // It uses its own `&mut FlatCache` (not the resolved_expr `BINDING_CACHE`),
-    // so it does not enter `CacheScope`; the cache is generation-stamped once
-    // per propensity vector, which is what `CacheScope::enter` does for the
-    // tree walk. Its rate values are bit-identical to `eval_resolved`'s
-    // (`tests/flat_eval_byte_identity.rs`).
     let vm = &model.resolved.flat_vm;
+    let n_tr = model.model.transitions.len();
+    let n_tf = model.time_func_cache.len();
     FLAT_STATE.with(|st| {
         let st = &mut *st.borrow_mut();
-        // Size the per-thread cache to this model's binding count (rebuild
-        // only if it differs — e.g. first use, or a model swap on this
-        // thread).
-        if !st.cache.is_sized(vm.n_bindings) {
-            st.cache = FlatCache::new(vm.n_bindings);
-        }
-        // Bump the generation (invalidate the prior state's cached binding
-        // values) and mark active — once per propensity-vector eval — unless
-        // the binding cache is switched off (`CAMDL_NO_BINDING_CACHE`, or the
-        // A/B gate's per-thread override), which `CacheScope::enter` honours
-        // for the tree walk the same way.
-        if crate::resolved_expr::binding_cache_disabled(model) {
-            st.cache.deactivate();
-        } else {
+        st.cache.ensure_sized(vm.n_bindings, vm.cse_progs.len(), n_tf);
+        let cache_on = !crate::resolved_expr::binding_cache_disabled(model);
+        if cache_on {
             st.cache.activate();
+        } else {
+            st.cache.deactivate();
         }
-        // Reserve scratch so the unchecked executor's raw pointer never sees
-        // a realloc mid-eval. `scratch_capacity` is the global ceiling.
         let need = flat_eval::scratch_capacity(vm);
         if st.scratch.capacity() < need {
             st.scratch.reserve(need - st.scratch.len());
         }
         out.clear();
-        for i in 0..model.model.transitions.len() {
-            // Clear the table-OOB record before each rate so that, if this
-            // rate evaluates to NaN below, any record present is attributable
-            // to this rate only: an OOB recorded on a Cond branch that was
-            // then not selected (so the rate is finite) cannot be
-            // mis-attributed to a later rate's NaN from an unrelated cause.
-            crate::resolved_expr::clear_table_oob();
-            let p = flat_eval::eval_flat(vm, &vm.rates[i], &ctx, &mut st.scratch, &mut st.cache);
-            // The evaluator signals a degenerate rate out-of-band by a
-            // non-finite return (NaN for a domain error, ±inf for an
-            // overflow). The shared guard converts that, and a negative rate,
-            // to a typed error, so the inference layer's per-particle
-            // recovery can decide whether to kill the particle (recoverable)
-            // or propagate it (forward simulation from the CLI).
-            out.push(guard_propensity(p, i, &ctx)?);
+        if cache_on {
+            flat_eval::prepare_cse(vm, &ctx, &mut st.scratch, &mut st.cache);
+            for i in 0..n_tr {
+                let p = flat_eval::eval_rate_prepared(vm, i, &ctx, &mut st.scratch, &mut st.cache);
+                out.push(guard_propensity(p, i, &ctx)?);
+            }
+        } else {
+            for i in 0..n_tr {
+                if vm.rates[i].has_table_lookup {
+                    crate::resolved_expr::clear_table_oob();
+                }
+                let p = flat_eval::eval_flat(vm, &vm.rates[i], &ctx, &mut st.scratch, &mut st.cache);
+                out.push(guard_propensity(p, i, &ctx)?);
+            }
         }
         Ok(())
     })
@@ -759,7 +817,9 @@ pub fn eval_propensities(
 
 #[cfg(test)]
 mod interp_tests {
-    use super::interpolated_value;
+    use super::{
+        constant_value, constant_value_hinted, interpolated_value, interpolated_value_hinted,
+    };
 
     /// An O(n) linear scan, the reference oracle: the binary search must
     /// reproduce it bit-for-bit (same bracketing interval, same lerp operands
@@ -826,5 +886,67 @@ mod interp_tests {
         assert_eq!(interpolated_value(&[5.0], &[7.0], 3.0), 7.0); // t below the lone knot
         assert_eq!(interpolated_value(&[5.0], &[7.0], 9.0), 7.0); // t above the lone knot
         assert_eq!(interpolated_value(&[5.0], &[7.0], 5.0), 7.0); // t on the lone knot
+    }
+
+    #[test]
+    fn hinted_interpolated_and_constant_match_unhinted_bit_for_bit() {
+        let times: Vec<f64> = (0..64).map(|i| (i as f64) * 1.3 + (i as f64).sqrt()).collect();
+        let values: Vec<f64> = (0..64).map(|i| (i as f64 * 0.37).sin() * 3.0 + 1.0).collect();
+
+        // Build a query sequence covering forward RK4-like stage progression,
+        // exact knots, backward sweeps, out-of-bounds clamps, and non-monotonic jumps.
+        let mut queries = vec![-10.0, times[0], times[0] + 1e-6];
+        let mut t = times[0];
+        let dt = 0.25;
+        while t <= *times.last().unwrap() + 1.0 {
+            queries.push(t);
+            queries.push(t + 0.5 * dt);
+            queries.push(t + 0.5 * dt);
+            queries.push(t + dt);
+            t += dt;
+        }
+        // Exact knots forward and backward.
+        for &tk in &times {
+            queries.push(tk);
+        }
+        for &tk in times.iter().rev() {
+            queries.push(tk);
+            queries.push(tk - 1e-9);
+            queries.push(tk + 1e-9);
+        }
+        // Pseudo-random jumps across the full domain and clamps.
+        let mut x = 123456789u64;
+        for _ in 0..200 {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let frac = ((x >> 11) as f64) / ((1u64 << 53) as f64);
+            queries.push(-5.0 + frac * (*times.last().unwrap() + 15.0));
+        }
+
+        let mut h_interp = 0usize;
+        let mut h_const = 0usize;
+        for &q in &queries {
+            let got_i = interpolated_value_hinted(&times, &values, q, &mut h_interp);
+            let want_i = interpolated_value(&times, &values, q);
+            assert_eq!(
+                got_i.to_bits(),
+                want_i.to_bits(),
+                "interpolated_value_hinted diverged at t={q}: {got_i} vs {want_i}"
+            );
+
+            let got_c = constant_value_hinted(&times, &values, q, &mut h_const);
+            let want_c = constant_value(&times, &values, q);
+            assert_eq!(
+                got_c.to_bits(),
+                want_c.to_bits(),
+                "constant_value_hinted diverged at t={q}: {got_c} vs {want_c}"
+            );
+        }
+
+        // Edge cases: empty and single-knot tables with arbitrary stale hint.
+        let mut stale = 99usize;
+        assert_eq!(interpolated_value_hinted(&[], &[], 3.0, &mut stale), 0.0);
+        assert_eq!(constant_value_hinted(&[], &[], 3.0, &mut stale), 0.0);
+        assert_eq!(interpolated_value_hinted(&[5.0], &[7.0], 3.0, &mut stale), 7.0);
+        assert_eq!(constant_value_hinted(&[5.0], &[7.0], 9.0, &mut stale), 7.0);
     }
 }

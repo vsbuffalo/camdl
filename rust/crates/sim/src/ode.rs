@@ -1,8 +1,11 @@
+use std::ops::ControlFlow;
+
 use crate::{
     boundary_times::OutputTimes,
-    compiled_model::CompiledModel,
+    compiled_model::{CompiledModel, FastStoich},
     config::{OdeConfig, SimConfig},
     error::SimError,
+    flat_eval::{self, FlatCache, RateKernel},
     propensity::{eval_propensities, guard_propensity, EvalCtx},
     resolved_expr::{eval_deriv_entry, eval_emitted_grad, eval_resolved},
     schedule::{Cursor, Schedule, MIN_STEP_EPS},
@@ -62,18 +65,6 @@ impl Simulate for OdeSim {
     fn name(&self) -> &'static str { "ode" }
 }
 
-/// Whether an ODE stage state lies inside the model's support: no compartment —
-/// integer or real — is negative. This is the same region the integrators
-/// enforce on every accepted state (`rk4_step` and `dopri5_try_step` clamp both
-/// the integer and the real compartments to `≥ 0`), so it is exactly the set of
-/// states a trajectory can actually occupy. Only rates evaluated inside it are
-/// held to [`guard_propensity`]; an overshooting RK stage outside it is
-/// integrator-internal. A NaN compartment is not negative, so it counts as in
-/// support: a rate it poisons is refused as non-finite rather than waved through.
-fn stage_in_support(int_vals: &[f64], real_vals: &[f64]) -> bool {
-    !int_vals.iter().chain(real_vals).any(|&x| x < 0.0)
-}
-
 /// Refuse a starting state with an integer compartment below zero, as the
 /// chain-binomial and Gillespie backends do: the same `NegativeCount` error,
 /// naming the compartment and its value, with the cause read off `init {}`
@@ -102,6 +93,280 @@ fn refuse_negative_start(model: &CompiledModel, int_vals: &[f64], t: f64) -> Res
     }
 }
 
+/// Sentinel `flow_slot` meaning a transition's flow is not tracked by the
+/// current run (e.g. unobserved transition during `compute_ode_loglik`).
+const NO_FLOW: u32 = u32::MAX;
+
+/// Run-length compressed ODE derivative op in exact transition-declaration
+/// order (`tr_idx = 0..n_tr`). Consecutive linear transitions sharing a factor
+/// and stride-1 compartment ranges coalesce into tight auto-vectorizable slice
+/// loops, preserving bit-for-bit `d_int` accumulation order.
+#[derive(Clone, Copy, Debug)]
+enum OdeOp {
+    /// `src0+k --> dst0+k` at `factor * int[src0+k]`, disjoint `[src0..+len]` & `[dst0..+len]`.
+    MoveRun { factor_slot: u32, src0: u32, dst0: u32, len: u32, flow0: u32 },
+    /// `src0+k -->` at `factor * int[src0+k]`.
+    DrainRun { factor_slot: u32, src0: u32, len: u32, flow0: u32 },
+    /// `--> dst0+k` at `factor * int[dst0+k]` (self-proportional inflow, e.g. immigration).
+    BirthSelfRun { factor_slot: u32, dst0: u32, len: u32, flow0: u32 },
+    /// Single `LinearInt` transition with non-contiguous or general stoichiometry.
+    LinearSingle { factor_slot: u32, comp: u32, tr_idx: u32, flow_slot: u32 },
+    /// General scalar or bytecode-tape transition.
+    GeneralSingle { tr_idx: u32, flow_slot: u32 },
+}
+
+/// Precomputed ODE derivative plan for a model + optional tracked flow subset.
+struct OdePlan {
+    ops: Vec<OdeOp>,
+    /// Per-transition slot in `d_flow`, or `NO_FLOW` when untracked (used on
+    /// the cold guarded fallback path).
+    flow_slot: Vec<u32>,
+    n_tracked_flows: usize,
+}
+
+impl OdePlan {
+    fn build(model: &CompiledModel, flow_subset: Option<&[usize]>) -> Self {
+        let n_tr = model.model.transitions.len();
+        let (flow_slot, n_tracked_flows) = match flow_subset {
+            None => ((0..n_tr as u32).collect::<Vec<_>>(), n_tr),
+            Some(subset) => {
+                let mut slots = vec![NO_FLOW; n_tr];
+                for (k, &tr_idx) in subset.iter().enumerate() {
+                    if tr_idx < n_tr {
+                        slots[tr_idx] = k as u32;
+                    }
+                }
+                (slots, subset.len())
+            }
+        };
+
+        let fast_rates = &model.resolved.flat_vm.fast_rates;
+        let fast_stoich = &model.fast_stoich;
+        let mut ops = Vec::with_capacity(n_tr.min(128));
+        let mut i = 0usize;
+        while i < n_tr {
+            match (fast_rates[i], fast_stoich[i]) {
+                (RateKernel::LinearInt { factor_slot, comp, .. }, FastStoich::Move { src, dst })
+                    if comp == src && src != dst =>
+                {
+                    let flow0 = flow_slot[i];
+                    let mut len = 1u32;
+                    while i + (len as usize) < n_tr {
+                        let j = i + (len as usize);
+                        let flow_ok = if flow0 == NO_FLOW {
+                            flow_slot[j] == NO_FLOW
+                        } else {
+                            flow_slot[j] == flow0 + len
+                        };
+                        if !flow_ok { break; }
+                        match (fast_rates[j], fast_stoich[j]) {
+                            (
+                                RateKernel::LinearInt { factor_slot: fs2, comp: c2, .. },
+                                FastStoich::Move { src: s2, dst: d2 },
+                            ) if fs2 == factor_slot
+                                && c2 == s2
+                                && s2 == src + len
+                                && d2 == dst + len
+                                && (src + len < dst || dst + len < src) =>
+                            {
+                                len += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    ops.push(OdeOp::MoveRun { factor_slot, src0: src, dst0: dst, len, flow0 });
+                    i += len as usize;
+                }
+                (RateKernel::LinearInt { factor_slot, comp, .. }, FastStoich::Drain(src))
+                    if comp == src =>
+                {
+                    let flow0 = flow_slot[i];
+                    let mut len = 1u32;
+                    while i + (len as usize) < n_tr {
+                        let j = i + (len as usize);
+                        let flow_ok = if flow0 == NO_FLOW {
+                            flow_slot[j] == NO_FLOW
+                        } else {
+                            flow_slot[j] == flow0 + len
+                        };
+                        if !flow_ok { break; }
+                        match (fast_rates[j], fast_stoich[j]) {
+                            (
+                                RateKernel::LinearInt { factor_slot: fs2, comp: c2, .. },
+                                FastStoich::Drain(s2),
+                            ) if fs2 == factor_slot && c2 == s2 && s2 == src + len => {
+                                len += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    ops.push(OdeOp::DrainRun { factor_slot, src0: src, len, flow0 });
+                    i += len as usize;
+                }
+                (RateKernel::LinearInt { factor_slot, comp, .. }, FastStoich::Birth(dst))
+                    if comp == dst =>
+                {
+                    let flow0 = flow_slot[i];
+                    let mut len = 1u32;
+                    while i + (len as usize) < n_tr {
+                        let j = i + (len as usize);
+                        let flow_ok = if flow0 == NO_FLOW {
+                            flow_slot[j] == NO_FLOW
+                        } else {
+                            flow_slot[j] == flow0 + len
+                        };
+                        if !flow_ok { break; }
+                        match (fast_rates[j], fast_stoich[j]) {
+                            (
+                                RateKernel::LinearInt { factor_slot: fs2, comp: c2, .. },
+                                FastStoich::Birth(d2),
+                            ) if fs2 == factor_slot && c2 == d2 && d2 == dst + len => {
+                                len += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    ops.push(OdeOp::BirthSelfRun { factor_slot, dst0: dst, len, flow0 });
+                    i += len as usize;
+                }
+                (RateKernel::LinearInt { factor_slot, comp, .. }, _) => {
+                    ops.push(OdeOp::LinearSingle {
+                        factor_slot,
+                        comp,
+                        tr_idx: i as u32,
+                        flow_slot: flow_slot[i],
+                    });
+                    i += 1;
+                }
+                _ => {
+                    ops.push(OdeOp::GeneralSingle { tr_idx: i as u32, flow_slot: flow_slot[i] });
+                    i += 1;
+                }
+            }
+        }
+        OdePlan { ops, flow_slot, n_tracked_flows }
+    }
+}
+
+/// Reusable evaluation workspace owned by one ODE run (zero heap allocations
+/// and zero thread-local accesses inside the per-stage derivative loop).
+/// On drop, merges its flat-cache hit tally back into the thread-local counter
+/// so `resolved_expr::take_binding_cache_hits` observes ODE cache reuse.
+struct OdeEvalWorkspace {
+    dummy_int_s: IntState,
+    real_s: RealState,
+    flat_cache: FlatCache,
+    flat_scratch: Vec<f64>,
+    factor_vals: Vec<f64>,
+    plan: OdePlan,
+    cache_on: bool,
+}
+
+impl OdeEvalWorkspace {
+    fn new(model: &CompiledModel, ni: usize, nr: usize, flow_subset: Option<&[usize]>) -> Self {
+        let vm = &model.resolved.flat_vm;
+        let mut flat_cache = FlatCache::new(vm.n_bindings);
+        flat_cache.ensure_sized(vm.n_bindings, vm.cse_progs.len(), model.time_func_cache.len());
+        let cap = flat_eval::scratch_capacity(vm);
+        let cache_on = !crate::resolved_expr::binding_cache_disabled(model);
+        let plan = OdePlan::build(model, flow_subset);
+        OdeEvalWorkspace {
+            dummy_int_s: IntState::from_vec(vec![0_i64; ni]),
+            real_s: RealState::from_vec(vec![0.0; nr]),
+            flat_cache,
+            flat_scratch: Vec::with_capacity(cap),
+            factor_vals: vec![0.0; vm.linear_factors.len()],
+            plan,
+            cache_on,
+        }
+    }
+}
+
+impl Drop for OdeEvalWorkspace {
+    fn drop(&mut self) {
+        crate::propensity::add_flat_binding_cache_hits(self.flat_cache.take_hits());
+    }
+}
+
+/// Preallocated stage buffers for fixed-step RK4, allocated once per ODE run
+/// so `rk4_step` performs zero heap allocations per step.
+struct Rk4Workspace {
+    k1i: Vec<f64>,
+    k2i: Vec<f64>,
+    k3i: Vec<f64>,
+    k4i: Vec<f64>,
+    k1r: Vec<f64>,
+    k2r: Vec<f64>,
+    k3r: Vec<f64>,
+    k4r: Vec<f64>,
+    k1f: Vec<f64>,
+    k2f: Vec<f64>,
+    k3f: Vec<f64>,
+    k4f: Vec<f64>,
+    s2i: Vec<f64>,
+    s2r: Vec<f64>,
+    s3i: Vec<f64>,
+    s3r: Vec<f64>,
+    s4i: Vec<f64>,
+    s4r: Vec<f64>,
+    new_int: Vec<f64>,
+    new_real: Vec<f64>,
+    eval: OdeEvalWorkspace,
+}
+
+impl Rk4Workspace {
+    fn new(model: &CompiledModel, ni: usize, nr: usize, flow_subset: Option<&[usize]>) -> Self {
+        let eval = OdeEvalWorkspace::new(model, ni, nr, flow_subset);
+        let nf = eval.plan.n_tracked_flows;
+        Rk4Workspace {
+            k1i: vec![0.0; ni],
+            k2i: vec![0.0; ni],
+            k3i: vec![0.0; ni],
+            k4i: vec![0.0; ni],
+            k1r: vec![0.0; nr],
+            k2r: vec![0.0; nr],
+            k3r: vec![0.0; nr],
+            k4r: vec![0.0; nr],
+            k1f: vec![0.0; nf],
+            k2f: vec![0.0; nf],
+            k3f: vec![0.0; nf],
+            k4f: vec![0.0; nf],
+            s2i: vec![0.0; ni],
+            s2r: vec![0.0; nr],
+            s3i: vec![0.0; ni],
+            s3r: vec![0.0; nr],
+            s4i: vec![0.0; ni],
+            s4r: vec![0.0; nr],
+            new_int: vec![0.0; ni],
+            new_real: vec![0.0; nr],
+            eval,
+        }
+    }
+}
+
+#[inline(always)]
+fn apply_fast_stoich(model: &CompiledModel, tr_idx: usize, rate: f64, d_int: &mut [f64]) {
+    match model.fast_stoich[tr_idx] {
+        FastStoich::Move { src, dst } => {
+            d_int[src as usize] -= rate;
+            d_int[dst as usize] += rate;
+        }
+        FastStoich::Drain(src) => {
+            d_int[src as usize] -= rate;
+        }
+        FastStoich::Birth(dst) => {
+            d_int[dst as usize] += rate;
+        }
+        FastStoich::General { start, len } => {
+            let s = start as usize;
+            let entries = &model.flat_stoich_entries[s..s + len as usize];
+            for &(local, delta) in entries {
+                d_int[local as usize] += delta * rate;
+            }
+        }
+    }
+}
+
 /// Evaluate ODE derivatives at the current (int_vals, real_vals) state.
 ///
 /// Integer compartments are read at their full f64 value through
@@ -115,6 +380,37 @@ fn refuse_negative_start(model: &CompiledModel, int_vals: &[f64], t: f64) -> Res
 /// compartment derivatives, so carrying flows through the RK4 stages costs no
 /// extra rate evaluation. The incidence is therefore integrated to the same
 /// order as the state, from the unrounded state the integrator sees.
+/// Scan `(int_vals, real_vals)` once per stage to obtain:
+/// - `in_support`: true iff no compartment is negative (`stage_in_support`)
+/// - `all_int_nonneg_finite`: true iff every int compartment is finite and `>= 0`
+/// - `max_int`: maximum int compartment value (when `all_int_nonneg_finite`)
+#[inline]
+fn scan_stage_support(int_vals: &[f64], real_vals: &[f64]) -> (bool, bool, f64) {
+    let mut in_support = true;
+    let mut all_int_safe = true;
+    let mut max_int = 0.0_f64;
+    for &x in int_vals {
+        if x < 0.0 {
+            in_support = false;
+            all_int_safe = false;
+        } else if x.is_finite() {
+            if x > max_int { max_int = x; }
+        } else {
+            all_int_safe = false;
+        }
+    }
+    if in_support {
+        for &x in real_vals {
+            if x < 0.0 {
+                in_support = false;
+                break;
+            }
+        }
+    }
+    (in_support, all_int_safe, max_int)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn ode_derivs(
     model: &CompiledModel,
     int_vals: &[f64],
@@ -122,78 +418,177 @@ fn ode_derivs(
     params: &[f64],
     t: f64,
     dt: f64,
-    // The per-eval bindings for this θ (computed once in `run_ode`), lent
-    // into every RK-stage evaluation. `None` ⇒ evaluated on demand, with
-    // identical results.
     per_eval: Option<&[f64]>,
     d_int: &mut [f64],
     d_real: &mut [f64],
     d_flow: &mut [f64],
+    ws: &mut OdeEvalWorkspace,
 ) -> Result<(), SimError> {
-    // Placeholder i64 int_s — never read because int_float_override overrides.
-    let int_s = IntState::from_vec(vec![0_i64; int_vals.len()]);
-    let real_s = RealState::from_vec(real_vals.to_vec());
+    if !real_vals.is_empty() {
+        ws.real_s.values.copy_from_slice(real_vals);
+    }
 
     let ctx = EvalCtx {
-        model, int_s: &int_s, real_s: &real_s, params, t, dt,
+        model,
+        int_s: &ws.dummy_int_s,
+        real_s: &ws.real_s,
+        params,
+        t,
+        dt,
         projected: None,
         aux: None,
         int_float_override: Some(int_vals),
         per_eval,
     };
 
-    // Activate the per-state binding cache for this stage: each model binding
-    // (N_p, I_agg_p, spatial FOI, …) is evaluated at most once across all rates
-    // and ODE equations at this (state, t), instead of on every `BindingRef`.
-    // The cache memoizes values, so results are byte-identical to the uncached
-    // path (`tests/gate_binding_cache_ab.rs`); coupled ODE models depend on it
-    // for speed. Dropped at the end of this stage so the next stage (a
-    // different state) recomputes.
-    let _cache = crate::resolved_expr::CacheScope::enter(model);
-
-    // Integer compartment derivatives from transition stoichiometry × rate.
-    //
-    // A rate evaluated at a state inside the model's support passes the
-    // same guard chain-binomial and Gillespie apply (`guard_propensity`): a
-    // negative or non-finite rate there is refused with the same typed error,
-    // never integrated as a negative / NaN flow. A Runge–Kutta stage state may
-    // overshoot below zero even when the accepted step does not (RK4's stage 4 on
-    // `dx/dt = −μx` is negative once μ·dt ≳ 1.6, while the step's stability
-    // polynomial stays positive; DOPRI5 trial steps the controller would reject
-    // do the same). A negative rate at such a stage is the analytic continuation
-    // the integrator relies on, not a rate that left the model's support, so it is
-    // not guarded; see [`stage_in_support`]. This is the only rate-evaluation
-    // site of the ODE paths: fixed RK4 (incl. coarse `burnin_dt`), the
-    // forward-sensitivity RK4 step (whose `sensitivity_derivs` runs only after
-    // these value stages succeed, at the same stage states), and adaptive DOPRI5.
-    // The table-OOB record is cleared before each rate so a NaN is attributed to
-    // the rate that produced it (as in `eval_propensities`).
-    let guarded = stage_in_support(int_vals, real_vals);
+    let (guarded, all_int_safe, max_int) = scan_stage_support(int_vals, real_vals);
     let n_tr = model.model.transitions.len();
-    let mut propensities = Vec::with_capacity(n_tr);
-    for i in 0..n_tr {
-        crate::resolved_expr::clear_table_oob();
-        let p = eval_resolved(&model.resolved.rates[i], &ctx);
-        propensities.push(if guarded { guard_propensity(p, i, &ctx)? } else { p });
-    }
+    let vm = &model.resolved.flat_vm;
+    d_int.fill(0.0);
 
-    // Augmented flow derivative: dc_i/dt = propensity_i (per transition). Reuses
-    // the propensities just computed — no additional rate evaluation.
-    d_flow.copy_from_slice(&propensities);
-
-    for v in d_int.iter_mut() { *v = 0.0; }
-    for (tr_idx, stoich) in model.transition_stoich.iter().enumerate() {
-        let rate = propensities[tr_idx];
-        for &(local, delta) in stoich {
-            d_int[local] += delta as f64 * rate;
+    if ws.cache_on {
+        ws.flat_cache.activate();
+        flat_eval::prepare_cse(vm, &ctx, &mut ws.flat_scratch, &mut ws.flat_cache);
+        let (all_factors_safe, max_factor) = flat_eval::eval_linear_factors(
+            vm, &ctx, &mut ws.flat_scratch, &mut ws.flat_cache, &mut ws.factor_vals,
+        );
+        // When every linear factor and every int compartment is finite and >= 0,
+        // and `max_factor * max_int` is finite, every `factor * x` is provably
+        // finite and >= 0 — no per-transition guard needed on linear ops.
+        let linear_safe = !guarded || (all_int_safe && all_factors_safe && (max_factor * max_int).is_finite());
+        if linear_safe {
+            let factors = &ws.factor_vals;
+            for &op in &ws.plan.ops {
+                match op {
+                    OdeOp::MoveRun { factor_slot, src0, dst0, len, flow0 } => {
+                        let f = factors[factor_slot as usize];
+                        let s0 = src0 as usize;
+                        let d0 = dst0 as usize;
+                        let n = len as usize;
+                        let x = &int_vals[s0..s0 + n];
+                        let (d_src, d_dst) = if s0 < d0 {
+                            let (lo, hi) = d_int.split_at_mut(d0);
+                            (&mut lo[s0..s0 + n], &mut hi[..n])
+                        } else {
+                            let (lo, hi) = d_int.split_at_mut(s0);
+                            (&mut hi[..n], &mut lo[d0..d0 + n])
+                        };
+                        if flow0 == NO_FLOW {
+                            for k in 0..n {
+                                let r = f * x[k];
+                                d_src[k] -= r;
+                                d_dst[k] += r;
+                            }
+                        } else {
+                            let fl = &mut d_flow[flow0 as usize..flow0 as usize + n];
+                            for k in 0..n {
+                                let r = f * x[k];
+                                fl[k] = r;
+                                d_src[k] -= r;
+                                d_dst[k] += r;
+                            }
+                        }
+                    }
+                    OdeOp::DrainRun { factor_slot, src0, len, flow0 } => {
+                        let f = factors[factor_slot as usize];
+                        let s0 = src0 as usize;
+                        let n = len as usize;
+                        let x = &int_vals[s0..s0 + n];
+                        let d_src = &mut d_int[s0..s0 + n];
+                        if flow0 == NO_FLOW {
+                            for k in 0..n {
+                                d_src[k] -= f * x[k];
+                            }
+                        } else {
+                            let fl = &mut d_flow[flow0 as usize..flow0 as usize + n];
+                            for k in 0..n {
+                                let r = f * x[k];
+                                fl[k] = r;
+                                d_src[k] -= r;
+                            }
+                        }
+                    }
+                    OdeOp::BirthSelfRun { factor_slot, dst0, len, flow0 } => {
+                        let f = factors[factor_slot as usize];
+                        let d0 = dst0 as usize;
+                        let n = len as usize;
+                        let x = &int_vals[d0..d0 + n];
+                        let d_dst = &mut d_int[d0..d0 + n];
+                        if flow0 == NO_FLOW {
+                            for k in 0..n {
+                                d_dst[k] += f * x[k];
+                            }
+                        } else {
+                            let fl = &mut d_flow[flow0 as usize..flow0 as usize + n];
+                            for k in 0..n {
+                                let r = f * x[k];
+                                fl[k] = r;
+                                d_dst[k] += r;
+                            }
+                        }
+                    }
+                    OdeOp::LinearSingle { factor_slot, comp, tr_idx, flow_slot } => {
+                        let rate = factors[factor_slot as usize] * int_vals[comp as usize];
+                        if flow_slot != NO_FLOW {
+                            d_flow[flow_slot as usize] = rate;
+                        }
+                        apply_fast_stoich(model, tr_idx as usize, rate, d_int);
+                    }
+                    OdeOp::GeneralSingle { tr_idx, flow_slot } => {
+                        let i = tr_idx as usize;
+                        let raw = flat_eval::eval_rate_prepared(
+                            vm, i, &ctx, &mut ws.flat_scratch, &mut ws.flat_cache,
+                        );
+                        let rate = if guarded { guard_propensity(raw, i, &ctx)? } else { raw };
+                        if flow_slot != NO_FLOW {
+                            d_flow[flow_slot as usize] = rate;
+                        }
+                        apply_fast_stoich(model, i, rate, d_int);
+                    }
+                }
+            }
+        } else {
+            // Cold fallback: a factor or compartment is negative/NaN/overflowing;
+            // evaluate in exact transition order so guard_propensity reports the
+            // first offending transition identically.
+            for i in 0..n_tr {
+                let raw = flat_eval::eval_rate_prepared(
+                    vm, i, &ctx, &mut ws.flat_scratch, &mut ws.flat_cache,
+                );
+                let rate = guard_propensity(raw, i, &ctx)?;
+                let fs = ws.plan.flow_slot[i];
+                if fs != NO_FLOW {
+                    d_flow[fs as usize] = rate;
+                }
+                apply_fast_stoich(model, i, rate, d_int);
+            }
+        }
+    } else {
+        ws.flat_cache.deactivate();
+        for i in 0..n_tr {
+            if vm.rates[i].has_table_lookup {
+                crate::resolved_expr::clear_table_oob();
+            }
+            let raw = flat_eval::eval_flat(
+                vm, &vm.rates[i], &ctx, &mut ws.flat_scratch, &mut ws.flat_cache,
+            );
+            let rate = if guarded { guard_propensity(raw, i, &ctx)? } else { raw };
+            let fs = ws.plan.flow_slot[i];
+            if fs != NO_FLOW {
+                d_flow[fs as usize] = rate;
+            }
+            apply_fast_stoich(model, i, rate, d_int);
         }
     }
 
     // Real compartment derivatives from explicit ODE equations.
-    for v in d_real.iter_mut() { *v = 0.0; }
-    for (eq_idx, _eq) in model.model.ode_equations.iter().enumerate() {
-        let local = model.ode_real_indices[eq_idx];
-        d_real[local] = eval_resolved(&model.resolved.ode_derivatives[eq_idx], &ctx);
+    if !model.model.ode_equations.is_empty() {
+        d_real.fill(0.0);
+        let _cache = crate::resolved_expr::CacheScope::enter(model);
+        for (eq_idx, _eq) in model.model.ode_equations.iter().enumerate() {
+            let local = model.ode_real_indices[eq_idx];
+            d_real[local] = eval_resolved(&model.resolved.ode_derivatives[eq_idx], &ctx);
+        }
     }
 
     Ok(())
@@ -322,6 +717,7 @@ fn sensitivity_derivs(
 ///
 /// When `flow` is `None` the compartment integration is identical and flow is
 /// left to the caller (the `Expr::Dt` / RUNTIME_DT Euler path).
+#[allow(clippy::too_many_arguments)]
 fn rk4_step(
     model: &CompiledModel,
     int_vals: &mut [f64],
@@ -340,56 +736,48 @@ fn rk4_step(
     // columns to its model parameter index.
     sens: Option<&mut Sens>,
     param_model_idx: &[usize],
+    ws: &mut Rk4Workspace,
 ) -> Result<(), SimError> {
     let ni = int_vals.len();
     let nr = real_vals.len();
-    let nf = model.model.transitions.len();
+    let nf = ws.k1f.len();
     let d = param_model_idx.len();
-
-    let mut di = vec![0.0f64; ni];
-    let mut dr = vec![0.0f64; nr];
-    let mut df = vec![0.0f64; nf];
+    let half_dt = 0.5 * dt;
 
     // k1
-    ode_derivs(model, int_vals, real_vals, params, t, dt, per_eval, &mut di, &mut dr, &mut df)?;
-    let k1i: Vec<f64> = di.clone();
-    let k1r: Vec<f64> = dr.clone();
-    let k1f: Vec<f64> = df.clone();
+    ode_derivs(
+        model, int_vals, real_vals, params, t, dt, per_eval,
+        &mut ws.k1i, &mut ws.k1r, &mut ws.k1f, &mut ws.eval,
+    )?;
 
     // k2
-    let s2i: Vec<f64> = int_vals.iter().zip(&k1i).map(|(x, k)| x + 0.5 * dt * k).collect();
-    let s2r: Vec<f64> = real_vals.iter().zip(&k1r).map(|(x, k)| x + 0.5 * dt * k).collect();
-    ode_derivs(model, &s2i, &s2r, params, t + 0.5 * dt, dt, per_eval, &mut di, &mut dr, &mut df)?;
-    let k2i: Vec<f64> = di.clone();
-    let k2r: Vec<f64> = dr.clone();
-    let k2f: Vec<f64> = df.clone();
+    for i in 0..ni { ws.s2i[i] = int_vals[i] + half_dt * ws.k1i[i]; }
+    for i in 0..nr { ws.s2r[i] = real_vals[i] + half_dt * ws.k1r[i]; }
+    ode_derivs(
+        model, &ws.s2i, &ws.s2r, params, t + half_dt, dt, per_eval,
+        &mut ws.k2i, &mut ws.k2r, &mut ws.k2f, &mut ws.eval,
+    )?;
 
     // k3
-    let s3i: Vec<f64> = int_vals.iter().zip(&k2i).map(|(x, k)| x + 0.5 * dt * k).collect();
-    let s3r: Vec<f64> = real_vals.iter().zip(&k2r).map(|(x, k)| x + 0.5 * dt * k).collect();
-    ode_derivs(model, &s3i, &s3r, params, t + 0.5 * dt, dt, per_eval, &mut di, &mut dr, &mut df)?;
-    let k3i: Vec<f64> = di.clone();
-    let k3r: Vec<f64> = dr.clone();
-    let k3f: Vec<f64> = df.clone();
+    for i in 0..ni { ws.s3i[i] = int_vals[i] + half_dt * ws.k2i[i]; }
+    for i in 0..nr { ws.s3r[i] = real_vals[i] + half_dt * ws.k2r[i]; }
+    ode_derivs(
+        model, &ws.s3i, &ws.s3r, params, t + half_dt, dt, per_eval,
+        &mut ws.k3i, &mut ws.k3r, &mut ws.k3f, &mut ws.eval,
+    )?;
 
     // k4
-    let s4i: Vec<f64> = int_vals.iter().zip(&k3i).map(|(x, k)| x + dt * k).collect();
-    let s4r: Vec<f64> = real_vals.iter().zip(&k3r).map(|(x, k)| x + dt * k).collect();
-    ode_derivs(model, &s4i, &s4r, params, t + dt, dt, per_eval, &mut di, &mut dr, &mut df)?;
-    let k4i = &di;
-    let k4r = &dr;
-    let k4f = &df;
+    for i in 0..ni { ws.s4i[i] = int_vals[i] + dt * ws.k3i[i]; }
+    for i in 0..nr { ws.s4r[i] = real_vals[i] + dt * ws.k3r[i]; }
+    ode_derivs(
+        model, &ws.s4i, &ws.s4r, params, t + dt, dt, per_eval,
+        &mut ws.k4i, &mut ws.k4r, &mut ws.k4f, &mut ws.eval,
+    )?;
 
     // Sensitivity stage slopes: the augmented `(x, flow, S, acc_sens)` system
-    // evaluated at the same four stage states as x. The sensitivity at stage k
-    // uses the x-stage state (s{k}i, s{k}r) and the S-stage state (S advanced by
-    // the previous slope). `acc_sens` (flow sensitivity) does not feed back,
-    // since `d(∂flow/∂θ)/dt` depends on `S` and θ and never on `acc_sens`
-    // itself, so it needs no stage perturbation, exactly like the value `flow`;
-    // its stage slopes are the `d_flow` each `sensitivity_derivs` returns. Read
-    // `int_vals` here, before the compartment combine mutates it.
+    // evaluated at the same four stage states as x.
     let stage_state = ni * d;
-    let stage_flow = nf * d;
+    let stage_flow = model.model.transitions.len() * d;
     let (ks_state, ks_flow) = if let Some(ref s) = sens {
         let mut d_state = vec![0.0f64; stage_state];
         let mut d_flow = vec![0.0f64; stage_flow];
@@ -401,17 +789,17 @@ fn rk4_step(
         ks_state[0] = d_state.clone();
         ks_flow[0] = d_flow.clone();
         // k2, k3 at the half-step x-stages, with S advanced by the previous slope.
-        let s2s: Vec<f64> = s.state.iter().zip(&ks_state[0]).map(|(x, k)| x + 0.5 * dt * k).collect();
-        sensitivity_derivs(model, &s2i, &s2r, params, param_model_idx, t + 0.5 * dt, dt, per_eval, &s2s, &mut d_state, &mut d_flow);
+        let s2s: Vec<f64> = s.state.iter().zip(&ks_state[0]).map(|(x, k)| x + half_dt * k).collect();
+        sensitivity_derivs(model, &ws.s2i, &ws.s2r, params, param_model_idx, t + half_dt, dt, per_eval, &s2s, &mut d_state, &mut d_flow);
         ks_state[1] = d_state.clone();
         ks_flow[1] = d_flow.clone();
-        let s3s: Vec<f64> = s.state.iter().zip(&ks_state[1]).map(|(x, k)| x + 0.5 * dt * k).collect();
-        sensitivity_derivs(model, &s3i, &s3r, params, param_model_idx, t + 0.5 * dt, dt, per_eval, &s3s, &mut d_state, &mut d_flow);
+        let s3s: Vec<f64> = s.state.iter().zip(&ks_state[1]).map(|(x, k)| x + half_dt * k).collect();
+        sensitivity_derivs(model, &ws.s3i, &ws.s3r, params, param_model_idx, t + half_dt, dt, per_eval, &s3s, &mut d_state, &mut d_flow);
         ks_state[2] = d_state.clone();
         ks_flow[2] = d_flow.clone();
         // k4 at the full-step x-stage.
         let s4s: Vec<f64> = s.state.iter().zip(&ks_state[2]).map(|(x, k)| x + dt * k).collect();
-        sensitivity_derivs(model, &s4i, &s4r, params, param_model_idx, t + dt, dt, per_eval, &s4s, &mut d_state, &mut d_flow);
+        sensitivity_derivs(model, &ws.s4i, &ws.s4r, params, param_model_idx, t + dt, dt, per_eval, &s4s, &mut d_state, &mut d_flow);
         ks_state[3] = d_state;
         ks_flow[3] = d_flow;
         (ks_state, ks_flow)
@@ -421,69 +809,57 @@ fn rk4_step(
 
     // Combine compartments. A result below zero by no more than roundoff
     // (`NEG_STATE_CLAMP_EPS`, relative to the compartment's scale) is set to 0.
-    // A larger negative excursion is refused on every path: setting it
-    // to 0 would keep the flow this step already credited downstream, so the
-    // step would add people, and on the gradient path the sensitivity `S` would
-    // stay on its unclamped slope, so `(value, gradient)` would disagree. The
-    // whole state is computed before it is checked, and on refusal the caller's
-    // state is left as it was.
-    let mut new_int = vec![0.0f64; ni];
-    let mut new_real = vec![0.0f64; nr];
+    // A larger negative excursion is refused on every path; the caller's state
+    // is left untouched on refusal.
+    let dt6 = dt / 6.0;
     for i in 0..ni {
-        new_int[i] = int_vals[i] + dt / 6.0 * (k1i[i] + 2.0 * k2i[i] + 2.0 * k3i[i] + k4i[i]);
+        ws.new_int[i] = int_vals[i] + dt6 * (ws.k1i[i] + 2.0 * ws.k2i[i] + 2.0 * ws.k3i[i] + ws.k4i[i]);
     }
     for i in 0..nr {
-        new_real[i] = real_vals[i] + dt / 6.0 * (k1r[i] + 2.0 * k2r[i] + 2.0 * k3r[i] + k4r[i]);
+        ws.new_real[i] = real_vals[i] + dt6 * (ws.k1r[i] + 2.0 * ws.k2r[i] + 2.0 * ws.k3r[i] + ws.k4r[i]);
     }
-    // Only the part of a negative value this step created counts: a compartment
-    // can enter the step a few ulps below zero (an effect that drains it exactly,
-    // computed in f64 at a much larger scale), and a step that leaves it there
-    // has not overshot.
     let beyond_roundoff = |new: f64, old: f64| {
         new - old.min(0.0) < -NEG_STATE_CLAMP_EPS * old.abs().max(1.0)
     };
-    if let Some(i) = (0..ni).find(|&i| beyond_roundoff(new_int[i], int_vals[i])) {
+    if let Some(i) = (0..ni).find(|&i| beyond_roundoff(ws.new_int[i], int_vals[i])) {
         return Err(SimError::OdeStepNegative {
             compartment: model.int_compartment_name(i),
-            value: new_int[i],
+            value: ws.new_int[i],
             t,
             dt,
         });
     }
-    if let Some(i) = (0..nr).find(|&i| beyond_roundoff(new_real[i], real_vals[i])) {
+    if let Some(i) = (0..nr).find(|&i| beyond_roundoff(ws.new_real[i], real_vals[i])) {
         return Err(SimError::OdeStepNegative {
             compartment: model.real_compartment_name(i),
-            value: new_real[i],
+            value: ws.new_real[i],
             t,
             dt,
         });
     }
     for i in 0..ni {
-        int_vals[i] = new_int[i].max(0.0);
+        int_vals[i] = ws.new_int[i].max(0.0);
     }
     for i in 0..nr {
-        real_vals[i] = new_real[i].max(0.0);
+        real_vals[i] = ws.new_real[i].max(0.0);
     }
 
     // Combine augmented flow (not clamped).
     if let Some(flow) = flow {
         for i in 0..nf {
-            flow[i] += dt / 6.0 * (k1f[i] + 2.0 * k2f[i] + 2.0 * k3f[i] + k4f[i]);
+            flow[i] += dt6 * (ws.k1f[i] + 2.0 * ws.k2f[i] + 2.0 * ws.k3f[i] + ws.k4f[i]);
         }
     }
 
     // Combine the sensitivity blocks (not clamped: S and acc_sens are signed).
-    // A step that would need more than a roundoff clamp on the state is refused
-    // above, before this point, so S never has to model a clamp. `acc_sens`
-    // mirrors the value `flow` combine.
     if let Some(s) = sens {
         let [k1, k2, k3, k4] = &ks_state;
         for k in 0..stage_state {
-            s.state[k] += dt / 6.0 * (k1[k] + 2.0 * k2[k] + 2.0 * k3[k] + k4[k]);
+            s.state[k] += dt6 * (k1[k] + 2.0 * k2[k] + 2.0 * k3[k] + k4[k]);
         }
         let [k1, k2, k3, k4] = &ks_flow;
         for k in 0..stage_flow {
-            s.flow[k] += dt / 6.0 * (k1[k] + 2.0 * k2[k] + 2.0 * k3[k] + k4[k]);
+            s.flow[k] += dt6 * (k1[k] + 2.0 * k2[k] + 2.0 * k3[k] + k4[k]);
         }
     }
 
@@ -568,7 +944,10 @@ impl CoarseBurnin {
 struct Rk4Fixed {
     dt: f64,
     euler_flow: bool,
+    euler_flow_subset: Option<Vec<usize>>,
     coarse: Option<CoarseBurnin>,
+    ws: Rk4Workspace,
+    euler_props: Vec<f64>,
 }
 
 impl OdeStepper for Rk4Fixed {
@@ -581,11 +960,6 @@ impl OdeStepper for Rk4Fixed {
         state: &mut OdeState,
         per_eval: Option<&[f64]>,
     ) -> Result<f64, SimError> {
-        // Clip the nominal step to land on the boundary: `nominal.min(h_max)`,
-        // which without `coarse` is `dt.min(boundary - t)`, as
-        // `Schedule::substep` computes it. With coarse burn-in the nominal is
-        // region-aware (`burnin_dt` on the unscored warm-up, `dt` after
-        // `cond_from`).
         let nominal = match self.coarse {
             Some(c) => c.nominal(t, self.dt),
             None => self.dt,
@@ -593,25 +967,29 @@ impl OdeStepper for Rk4Fixed {
         let h = nominal.min(h_max);
 
         if self.euler_flow {
-            // RUNTIME_DT models: keep the O(h) Euler flow (`c += rate(t)·h`,
-            // a left-rectangle rule) at the realized substep `h`; augmented flow
-            // is undefined when the rate depends on the step size. The `Expr::Dt`
-            // rate sees `h` (dt_actual), matching the RK4 derivs and the
-            // StepClock rule. Evaluated at the start-of-step rounded integer
-            // state (`to_states`, so no `int_float_override`). The user is warned
-            // once at load (`cli::fit::methods::warn_if_ode_euler_flow`).
             let (is, rs) = to_states(&state.int, &state.real);
-            let mut propensities = Vec::with_capacity(state.flow.len());
-            eval_propensities(model, &is, &rs, params, t, h, per_eval, &mut propensities)?;
-            for (i, &p) in propensities.iter().enumerate() {
-                state.flow[i] += p * h;
+            eval_propensities(model, &is, &rs, params, t, h, per_eval, &mut self.euler_props)?;
+            match &self.euler_flow_subset {
+                None => {
+                    for (i, &p) in self.euler_props.iter().enumerate() {
+                        state.flow[i] += p * h;
+                    }
+                }
+                Some(subset) => {
+                    for (k, &tr_idx) in subset.iter().enumerate() {
+                        state.flow[k] += self.euler_props[tr_idx] * h;
+                    }
+                }
             }
-            rk4_step(model, &mut state.int, &mut state.real, None, params, t, h, per_eval, None, &[])?;
+            rk4_step(
+                model, &mut state.int, &mut state.real, None,
+                params, t, h, per_eval, None, &[], &mut self.ws,
+            )?;
         } else {
-            // Augmented flow: `dc_i/dt = propensity_i` carried through the
-            // same RK4 stages as the compartments, so incidence has the
-            // integrator's order and costs no fifth propensity evaluation.
-            rk4_step(model, &mut state.int, &mut state.real, Some(&mut state.flow), params, t, h, per_eval, None, &[])?;
+            rk4_step(
+                model, &mut state.int, &mut state.real, Some(&mut state.flow),
+                params, t, h, per_eval, None, &[], &mut self.ws,
+            )?;
         }
         Ok(h)
     }
@@ -666,6 +1044,36 @@ const DP_MAX_REJECTIONS: u32 = 10;
 pub const DEFAULT_ATOL: f64 = 1e-8;
 pub const DEFAULT_RTOL: f64 = 1e-6;
 
+struct Dopri5Workspace {
+    ki: [Vec<f64>; 7],
+    kr: [Vec<f64>; 7],
+    kf: [Vec<f64>; 7],
+    si: Vec<f64>,
+    sr: Vec<f64>,
+    y5_int: Vec<f64>,
+    y5_real: Vec<f64>,
+    flow_inc: Vec<f64>,
+    eval: OdeEvalWorkspace,
+}
+
+impl Dopri5Workspace {
+    fn new(model: &CompiledModel, ni: usize, nr: usize, flow_subset: Option<&[usize]>) -> Self {
+        let eval = OdeEvalWorkspace::new(model, ni, nr, flow_subset);
+        let nf = eval.plan.n_tracked_flows;
+        Dopri5Workspace {
+            ki: std::array::from_fn(|_| vec![0.0; ni]),
+            kr: std::array::from_fn(|_| vec![0.0; nr]),
+            kf: std::array::from_fn(|_| vec![0.0; nf]),
+            si: vec![0.0; ni],
+            sr: vec![0.0; nr],
+            y5_int: vec![0.0; ni],
+            y5_real: vec![0.0; nr],
+            flow_inc: vec![0.0; nf],
+            eval,
+        }
+    }
+}
+
 /// Adaptive Dormand–Prince RK4(5) integrator. `h` is the controller's carried
 /// next-step guess (clipped to `h_max` each `advance`); the driver re-enters
 /// until the boundary is reached. Opt-in (`integrator = "rk45"`); capability-
@@ -676,10 +1084,19 @@ struct Dopri5 {
     h: f64,
     err_prev: f64,
     h_min: f64,
+    ws: Dopri5Workspace,
 }
 
 impl Dopri5 {
-    fn new(atol: f64, rtol: f64, cfg: &OdeConfig) -> Self {
+    fn new(
+        model: &CompiledModel,
+        ni: usize,
+        nr: usize,
+        flow_subset: Option<&[usize]>,
+        atol: f64,
+        rtol: f64,
+        cfg: &OdeConfig,
+    ) -> Self {
         let span = (cfg.t_end - cfg.t_start).abs().max(1.0);
         Dopri5 {
             atol,
@@ -689,14 +1106,15 @@ impl Dopri5 {
             h: if cfg.dt.is_finite() && cfg.dt > 0.0 { cfg.dt } else { span },
             err_prev: 1.0,
             h_min: 1e-10 * span,
+            ws: Dopri5Workspace::new(model, ni, nr, flow_subset),
         }
     }
 }
 
-/// One trial DOPRI5 step of size `h` from `state` at `t`. Returns the proposed
-/// (int, real) at `t+h` (5th-order, clamped ≥0), the per-transition flow
-/// increment over `[t, t+h]` (augmented, 5th-order), and the scaled error norm
-/// (RMS of (y5−y4)/scale over int+real). Does not mutate `state`.
+/// One trial DOPRI5 step of size `h` from `state` at `t`. Writes proposed
+/// `(y5_int, y5_real, flow_inc)` into `ws` and returns the scaled error norm.
+/// Does not mutate `state`.
+#[allow(clippy::too_many_arguments)]
 fn dopri5_try_step(
     model: &CompiledModel,
     params: &[f64],
@@ -706,75 +1124,58 @@ fn dopri5_try_step(
     atol: f64,
     rtol: f64,
     per_eval: Option<&[f64]>,
-) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, f64), SimError> {
+    ws: &mut Dopri5Workspace,
+) -> Result<f64, SimError> {
     let (ni, nr, nf) = (state.int.len(), state.real.len(), state.flow.len());
-    let mut ki: Vec<Vec<f64>> = Vec::with_capacity(7);
-    let mut kr: Vec<Vec<f64>> = Vec::with_capacity(7);
-    let mut kf: Vec<Vec<f64>> = Vec::with_capacity(7);
-    let mut di = vec![0.0f64; ni];
-    let mut dr = vec![0.0f64; nr];
-    let mut df = vec![0.0f64; nf];
 
     for i in 0..7 {
-        // Stage state: x + h·Σ_{j<i} a[i][j]·k_j. Stages are not clamped (RK
-        // stages may transiently dip <0); only the accepted result is clamped.
-        // Unlike `rk4_step`, which refuses a step whose result is negative
-        // beyond roundoff, the clamp below is unconditional.
-        let mut si = state.int.clone();
-        let mut sr = state.real.clone();
+        ws.si.copy_from_slice(&state.int);
+        ws.sr.copy_from_slice(&state.real);
         for j in 0..i {
             let a = DP_A[i][j];
             if a != 0.0 {
-                for m in 0..ni { si[m] += h * a * ki[j][m]; }
-                for m in 0..nr { sr[m] += h * a * kr[j][m]; }
+                let ha = h * a;
+                let kj_i = &ws.ki[j];
+                let kj_r = &ws.kr[j];
+                for m in 0..ni { ws.si[m] += ha * kj_i[m]; }
+                for m in 0..nr { ws.sr[m] += ha * kj_r[m]; }
             }
         }
-        // dt = h passed for signature parity; rk45 rejects RUNTIME_DT models, so
-        // no rate reads Expr::Dt here.
-        ode_derivs(model, &si, &sr, params, t + DP_C[i] * h, h, per_eval, &mut di, &mut dr, &mut df)?;
-        ki.push(di.clone());
-        kr.push(dr.clone());
-        kf.push(df.clone());
+        ode_derivs(
+            model, &ws.si, &ws.sr, params, t + DP_C[i] * h, h, per_eval,
+            &mut ws.ki[i], &mut ws.kr[i], &mut ws.kf[i], &mut ws.eval,
+        )?;
     }
 
-    let mut y5_int = state.int.clone();
-    let mut y5_real = state.real.clone();
-    let mut flow_inc = vec![0.0f64; nf];
     let mut err_sq = 0.0f64;
     let n = ni + nr;
 
     for m in 0..ni {
         let (mut s5, mut s4) = (0.0, 0.0);
-        for i in 0..7 { s5 += DP_B[i] * ki[i][m]; s4 += DP_BH[i] * ki[i][m]; }
+        for i in 0..7 { s5 += DP_B[i] * ws.ki[i][m]; s4 += DP_BH[i] * ws.ki[i][m]; }
         let y5 = state.int[m] + h * s5;
         let y4 = state.int[m] + h * s4;
         let sc = atol + rtol * state.int[m].abs().max(y5.abs());
         err_sq += ((y5 - y4) / sc).powi(2);
-        y5_int[m] = y5.max(0.0);
+        ws.y5_int[m] = y5.max(0.0);
     }
     for m in 0..nr {
         let (mut s5, mut s4) = (0.0, 0.0);
-        for i in 0..7 { s5 += DP_B[i] * kr[i][m]; s4 += DP_BH[i] * kr[i][m]; }
+        for i in 0..7 { s5 += DP_B[i] * ws.kr[i][m]; s4 += DP_BH[i] * ws.kr[i][m]; }
         let y5 = state.real[m] + h * s5;
         let y4 = state.real[m] + h * s4;
         let sc = atol + rtol * state.real[m].abs().max(y5.abs());
         err_sq += ((y5 - y4) / sc).powi(2);
-        y5_real[m] = y5.max(0.0);
+        ws.y5_real[m] = y5.max(0.0);
     }
-    // Flow increment: the 5th-order quadrature of `dc_i/dt = propensity_i ≥ 0`.
-    // Unlike RK4's (1,2,2,1)/6, `DP_B` has a negative weight (b[4]=-2187/6784),
-    // so `flow_inc` is not non-negative by a positive-weights argument: its
-    // non-negativity and monotonicity rest on the error controller resolving the
-    // (smooth, non-decreasing) integral accurately, not on a sign guarantee.
-    // It is not clamped, because clamping would bias the incidence integral.
     for m in 0..nf {
         let mut s5 = 0.0;
-        for i in 0..7 { s5 += DP_B[i] * kf[i][m]; }
-        flow_inc[m] = h * s5;
+        for i in 0..7 { s5 += DP_B[i] * ws.kf[i][m]; }
+        ws.flow_inc[m] = h * s5;
     }
 
     let err = if n > 0 { (err_sq / n as f64).sqrt() } else { 0.0 };
-    Ok((y5_int, y5_real, flow_inc, err))
+    Ok(err)
 }
 
 impl OdeStepper for Dopri5 {
@@ -788,27 +1189,22 @@ impl OdeStepper for Dopri5 {
         per_eval: Option<&[f64]>,
     ) -> Result<f64, SimError> {
         let mut h = self.h.min(h_max);
-        // NaN arm explicit: a NaN step must fall back to h_max, and
-        // `h <= 0.0` alone is false for NaN.
         if h.is_nan() || h <= 0.0 { h = h_max; }
         let mut rejections = 0u32;
         loop {
-            let (y5_int, y5_real, flow_inc, err) =
-                dopri5_try_step(model, params, t, h, state, self.atol, self.rtol, per_eval)?;
+            let err = dopri5_try_step(
+                model, params, t, h, state, self.atol, self.rtol, per_eval, &mut self.ws,
+            )?;
             if err <= 1.0 {
-                // Accept. Commit state + augmented flow.
-                state.int = y5_int;
-                state.real = y5_real;
-                for m in 0..state.flow.len() { state.flow[m] += flow_inc[m]; }
-                // PI controller for the next step (err floored to avoid div-by-0
-                // and an unbounded grow on an exact step).
+                state.int.copy_from_slice(&self.ws.y5_int);
+                state.real.copy_from_slice(&self.ws.y5_real);
+                for m in 0..state.flow.len() { state.flow[m] += self.ws.flow_inc[m]; }
                 let e = err.max(1e-10);
                 let fac = DP_SAFETY * e.powf(-DP_ALPHA) * self.err_prev.powf(DP_BETA);
                 self.h = h * fac.clamp(DP_FACMIN, DP_FACMAX);
                 self.err_prev = err.max(1e-4);
                 return Ok(h);
             }
-            // Reject: shrink (elementary, no PI memory on rejection).
             rejections += 1;
             if rejections > DP_MAX_REJECTIONS {
                 return Err(SimError::Validation(format!(
@@ -848,42 +1244,65 @@ pub fn run_ode(
     model: &CompiledModel,
     params: &[f64],
     cfg: &OdeConfig,
-    mut tick: Option<&mut dyn FnMut(f64)>,
+    tick: Option<&mut dyn FnMut(f64)>,
     coarse: Option<CoarseBurnin>,
 ) -> Result<Trajectory, SimError> {
-    // Refuse a non-finite or non-positive dt, or a non-finite fire time, at
-    // entry. This check runs in release builds; the per-conversion guards in
-    // `time.rs` are `debug_assert!`s. A non-positive dt would otherwise spin
-    // the RK4 substep loop forever (time never advances).
+    let mut traj = Trajectory::new();
+    traj.flow_origin = Some(cfg.t_start);
+    run_ode_with_sink(model, params, cfg, tick, coarse, None, |ot, int, real, flow| {
+        let (is, rs) = to_states(int, real);
+        traj.push(Snapshot {
+            t: ot,
+            int_state: is,
+            real_state: rs,
+            flows: Flows::Real(flow.to_vec()),
+        });
+        ControlFlow::Continue(())
+    })?;
+    Ok(traj)
+}
+
+/// Core ODE driver shared by [`run_ode`] (trajectory materialization) and
+/// `inference::ode_loglik::walk_ode_observations` (streaming likelihood
+/// accumulation without per-snapshot `Snapshot`/`Vec` allocations).
+///
+/// When `flow_subset` is `Some(indices)`, only the listed transition indices
+/// have their flow integrals tracked and passed to `on_output` (at position `k`
+/// for `indices[k]`), avoiding per-stage RK4 flow-combination work on
+/// unobserved transitions. When `None`, every transition flow `0..n_transitions`
+/// is tracked.
+///
+/// Calls `on_output(t, int_vals, real_vals, flow)` at every scheduled output
+/// boundary (including `t_start` when due). Returning `ControlFlow::Break(())`
+/// stops integration immediately after that boundary.
+pub(crate) fn run_ode_with_sink<F>(
+    model: &CompiledModel,
+    params: &[f64],
+    cfg: &OdeConfig,
+    mut tick: Option<&mut dyn FnMut(f64)>,
+    coarse: Option<CoarseBurnin>,
+    flow_subset: Option<&[usize]>,
+    mut on_output: F,
+) -> Result<(), SimError>
+where
+    F: FnMut(f64, &[f64], &[f64], &[f64]) -> ControlFlow<()>,
+{
     model.validate_schedule(cfg.dt, params, cfg.t_start, crate::effect_plan::FireClock::Exact)?;
 
-    // `params` is fixed for this whole `run_ode` call, so the `per_eval_bindings`,
-    // which read only parameters and tables, are evaluated once here and lent
-    // (`per_eval.as_deref()`) into every RK stage of every step. The scratch is
-    // owned by this call and passed as data, so it belongs to this θ and there
-    // is no shared cache to alias. `None` for models without per-eval bindings.
-    // Forward ODE simulation and `compute_ode_loglik` both run through here.
     let per_eval: Option<Vec<f64>> =
         crate::resolved_expr::stage_per_eval(model, params, cfg.t_start, cfg.dt);
 
-    // The ODE skeleton is deterministic: it integrates the mean field, so it
-    // starts from the un-rounded initial state, as the forward-sensitivity
-    // path does (`integrate_obs_sensitivity`). A start rounded to whole counts
-    // would make the solution a step function of any parameter that sets an
-    // initial count — see `CompiledModel::initial_state_continuous`.
     let (int_s0, real_s0) = model.initial_state_continuous(params)?;
+    let ni = int_s0.len();
+    let nr = real_s0.len();
     let n_transitions = model.model.transitions.len();
+    let n_tracked_flows = flow_subset.map_or(n_transitions, |s| s.len());
     let mut state = OdeState {
         int:  int_s0,
         real: real_s0,
-        flow: vec![0.0; n_transitions],
+        flow: vec![0.0; n_tracked_flows],
     };
 
-    // The effect plan: the ODE is continuous-time, so every effect fires at its
-    // declared instant, and the effects at t_start apply to the starting
-    // state before the t_start row is recorded: inflow events, drains and
-    // `set` on the post-inflow state, then the interventions sequentially — the
-    // same two passes as every ODE boundary below.
     let plan = crate::effect_plan::EffectPlan::build(
         model, params, cfg.t_start, cfg.t_end,
         crate::effect_plan::FireClock::Exact, crate::effect_plan::Origin::Init,
@@ -898,21 +1317,7 @@ pub fn run_ode(
     )?;
     refuse_negative_start(model, &state.int, cfg.t_start)?;
 
-    // Coarse burn-in: active only when the caller passed a larger `burnin_dt`
-    // and there is an unscored warm-up window. When active, drop the dense
-    // unscored burn-in output boundaries so a coarse step runs to `cond_from`
-    // instead of being clipped back to the fine output grid; no observation lies
-    // before `cond_from`, so scoring is unaffected. Effect boundaries are kept,
-    // so an intervention in the warm-up still clips the coarse step exactly
-    // onto it (`events`/`balance` are refused just below).
     let use_coarse = coarse.is_some_and(|c| c.active(cfg.dt, cfg.t_start));
-
-    // Coarse burn-in is valid only for a forcing-only warm-up. A per-substep
-    // construct (`balance {}` or an `events {}` intervention) fires every
-    // substep, so coarsening the warm-up grid changes how often it applies:
-    // a semantic change, not a bounded discretization error. Refuse rather than
-    // mis-fire it. (Scheduled `interventions {}` are fine: they survive as
-    // effect boundaries, so a coarse step clips exactly onto them.)
     if use_coarse {
         if model.model.balance.is_some() {
             return Err(SimError::Validation(
@@ -939,32 +1344,23 @@ pub fn run_ode(
         _ => output_times,
     };
 
-    // The ODE lands on each output and effect boundary exactly (the exact
-    // step policy). The schedule owns the sorted times and `cursor` walks them.
     let schedule = Schedule::exact_forward(cfg.dt, cfg.t_end, output_times, plan.effect_times());
     let mut cursor = Cursor::default();
 
-    // Models that reference the step size in a rate (`Expr::Dt` / RUNTIME_DT)
-    // keep the first-order Euler flow on fixed RK4; all others use augmented
-    // (RK4-integrated) flow.
     let euler_flow = model
         .required_capabilities()
         .contains(crate::Capabilities::RUNTIME_DT);
 
-    // Select the integrator from the model's declared config. The driver below
-    // does not depend on the integrator: it hands each
-    // stepper the raw distance to the next boundary and re-enters until the
-    // boundary is reached, so fixed RK4 and adaptive Dopri5 share one loop.
     let mut stepper: Box<dyn OdeStepper> = match &model.model.simulation.integrator {
         ir::model::Integrator::Rk4 => Box::new(Rk4Fixed {
             dt: cfg.dt,
             euler_flow,
+            euler_flow_subset: if euler_flow { flow_subset.map(|s| s.to_vec()) } else { None },
             coarse: if use_coarse { coarse } else { None },
+            ws: Rk4Workspace::new(model, ni, nr, if euler_flow { Some(&[]) } else { flow_subset }),
+            euler_props: if euler_flow { Vec::with_capacity(n_transitions) } else { Vec::new() },
         }),
         ir::model::Integrator::Rk45 { atol, rtol } => {
-            // Coarse burn-in requires a fixed step to coarsen; an adaptive rk45
-            // step has none. Refused, rather than falling back to the fine
-            // step and silently ignoring the request.
             if use_coarse {
                 return Err(SimError::Validation(
                     "coarse burn-in (burnin_dt) requires the fixed-step rk4 integrator: \
@@ -972,9 +1368,6 @@ pub fn run_ode(
                      integrator = rk4.".to_string(),
                 ));
             }
-            // A `dt`-in-rate (RUNTIME_DT) model has no single fixed step, so
-            // adaptive stepping is undefined for it. Refused, rather than
-            // falling back to rk4.
             if euler_flow {
                 return Err(SimError::Validation(
                     "integrator = rk45 cannot run a model that references `dt` in a \
@@ -984,56 +1377,30 @@ pub fn run_ode(
             }
             let atol = atol.unwrap_or(DEFAULT_ATOL);
             let rtol = rtol.unwrap_or(DEFAULT_RTOL);
-            Box::new(Dopri5::new(atol, rtol, cfg))
+            Box::new(Dopri5::new(model, ni, nr, flow_subset, atol, rtol, cfg))
         }
     };
 
-    let mut traj = Trajectory::new();
-    traj.flow_origin = Some(cfg.t_start);
-    // The ODE flow is real-valued; recorded as `Flows::Real` without
-    // rounding, so a sub-unit flow (a slow transition such as TB reactivation)
-    // survives into the likelihood instead of quantizing to 0 → `-∞`.
-    let snapshot_flows = |flow: &[f64]| Flows::Real(flow.to_vec());
     let mut t = cfg.t_start;
+    let mut stopped = false;
 
-    // Record initial snapshot. Initial-row convention (see `Trajectory` docs):
-    // the t_start snapshot carries zeroed flows so `Σ flow == −Δstate`
-    // reconciles over the whole path.
     if schedule.output_due_at(&cursor, t) {
-        let (is, rs) = to_states(&state.int, &state.real);
-        traj.push(Snapshot {
-            t,
-            int_state: is,
-            real_state: rs,
-            flows: snapshot_flows(&state.flow),
-        });
-        for v in state.flow.iter_mut() { *v = 0.0; }
+        if on_output(t, &state.int, &state.real, &state.flow).is_break() {
+            return Ok(());
+        }
+        state.flow.fill(0.0);
         cursor.pass_output();
     }
 
-    // `next_stop` reports the next boundary and every reason it matters. The
-    // ODE dynamics (stepper.advance and the h_max re-entry) stay here; the
-    // boundary dispatch (effects, then output, with the coincident batch and
-    // terminal output) goes through `Schedule::arrive`, which every exact
-    // backend shares, so the order is the same in each.
     while let Some(stop) = schedule.next_stop(&cursor, t) {
-        // Progress tick: report current time. RNG-free (ODE has no RNG at all).
         if let Some(cb) = tick.as_deref_mut() { cb(t); }
 
-        // Integrate toward the boundary. The stepper takes ≤ h_max and is
-        // re-entered until it arrives (fixed RK4 takes min(dt, h_max); adaptive
-        // rk45 takes several internal steps). `h_max <= MIN_STEP_EPS` ⇔ arrived.
         let h_max = stop.t - t;
         if h_max > MIN_STEP_EPS {
             t += stepper.advance(model, params, t, h_max, &mut state, per_eval.as_deref())?;
             continue;
         }
 
-        // Arrived: dispatch effects, then output. Effects apply directly to the
-        // f64 vectors (no to_states round-trip) so the fractional integrator
-        // state survives the boundary; rounding it there would re-quantize the
-        // state the ODE backend keeps continuous. The due batch is derived at
-        // the boundary `t` (grid = cfg.dt). Output records the post-effect state.
         schedule.arrive(
             &mut cursor,
             &stop,
@@ -1042,9 +1409,6 @@ pub fn run_ode(
             |st, bt, effect_idx| {
                 let mut batch = crate::schedule::EffectBatch::default();
                 crate::effects::split_due_batch(model, plan.batch(effect_idx), &mut batch);
-                // §13.10 of `docs/camdl-language-spec.md`: inflow events, then
-                // drains and `set` on the post-inflow state (no transition stage
-                // at a boundary), then interventions in declaration order.
                 let mut arena = crate::effects::ContinuousArena {
                     int: &mut st.int, real: &mut st.real, sens: None,
                 };
@@ -1056,33 +1420,26 @@ pub fn run_ode(
                 )
             },
             |st, ot| {
-                let (is, rs) = to_states(&st.int, &st.real);
-                traj.push(Snapshot {
-                    t: ot,
-                    int_state: is,
-                    real_state: rs,
-                    flows: snapshot_flows(&st.flow),
-                });
-                for v in st.flow.iter_mut() { *v = 0.0; }
+                if !stopped && on_output(ot, &st.int, &st.real, &st.flow).is_break() {
+                    stopped = true;
+                }
+                st.flow.fill(0.0);
             },
         )?;
 
-        if stop.is_end() { break; }
+        if stopped || stop.is_end() { break; }
     }
 
-    // Flush any output times beyond t_end (none under the standard schedule).
-    schedule.drain_outputs(&mut cursor, f64::INFINITY, |ot| {
-        let (is, rs) = to_states(&state.int, &state.real);
-        traj.push(Snapshot {
-            t: ot,
-            int_state: is,
-            real_state: rs,
-            flows: snapshot_flows(&state.flow),
+    if !stopped {
+        schedule.drain_outputs(&mut cursor, f64::INFINITY, |ot| {
+            if !stopped && on_output(ot, &state.int, &state.real, &state.flow).is_break() {
+                stopped = true;
+            }
+            state.flow.fill(0.0);
         });
-        for v in state.flow.iter_mut() { *v = 0.0; }
-    });
+    }
 
-    Ok(traj)
+    Ok(())
 }
 
 /// One observation time's continuous state and forward sensitivities, recorded
@@ -1326,25 +1683,21 @@ pub(crate) fn integrate_obs_sensitivity(
     };
 
     let mut t = cfg.t_start;
+    let mut rk4_ws = Rk4Workspace::new(model, ni, st.ode.real.len(), None);
 
     // Initial boundary at t_start (zero incidence). Mirror run_ode's cursor
     // management: record-if-obs, then pass the output so the walk is aligned.
     if schedule.output_due_at(&cursor, t) {
         try_record(t, &st, &mut cum_flow, &mut cum_flow_sens, &mut records, &mut next_obs);
         cursor.pass_output();
+        if n_obs > 0 && next_obs == n_obs {
+            return Ok(records);
+        }
     }
 
     while let Some(stop) = schedule.next_stop(&cursor, t) {
         let h_max = stop.t - t;
         if h_max > MIN_STEP_EPS {
-            // Region-aware fixed RK4 substep, clipped to the boundary and
-            // re-entered until arrival. Coarse `burnin_dt` on the unscored warm-up
-            // `[t_start, cond_from)`, exact `cfg.dt` on the scored window. The
-            // clip lands the last coarse step exactly on `cond_from` (a surviving
-            // output boundary). `burnin_dt` is a fixed config scalar, so the whole
-            // step sequence is θ-independent: the augmented `(x, S)` system stays
-            // a smooth composition and `S` is its exact derivative (the same
-            // reason fixed-step RK4 is sound and adaptive rk45 is refused).
             let nominal = if use_coarse { coarse.nominal(t, cfg.dt) } else { cfg.dt };
             let h = nominal.min(h_max);
             rk4_step(
@@ -1358,25 +1711,17 @@ pub(crate) fn integrate_obs_sensitivity(
                 per_eval.as_deref(),
                 Some(&mut st.sens),
                 param_model_idx,
+                &mut rk4_ws,
             )?;
             t += h;
             continue;
         }
 
-        // Arrived: dispatch effects, then output, through `Schedule::arrive`.
-        // The output closure accumulates this interval's flow (and its sensitivity)
-        // into the running cum, then resets — mirroring run_ode's per-output flow
-        // reset, extended to `acc_sens`.
         schedule.arrive(
             &mut cursor,
             &stop,
             t,
             &mut st,
-            // The due batch, applied as `run_ode` applies it (§13.10: inflow
-            // events, then drains and `set` on the post-inflow state, then the
-            // interventions in declaration order) with the sensitivities riding
-            // along. Incidence (`flow`, `cum_flow`) and its sensitivity are
-            // untouched: an effect moves state, not transition flow.
             |st, bt, effect_idx| {
                 let mut batch = crate::schedule::EffectBatch::default();
                 crate::effects::split_due_batch(model, plan.batch(effect_idx), &mut batch);
@@ -1424,7 +1769,7 @@ pub(crate) fn integrate_obs_sensitivity(
             )));
         }
 
-        if stop.is_end() {
+        if (n_obs > 0 && next_obs == n_obs) || stop.is_end() {
             break;
         }
     }
@@ -1545,9 +1890,10 @@ mod tests {
         let mut flow = vec![0.0; nf];
         let mut sens =
             Sens { state: vec![0.0; int.len() * pmi.len()], flow: vec![0.0; nf * pmi.len()] };
+        let mut ws = Rk4Workspace::new(&cm, int.len(), real.len(), None);
         let res = rk4_step(
             &cm, &mut int, &mut real, Some(&mut flow), &params, 0.0, 200.0, None,
-            Some(&mut sens), &pmi,
+            Some(&mut sens), &pmi, &mut ws,
         );
         assert!(
             res.is_err(),
@@ -1562,7 +1908,7 @@ mod tests {
         let mut real2: Vec<f64> = vec![];
         let mut flow2 = vec![0.0; nf];
         let res2 = rk4_step(
-            &cm, &mut int2, &mut real2, Some(&mut flow2), &params, 3.0, 200.0, None, None, &[],
+            &cm, &mut int2, &mut real2, Some(&mut flow2), &params, 3.0, 200.0, None, None, &[], &mut ws,
         );
         match res2 {
             Err(e @ SimError::OdeStepNegative { .. }) => {
@@ -1603,7 +1949,8 @@ mod tests {
         let mut int = vec![100.0];
         let mut real: Vec<f64> = vec![];
         let mut flow = vec![0.0; nf];
-        let res = rk4_step(&cm, &mut int, &mut real, Some(&mut flow), &params, 0.0, dt, None, None, &[]);
+        let mut ws = Rk4Workspace::new(&cm, int.len(), real.len(), None);
+        let res = rk4_step(&cm, &mut int, &mut real, Some(&mut flow), &params, 0.0, dt, None, None, &[], &mut ws);
         assert!(res.is_ok(), "a roundoff-sized undershoot must clamp silently, got {res:?}");
         assert_eq!(int[0], 0.0);
 
@@ -1614,7 +1961,7 @@ mod tests {
             Sens { state: vec![0.0; pmi.len()], flow: vec![0.0; nf * pmi.len()] };
         let res2 = rk4_step(
             &cm, &mut int2, &mut real, Some(&mut flow2), &params, 0.0, dt, None, Some(&mut sens),
-            &pmi,
+            &pmi, &mut ws,
         );
         assert!(res2.is_ok(), "the gradient path tolerates the same roundoff, got {res2:?}");
         assert_eq!(int2[0], 0.0);
@@ -1626,7 +1973,7 @@ mod tests {
         let mut int3 = vec![-1.490116e-7];
         let mut flow3 = vec![0.0; nf];
         let res3 =
-            rk4_step(&cm, &mut int3, &mut real, Some(&mut flow3), &params, 3.0, 1.0, None, None, &[]);
+            rk4_step(&cm, &mut int3, &mut real, Some(&mut flow3), &params, 3.0, 1.0, None, None, &[], &mut ws);
         assert!(res3.is_ok(), "an inherited ulp-sized negative is not the step's doing, got {res3:?}");
         assert_eq!(int3[0], 0.0);
     }
@@ -1832,15 +2179,16 @@ mod tests {
 
         let n_steps = (t_end / dt).round() as usize;
         let mut t = 0.0;
+        let mut ws = Rk4Workspace::new(cm, ni, real.len(), None);
         for _ in 0..n_steps {
             if with_sens {
                 rk4_step(
                     cm, &mut int, &mut real, Some(&mut flow), params, t, dt, None,
-                    Some(&mut sens), param_model_idx,
+                    Some(&mut sens), param_model_idx, &mut ws,
                 )
                 .expect("rk4_step");
             } else {
-                rk4_step(cm, &mut int, &mut real, Some(&mut flow), params, t, dt, None, None, &[])
+                rk4_step(cm, &mut int, &mut real, Some(&mut flow), params, t, dt, None, None, &[], &mut ws)
                     .expect("rk4_step");
             }
             t += dt;
@@ -2158,8 +2506,9 @@ mod tests {
 
         // Value-only RK4 step (forward simulate, mh / nlopt likelihood).
         let (mut int, mut real, mut flow) = (vec![1000.0], Vec::<f64>::new(), vec![0.0; nf]);
+        let mut ws = Rk4Workspace::new(&cm, int.len(), real.len(), None);
         let res =
-            rk4_step(&cm, &mut int, &mut real, Some(&mut flow), &params, 0.0, 0.1, None, None, &[]);
+            rk4_step(&cm, &mut int, &mut real, Some(&mut flow), &params, 0.0, 0.1, None, None, &[], &mut ws);
         assert_negative_propensity(res, "rk4 value step");
 
         // Forward-sensitivity RK4 step (the ODE gradient path).
@@ -2168,7 +2517,7 @@ mod tests {
         let mut sens = Sens { state: vec![0.0; 1], flow: vec![0.0; nf] };
         let res = rk4_step(
             &cm, &mut int, &mut real, Some(&mut flow), &params, 0.0, 0.1, None,
-            Some(&mut sens), &pmi,
+            Some(&mut sens), &pmi, &mut ws,
         );
         assert_negative_propensity(res, "rk4 sensitivity step");
 
@@ -2210,7 +2559,8 @@ mod tests {
 
         // μ·dt = 2: one RK4 step from N = 1000 lands on 1000/3.
         let (mut int, mut real, mut flow) = (vec![1000.0], Vec::<f64>::new(), vec![0.0; nf]);
-        rk4_step(&cm, &mut int, &mut real, Some(&mut flow), &[2.0], 0.0, 1.0, None, None, &[])
+        let mut ws = Rk4Workspace::new(&cm, int.len(), real.len(), None);
+        rk4_step(&cm, &mut int, &mut real, Some(&mut flow), &[2.0], 0.0, 1.0, None, None, &[], &mut ws)
             .expect("an overshooting RK4 stage is not a model-support violation");
         assert!(
             (int[0] - 1000.0 / 3.0).abs() < 1e-9,
@@ -2236,6 +2586,295 @@ mod tests {
                 assert!(value < 0.0, "carries the negative rate, got {value}");
             }
             other => panic!("(beta − c)·N < 0 at a valid state must refuse, got {other:?}"),
+        }
+    }
+
+    /// Regression test for cross-rate CSE, run-length compressed `OdePlan`
+    /// (`MoveRun` / `DrainRun` / `BirthSelfRun`), and `flow_subset` tracking
+    /// on a stratified multi-cohort model with shared FOI and time-varying
+    /// forcings. Verifies:
+    /// 1. `FlatVm` hoists shared FOI / forcing subexpressions into CSE slots
+    ///    and `OdePlan` coalesces stride-1 cohort runs.
+    /// 2. Full ODE trajectories (states + flows) are bit-for-bit identical
+    ///    between the fast path and `no_binding_cache` fallback.
+    /// 3. `run_ode_with_sink` with a `flow_subset` matches full-flow `run_ode`
+    ///    bit-for-bit on both RK4 and DOPRI5 (`rk45`).
+    /// 4. Negative linear factors fall back to exact declaration-order guards.
+    #[test]
+    fn stratified_cohort_ode_plan_and_flow_subset_are_bit_identical() {
+        use ir::expr::{BinOp, Expr, TimeFuncRef, TimeFuncWrap, UnOp};
+        use ir::model::{
+            Compartment, CompartmentKind, InitialConditions, Integrator, OutputSchedule,
+            RegularOutputSchedule,
+        };
+        use ir::time_func::{InterpMethod, Interpolated, TimeFuncKind, TimeFunction};
+        use ir::transition::{DrawMethod, StoichiometryEntry, Transition};
+
+        let k = 8usize;
+        let mut compartments = Vec::with_capacity(4 * k);
+        let mut init_entries = Vec::with_capacity(4 * k);
+        for prefix in ["S", "E", "I", "R"] {
+            for c in 0..k {
+                let name = format!("{prefix}_{c}");
+                compartments.push(Compartment {
+                    name: name.clone(),
+                    kind: CompartmentKind::Integer,
+                });
+                let v = match prefix {
+                    "S" => 1000.0 + (c as f64) * 50.0,
+                    "E" => 5.0 + (c as f64),
+                    "I" => 10.0 + (c as f64) * 2.0,
+                    _ => 200.0 + (c as f64) * 10.0,
+                };
+                init_entries.push((name, v));
+            }
+        }
+
+        let tf_expr = |name: &str| {
+            Expr::TimeFunc(TimeFuncWrap {
+                time_func: TimeFuncRef { name: name.to_string() },
+            })
+        };
+
+        // Shared FOI = beta * (1 + amp * sin(2*pi*t/365)) * (sum_c I_c / sum_c N_c) * school(t)
+        let sum_i = Expr::pop_sum((0..k).map(|c| format!("I_{c}")).collect());
+        let sum_n = Expr::pop_sum(
+            ["S", "E", "I", "R"]
+                .into_iter()
+                .flat_map(|p| (0..k).map(move |c| format!("{p}_{c}")))
+                .collect(),
+        );
+        let seas = Expr::bin_op(
+            BinOp::Add,
+            Expr::const_(1.0),
+            Expr::bin_op(
+                BinOp::Mul,
+                Expr::param("amp"),
+                Expr::un_op(
+                    UnOp::Sin,
+                    Expr::bin_op(
+                        BinOp::Div,
+                        Expr::bin_op(BinOp::Mul, Expr::const_(std::f64::consts::TAU), Expr::time()),
+                        Expr::const_(365.0),
+                    ),
+                ),
+            ),
+        );
+        let foi = Expr::bin_op(
+            BinOp::Mul,
+            Expr::bin_op(
+                BinOp::Mul,
+                Expr::bin_op(BinOp::Mul, Expr::param("beta"), seas),
+                tf_expr("school"),
+            ),
+            Expr::bin_op(BinOp::Div, sum_i, sum_n),
+        );
+        let mig_in = Expr::bin_op(BinOp::Max, Expr::const_(0.0), tf_expr("mig"));
+        let mig_out = Expr::bin_op(
+            BinOp::Max,
+            Expr::const_(0.0),
+            Expr::bin_op(BinOp::Sub, Expr::const_(0.0), tf_expr("mig")),
+        );
+
+        let mk_tr = |name: String, stoich: Vec<StoichiometryEntry>, rate: Expr| Transition {
+            name,
+            stoichiometry: stoich,
+            rate,
+            metadata: None,
+            draw_method: DrawMethod::Poisson,
+            rate_grad: Default::default(),
+            rate_state_grad: Default::default(),
+            lineage: None,
+        };
+
+        let mut transitions = Vec::new();
+        // MoveRun 1: S_c -> E_c at foi * S_c
+        for c in 0..k {
+            transitions.push(mk_tr(
+                format!("inf_{c}"),
+                vec![StoichiometryEntry(format!("S_{c}"), -1), StoichiometryEntry(format!("E_{c}"), 1)],
+                Expr::bin_op(BinOp::Mul, foi.clone(), Expr::pop(format!("S_{c}"))),
+            ));
+        }
+        // MoveRun 2: E_c -> I_c at sigma * E_c
+        for c in 0..k {
+            transitions.push(mk_tr(
+                format!("prog_{c}"),
+                vec![StoichiometryEntry(format!("E_{c}"), -1), StoichiometryEntry(format!("I_{c}"), 1)],
+                Expr::bin_op(BinOp::Mul, Expr::param("sigma"), Expr::pop(format!("E_{c}"))),
+            ));
+        }
+        // MoveRun 3 (observed subset): I_c -> R_c at gamma * I_c
+        let rec_start = transitions.len();
+        for c in 0..k {
+            transitions.push(mk_tr(
+                format!("rec_{c}"),
+                vec![StoichiometryEntry(format!("I_{c}"), -1), StoichiometryEntry(format!("R_{c}"), 1)],
+                Expr::bin_op(BinOp::Mul, Expr::param("gamma"), Expr::pop(format!("I_{c}"))),
+            ));
+        }
+        // DrainRun: S_c -> ∅ at (mu + mig_out) * S_c
+        let drain_factor = Expr::bin_op(BinOp::Add, Expr::param("mu"), mig_out);
+        for c in 0..k {
+            transitions.push(mk_tr(
+                format!("drain_S_{c}"),
+                vec![StoichiometryEntry(format!("S_{c}"), -1)],
+                Expr::bin_op(BinOp::Mul, drain_factor.clone(), Expr::pop(format!("S_{c}"))),
+            ));
+        }
+        // BirthSelfRun: ∅ -> S_c at mig_in * S_c
+        for c in 0..k {
+            transitions.push(mk_tr(
+                format!("imm_S_{c}"),
+                vec![StoichiometryEntry(format!("S_{c}"), 1)],
+                Expr::bin_op(BinOp::Mul, mig_in.clone(), Expr::pop(format!("S_{c}"))),
+            ));
+        }
+
+        let mut model = load_golden("pure_death");
+        let base_param = model.parameters[0].clone();
+        let mk_param = |name: &str, v: f64| ir::parameter::Parameter {
+            name: name.to_string(),
+            value: base_param.value.clone().with_value(v),
+            ..base_param.clone()
+        };
+        model.name = "test_stratified_cohort".to_string();
+        model.compartments = compartments;
+        model.parameters = vec![
+            mk_param("beta", 0.4),
+            mk_param("amp", 0.2),
+            mk_param("sigma", 0.125),
+            mk_param("gamma", 0.2),
+            mk_param("mu", 1e-4),
+        ];
+        model.transitions = transitions;
+        model.initial_conditions = InitialConditions::constants(init_entries);
+        model.time_functions = vec![
+            TimeFunction {
+                name: "school".to_string(),
+                kind: TimeFuncKind::Interpolated(Interpolated::knots(
+                    vec![Expr::const_(0.0), Expr::const_(10.0), Expr::const_(20.0), Expr::const_(30.0)],
+                    vec![Expr::const_(1.0), Expr::const_(0.5), Expr::const_(1.2), Expr::const_(0.8)],
+                    InterpMethod::Constant,
+                )),
+                dim: (0, 0),
+                lag: None,
+                data_source: None,
+            },
+            TimeFunction {
+                name: "mig".to_string(),
+                kind: TimeFuncKind::Interpolated(Interpolated::knots(
+                    vec![Expr::const_(0.0), Expr::const_(15.0), Expr::const_(30.0)],
+                    vec![Expr::const_(0.002), Expr::const_(-0.003), Expr::const_(0.004)],
+                    InterpMethod::Linear,
+                )),
+                dim: (0, -1),
+                lag: None,
+                data_source: None,
+            },
+        ];
+        model.simulation.t_start = 0.0;
+        model.simulation.t_end = 30.0;
+        model.simulation.dt = Some(0.25);
+        model.simulation.integrator = Integrator::Rk4;
+        model.output.times = OutputSchedule::Regular(RegularOutputSchedule { start: 0.0, step: 5.0 });
+
+        let cm_fast = CompiledModel::new(model.clone()).unwrap();
+        let mut cm_nocache = CompiledModel::new(model.clone()).unwrap();
+        cm_nocache.eval.no_binding_cache = true;
+
+        // 1. Structural checks: CSE hoisted shared expressions and OdePlan coalesced runs.
+        assert!(
+            !cm_fast.resolved.flat_vm.cse_progs.is_empty(),
+            "expected cross-rate CSE slots for shared FOI and migration expressions"
+        );
+        let plan = OdePlan::build(&cm_fast, None);
+        assert!(
+            plan.ops.len() <= 5,
+            "expected 5 coalesced runs for 5*K={} transitions, got {} ops: {:?}",
+            5 * k,
+            plan.ops.len(),
+            plan.ops
+        );
+        assert!(plan.ops.iter().any(|op| matches!(op, OdeOp::MoveRun { len, .. } if *len == k as u32)));
+        assert!(plan.ops.iter().any(|op| matches!(op, OdeOp::DrainRun { len, .. } if *len == k as u32)));
+        assert!(plan.ops.iter().any(|op| matches!(op, OdeOp::BirthSelfRun { len, .. } if *len == k as u32)));
+
+        let params = [0.4, 0.2, 0.125, 0.2, 1e-4];
+        let cfg = OdeConfig { t_start: 0.0, t_end: 30.0, dt: 0.25 };
+
+        // 2. Bit-identity vs no_binding_cache fallback.
+        let traj_fast = run_ode(&cm_fast, &params, &cfg, None, None).unwrap();
+        let traj_ref = run_ode(&cm_nocache, &params, &cfg, None, None).unwrap();
+        assert_eq!(traj_fast.snapshots.len(), traj_ref.snapshots.len());
+        for (sf, sr) in traj_fast.snapshots.iter().zip(&traj_ref.snapshots) {
+            assert_eq!(sf.t.to_bits(), sr.t.to_bits());
+            assert_eq!(sf.int_state.counts, sr.int_state.counts);
+            let ff = sf.flows.as_real();
+            let fr = sr.flows.as_real();
+            assert_eq!(ff.len(), fr.len());
+            for (a, b) in ff.iter().zip(fr.iter()) {
+                assert_eq!(a.to_bits(), b.to_bits(), "flow mismatch at t={}: {a} vs {b}", sf.t);
+            }
+        }
+
+        // 3. flow_subset bit-identity on both RK4 and DOPRI5 (rk45).
+        let subset: Vec<usize> = (rec_start..rec_start + k).collect();
+        let mut sub_rows: Vec<(f64, Vec<i64>, Vec<f64>)> = Vec::new();
+        run_ode_with_sink(&cm_fast, &params, &cfg, None, None, Some(&subset), |t, int, _real, fl| {
+            let counts = int.iter().map(|&x| x.max(0.0).round() as i64).collect();
+            sub_rows.push((t, counts, fl.to_vec()));
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(sub_rows.len(), traj_fast.snapshots.len());
+        for ((t, counts, fl), snap) in sub_rows.iter().zip(&traj_fast.snapshots) {
+            assert_eq!(t.to_bits(), snap.t.to_bits());
+            assert_eq!(counts, &snap.int_state.counts);
+            assert_eq!(fl.len(), subset.len());
+            let full_fl = snap.flows.as_real();
+            for (slot, &tr_idx) in subset.iter().enumerate() {
+                assert_eq!(
+                    fl[slot].to_bits(),
+                    full_fl[tr_idx].to_bits(),
+                    "RK4 subset flow mismatch at t={t} tr={tr_idx}"
+                );
+            }
+        }
+
+        // DOPRI5 (rk45) with flow_subset vs full flows.
+        let mut rk45_model = model;
+        rk45_model.simulation.integrator = Integrator::Rk45 { atol: Some(1e-8), rtol: Some(1e-6) };
+        let cm_rk45 = CompiledModel::new(rk45_model).unwrap();
+        let traj_rk45 = run_ode(&cm_rk45, &params, &cfg, None, None).unwrap();
+        let mut rk45_sub: Vec<(f64, Vec<i64>, Vec<f64>)> = Vec::new();
+        run_ode_with_sink(&cm_rk45, &params, &cfg, None, None, Some(&subset), |t, int, _real, fl| {
+            let counts = int.iter().map(|&x| x.max(0.0).round() as i64).collect();
+            rk45_sub.push((t, counts, fl.to_vec()));
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(rk45_sub.len(), traj_rk45.snapshots.len());
+        for ((t, counts, fl), snap) in rk45_sub.iter().zip(&traj_rk45.snapshots) {
+            assert_eq!(t.to_bits(), snap.t.to_bits());
+            assert_eq!(counts, &snap.int_state.counts);
+            let full_fl = snap.flows.as_real();
+            for (slot, &tr_idx) in subset.iter().enumerate() {
+                assert_eq!(
+                    fl[slot].to_bits(),
+                    full_fl[tr_idx].to_bits(),
+                    "RK45 subset flow mismatch at t={t} tr={tr_idx}"
+                );
+            }
+        }
+
+        // 4. Cold guarded fallback on negative factor reports exact first offending transition.
+        let bad_params = [0.4, 0.2, -0.1, 0.2, 1e-4]; // sigma = -0.1 -> prog_0 fails first
+        match run_ode(&cm_fast, &bad_params, &cfg, None, None) {
+            Err(SimError::NegativePropensity { transition, .. }) => {
+                assert_eq!(transition, "prog_0");
+            }
+            other => panic!("expected NegativePropensity on prog_0, got {other:?}"),
         }
     }
 }

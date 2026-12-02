@@ -409,6 +409,24 @@ impl CompiledTimeFunc {
         crate::propensity::eval_forcing(&self.kind, t, ctx)
     }
 
+    /// Like [`Self::value_at`], accelerating table-backed forcings
+    /// (`Interpolated` / `Constant`) with a per-caller monotonic bracket `hint`.
+    #[inline]
+    pub fn value_at_hinted(
+        &self,
+        t: f64,
+        ctx: &crate::propensity::EvalCtx<'_>,
+        hint: &mut usize,
+    ) -> f64 {
+        if let Some(h) = &self.held {
+            if t > h.from {
+                return h.value;
+            }
+        }
+        self.note_evaluated_at(t);
+        crate::propensity::eval_forcing_hinted(&self.kind, t, ctx, hint)
+    }
+
     /// The defined range of `kind`, for the kinds that hold an end value
     /// outside one.
     fn defined_range(
@@ -1313,6 +1331,52 @@ pub struct EvalSettings {
     pub no_binding_cache: bool,
 }
 
+/// Compact flat stoichiometry representation derived from `transition_stoich`
+/// for the ODE derivative loop. Every arm updates `d_int` bit-for-bit
+/// identically to `for &(local, delta) in stoich { d_int[local] += delta as f64 * rate; }`.
+#[derive(Clone, Copy, Debug)]
+pub enum FastStoich {
+    /// `src --> dst` (`src != dst`, deltas `-1` and `+1`).
+    Move { src: u32, dst: u32 },
+    /// `src -->` (single `-1` delta).
+    Drain(u32),
+    /// `--> dst` (single `+1` delta).
+    Birth(u32),
+    /// General stoichiometry slice into `CompiledModel::flat_stoich_entries`.
+    General { start: u32, len: u32 },
+}
+
+fn build_fast_stoich(
+    transition_stoich: &[Vec<(usize, i64)>],
+) -> (Vec<FastStoich>, Vec<(u32, f64)>) {
+    let mut fast = Vec::with_capacity(transition_stoich.len());
+    let mut entries = Vec::new();
+    for stoich in transition_stoich {
+        match stoich.as_slice() {
+            [(src, -1), (dst, 1)] if src != dst => {
+                fast.push(FastStoich::Move { src: *src as u32, dst: *dst as u32 });
+            }
+            [(dst, 1), (src, -1)] if src != dst => {
+                fast.push(FastStoich::Move { src: *src as u32, dst: *dst as u32 });
+            }
+            [(src, -1)] => {
+                fast.push(FastStoich::Drain(*src as u32));
+            }
+            [(dst, 1)] => {
+                fast.push(FastStoich::Birth(*dst as u32));
+            }
+            other => {
+                let start = entries.len() as u32;
+                for &(local, delta) in other {
+                    entries.push((local as u32, delta as f64));
+                }
+                fast.push(FastStoich::General { start, len: other.len() as u32 });
+            }
+        }
+    }
+    (fast, entries)
+}
+
 pub struct CompiledModel {
     pub model: Arc<Model>,
 
@@ -1370,6 +1434,14 @@ pub struct CompiledModel {
     /// For each transition, pre-computed stoichiometry as (int_local_idx, delta).
     /// Real compartments cannot appear in stoichiometry (validator enforces this).
     pub transition_stoich: Vec<Vec<(usize, i64)>>,
+
+    /// Flat, cache-friendly secondary view of `transition_stoich` for the ODE
+    /// derivative scatter loop: avoids per-transition heap indirection and
+    /// `i64 -> f64` casts on every stage.
+    pub fast_stoich: Vec<FastStoich>,
+
+    /// Backing storage for [`FastStoich::General`] entries `(int_local_idx, delta_f64)`.
+    pub flat_stoich_entries: Vec<(u32, f64)>,
 
     /// For each transition, the units it consumes per firing from each
     /// integer compartment it draws down: `(int_local_idx, units)` with
@@ -3043,6 +3115,8 @@ impl CompiledModel {
             flat_vm,
         };
 
+        let (fast_stoich, flat_stoich_entries) = build_fast_stoich(&transition_stoich);
+
         Ok(CompiledModel {
             model: Arc::new(model),
             eval: EvalSettings::default(),
@@ -3061,6 +3135,8 @@ impl CompiledModel {
             global_to_real,
             default_params,
             transition_stoich,
+            fast_stoich,
+            flat_stoich_entries,
             transition_consumption,
             comp_to_consumers,
             ode_real_indices,

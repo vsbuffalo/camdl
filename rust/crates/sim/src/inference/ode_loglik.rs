@@ -180,80 +180,79 @@ fn walk_ode_observations(
     let coarse = obs_times
         .first()
         .map(|&cond_from| crate::ode::CoarseBurnin { burnin_dt, cond_from });
-    let traj = crate::ode::run_ode(compiled, params, &ode_cfg, None, coarse)?;
 
-    // Snapshot semantics: each snapshot's `flows` are accumulated since the
-    // *previous* snapshot, with reset on every output time in
-    // `model.output.times`. For a model with a fine output grid (e.g.
-    // typhoid's daily `regular(0, 1, 18250)`) the per-snapshot flow is one
-    // step's worth — NOT cumulative-since-last-obs.
-    //
-    // The chain_binomial PF avoids this by accumulating flows internally
-    // between obs times. We do the same here: walk every snapshot, sum
-    // flows into a running cumulative vector, and at each obs time hand
-    // the running cumulative to the obs likelihood (then reset for the
-    // next obs interval). This makes `incidence(infect[s,a])` =
-    // "cumulative flow since the last obs" regardless of how fine the
-    // model's output schedule is.
-    let n_transitions = traj
-        .snapshots
-        .first()
-        .map(|s| s.flows.len())
-        .unwrap_or(0);
-    // The ODE backend records real-valued flow (continuous `rate·dt`, never
-    // rounded), so the running accumulators are `f64`: a sub-unit flow (a slow
-    // transition such as TB reactivation) must survive into the likelihood
-    // rather than quantize to 0 → `-∞`.
+    let n_transitions = compiled.model.transitions.len();
+    let observed_flows = obs_model.observed_flow_indices();
     let mut cum_flows: Vec<f64> = vec![0.0; n_transitions];
-    // Phase 2a: per-Interval-stream persistent bin, folded once per obs interval
-    // and reset per-stream — ODE-inference is the seventh reset site and scores
-    // through the SAME seam as the particle filters (the `_real` siblings).
     let mut acc: Vec<f64> = vec![0.0; obs_model.n_interval_streams()];
-    let mut next_obs_idx = 0;
+    let mut counts_buf: Vec<i64> = Vec::with_capacity(compiled.int_local_to_global.len());
+    let mut next_obs_idx = 0usize;
     let n_obs = obs_times.len();
+    let mut snap_idx = 0usize;
+    let mut last_snap_t = f64::NAN;
+    let mut missing_obs_err: Option<crate::error::SimError> = None;
+    let mut early_break = false;
 
-    for (snap_idx, snap) in traj.snapshots.iter().enumerate() {
-        // The simulator emits a snapshot at t_start with zero flow; from
-        // index 1 onward the flow vector is the per-interval accumulation.
-        if snap_idx > 0 {
-            for (i, &f) in snap.flows.as_real().iter().enumerate() {
-                cum_flows[i] += f;
+    crate::ode::run_ode_with_sink(
+        compiled,
+        params,
+        &ode_cfg,
+        None,
+        coarse,
+        Some(&observed_flows),
+        |ot, int_vals, _real_vals, flow| {
+            last_snap_t = ot;
+            if snap_idx > 0 {
+                for (k, &tr_idx) in observed_flows.iter().enumerate() {
+                    cum_flows[tr_idx] += flow[k];
+                }
             }
-        }
+            snap_idx += 1;
 
-        // Drain any obs times that match this snapshot. (`while` rather
-        // than `if` so a degenerate model with two obs at identical t
-        // — they shouldn't, but defensively — doesn't drop one.)
-        while next_obs_idx < n_obs
-            && (snap.t - obs_times[next_obs_idx]).abs() < 1e-9
-        {
-            // FOLD (Phase 2a): close this interval's per-transition `cum_flows`
-            // into the per-stream `acc` BEFORE scoring; score reads `acc`.
-            obs_model.fold_into_acc_real(&cum_flows, &mut acc);
-            if visit(next_obs_idx, &acc, &snap.int_state.counts).is_break() {
-                return Ok(());
+            while next_obs_idx < n_obs
+                && (ot - obs_times[next_obs_idx]).abs() < 1e-9
+            {
+                obs_model.fold_into_acc_real(&cum_flows, &mut acc);
+                counts_buf.clear();
+                counts_buf.extend(int_vals.iter().map(|&x| x.max(0.0).round() as i64));
+                if visit(next_obs_idx, &acc, &counts_buf).is_break() {
+                    early_break = true;
+                    return ControlFlow::Break(());
+                }
+                for &tr_idx in &observed_flows {
+                    cum_flows[tr_idx] = 0.0;
+                }
+                obs_model.reset_due_acc_real(next_obs_idx, &mut acc);
+                next_obs_idx += 1;
             }
-            // Reset for the next obs interval. `cum_flows` blanket-zeroed
-            // (unchanged); the per-stream `acc` bins per-stream — only Interval
-            // streams scheduled at THIS union index zero.
-            cum_flows.fill(0.0);
-            obs_model.reset_due_acc_real(next_obs_idx, &mut acc);
-            next_obs_idx += 1;
-        }
 
-        // If we've already overshot the next obs time without matching,
-        // the model's output schedule doesn't include it — bail with a
-        // clear diagnostic.
-        if next_obs_idx < n_obs && snap.t > obs_times[next_obs_idx] + 1e-9 {
-            return Err(crate::error::SimError::Validation(format!(
-                "ODE trajectory has no snapshot at obs time {} (snap.t = \
-                 {} overshot it). The model's [output] schedule must \
-                 include every observation time; declare an explicit \
-                 `output {{ at = [...] }}` block aligned to the data, or \
-                 ensure the regular schedule's step divides obs intervals.",
-                obs_times[next_obs_idx], snap.t,
-            )));
-        }
+            // All observations scored: no need to integrate past the last obs
+            // time (matches particle_filter.rs and integrate_obs_sensitivity).
+            if n_obs > 0 && next_obs_idx == n_obs {
+                return ControlFlow::Break(());
+            }
+
+            if next_obs_idx < n_obs && ot > obs_times[next_obs_idx] + 1e-9 {
+                missing_obs_err = Some(crate::error::SimError::Validation(format!(
+                    "ODE trajectory has no snapshot at obs time {} (snap.t = \
+                     {} overshot it). The model's [output] schedule must \
+                     include every observation time; declare an explicit \
+                     `output {{ at = [...] }}` block aligned to the data, or \
+                     ensure the regular schedule's step divides obs intervals.",
+                    obs_times[next_obs_idx], ot,
+                )));
+                return ControlFlow::Break(());
+            }
+
+            ControlFlow::Continue(())
+        },
+    )?;
+
+    if let Some(err) = missing_obs_err {
+        return Err(err);
+    }
+    if early_break {
+        return Ok(());
     }
 
     if next_obs_idx < n_obs {
@@ -261,7 +260,7 @@ fn walk_ode_observations(
             "ODE trajectory ended at t = {} before reaching obs time {}; \
              the model's simulate.to must extend at least to the last \
              obs time",
-            traj.snapshots.last().map(|s| s.t).unwrap_or(f64::NAN),
+            last_snap_t,
             obs_times[next_obs_idx],
         )));
     }

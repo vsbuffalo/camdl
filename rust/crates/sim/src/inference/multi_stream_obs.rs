@@ -2011,6 +2011,20 @@ impl MultiStreamObsModel {
         }
     }
 
+    /// Sorted unique transition indices whose incidence flows are read by at
+    /// least one Interval observation stream. Used by the ODE likelihood path
+    /// to skip integrating and accumulating unobserved transition flows.
+    pub fn observed_flow_indices(&self) -> Vec<usize> {
+        let mut indices: Vec<usize> = self
+            .interval_slots
+            .iter()
+            .flat_map(|slot| slot.flow_indices.iter().copied())
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        indices
+    }
+
     /// Real-valued fold for the deterministic ODE path: identical to
     /// [`fold_into_acc`] but over `f64` flows (the ODE backend's continuous
     /// `rate·dt` accumulation, never rounded).

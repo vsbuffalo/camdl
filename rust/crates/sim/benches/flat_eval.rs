@@ -55,6 +55,13 @@ fn without_superinstructions(vm: &FlatVm) -> FlatVm {
         rates: vm.rates.iter().map(lower).collect(),
         binding_progs: vm.binding_progs.iter().map(lower).collect(),
         n_bindings: vm.n_bindings,
+        cse_progs: vm.cse_progs.iter().map(lower).collect(),
+        cse_extra_uses: vm.cse_extra_uses.clone(),
+        cse_can_degenerate: vm.cse_can_degenerate.clone(),
+        cse_hit_credit: vm.cse_hit_credit,
+        fast_rates: vm.fast_rates.clone(),
+        linear_factors: vm.linear_factors.clone(),
+        scratch_capacity: vm.scratch_capacity,
     }
 }
 
