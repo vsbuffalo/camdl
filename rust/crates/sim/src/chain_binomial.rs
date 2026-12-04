@@ -28,6 +28,10 @@ pub struct StartState {
     /// continuous run end at the fork by design. The RNG-restore path is
     /// test-only.
     pub rng: Option<StatefulRng>,
+    /// `Some` → restore per-transition fractional carries for `@ deterministic(...)`
+    /// transitions (for byte-identical splice continuations). `None` → start from
+    /// [`CompiledModel::initial_determ_carry`].
+    pub determ_carry: Option<Vec<f64>>,
 }
 
 /// Resume controls for [`run_chain_binomial_with_observer`]. `Resume::default()`
@@ -39,6 +43,9 @@ pub struct Resume<'a> {
     /// Splice-invariant test capture: if set, the run writes its final RNG here
     /// (so a head run can hand its RNG to the resumed tail).
     pub capture_final_rng: Option<&'a mut StatefulRng>,
+    /// Splice-invariant test capture: if set, the run writes its final
+    /// per-transition deterministic carry buffer here.
+    pub capture_final_determ_carry: Option<&'a mut Vec<f64>>,
 }
 
 /// Minimum rate threshold: transitions with rate ≤ this are treated as
@@ -47,6 +54,52 @@ pub struct Resume<'a> {
 /// (`pgas_grad::log_transition_density_grad`) all gate on this one constant, so
 /// the simulator and the density agree on which transitions draw.
 pub const RATE_EPSILON: f64 = 1e-15;
+
+/// Initial fractional carry for `@ deterministic(rate)` transitions.
+///
+/// Starting each carry at `0.5` and advancing by `acc = carry + rate * dt;
+/// count = floor(acc); next_carry = acc - count` makes the cumulative integer
+/// flow equal `floor(0.5 + ∫ rate dt) = round(∫ rate dt)` when unclamped: zero
+/// cumulative bias (error in `[-0.5, 0.5]`), agreement with `round(rate * dt)`
+/// on the first step, and immunity to IEEE-754 under-rounding lag at integer
+/// totals (e.g. ten steps of `0.1` sum to `0.9999999999999999`, which still
+/// emits `1` by step 10).
+pub const DETERM_CARRY_INIT: f64 = 0.5;
+
+/// Advance one `@ deterministic(rate)` transition's fractional carry by
+/// `rate * dt`, returning `(count, next_carry)`.
+///
+/// Shared by [`step_one`], PGAS transition density
+/// (`pgas::log_transition_density_substep`), and PGAS gradient
+/// (`pgas_grad::log_transition_density_grad`) so simulation and density agree
+/// bit-exactly on every substep.
+///
+/// When `max_count` is `Some(n_src)` (a sourced deterministic exit) and the
+/// integer floor exceeds `n_src`, the emitted count is clamped to `n_src` and
+/// `next_carry` resets to `0.0` so undeliverable demand is not banked against
+/// future arrivals. When unclamped (`raw <= n_src`), `next_carry = acc - raw`
+/// remains in `[0.0, 1.0)`.
+#[inline]
+pub fn deterministic_step_count(
+    carry: f64,
+    rate: f64,
+    dt: f64,
+    max_count: Option<i64>,
+) -> (u64, f64) {
+    let acc = carry + rate * dt;
+    let raw = acc.floor().max(0.0) as u64;
+    match max_count {
+        Some(n_src) => {
+            let n_max = n_src.max(0) as u64;
+            if raw > n_max {
+                (n_max, 0.0)
+            } else {
+                (raw, (acc - raw as f64).max(0.0))
+            }
+        }
+        None => (raw, (acc - raw as f64).max(0.0)),
+    }
+}
 
 /// The largest `dt × (per-capita exit rate)` a forward chain-binomial run
 /// accepts without a [`CoarseStep`] warning.
@@ -433,6 +486,10 @@ pub fn run_chain_binomial_with_observer(
 
     let mut scratch = StepScratch::new(model);
     let mut flows = vec![0u64; n_transitions];
+    let mut determ_carry = match resume.start.and_then(|ss| ss.determ_carry.as_ref()) {
+        Some(c) => c.clone(),
+        None => model.initial_determ_carry(),
+    };
 
     // Stage per-eval bindings and validate/stage any JointGamma noise
     // processes ONCE before substep 0 for this θ-stable run. Fails fast on
@@ -591,7 +648,7 @@ pub fn run_chain_binomial_with_observer(
                 scratch.effect_batch.intervention_idx.push(iv_idx);
             }
         }
-        step_one(model, &mut int_s.counts, &mut flows, &mut real_s, params, t_grid, dt, staged, &mut rng, &mut scratch)?;
+        step_one(model, &mut int_s.counts, &mut flows, &mut determ_carry, &mut real_s, params, t_grid, dt, staged, &mut rng, &mut scratch)?;
 
         // Lineage observer: feed each transition's per-step flow count against
         // the frozen start-of-step state. step_one has already drawn from the
@@ -673,6 +730,9 @@ pub fn run_chain_binomial_with_observer(
     if let Some(out) = resume.capture_final_rng {
         *out = rng.clone();
     }
+    if let Some(out) = resume.capture_final_determ_carry {
+        *out = determ_carry;
+    }
 
     Ok(traj)
 }
@@ -724,6 +784,11 @@ fn first_negative(
 /// [`crate::effects::split_due_batch`] — the forward driver and the PGAS
 /// producers by substep index, the inference filters at each landing.
 ///
+/// `determ_carry` holds per-transition fractional remainders for
+/// `@ deterministic(...)` transitions (initialized via
+/// [`CompiledModel::initial_determ_carry`], updated in place). May be empty
+/// when `model.has_deterministic_transitions` is false.
+///
 /// `scratch` holds pre-allocated buffers to avoid heap allocation per call.
 /// Create one `StepScratch` per particle and reuse across all time steps.
 #[allow(clippy::too_many_arguments)]
@@ -731,6 +796,7 @@ pub fn step_one(
     model: &CompiledModel,
     counts: &mut [i64],
     flows: &mut [u64],
+    determ_carry: &mut [f64],
     real: &mut RealState,
     params: &[f64],
     t: f64,
@@ -743,6 +809,15 @@ pub fn step_one(
     rng: &mut StatefulRng,
     scratch: &mut StepScratch,
 ) -> Result<(), SimError> {
+    if model.has_deterministic_transitions
+        && determ_carry.len() != model.model.transitions.len()
+    {
+        return Err(SimError::Validation(format!(
+            "chain_binomial::step_one: determ_carry length {} != {} transitions",
+            determ_carry.len(),
+            model.model.transitions.len(),
+        )));
+    }
     // A compartment negative when the step begins can only come from the
     // starting state: every stage's output is scanned below, so no earlier step
     // left it there. Checked here, before the transitions, because the first
@@ -976,10 +1051,10 @@ pub fn step_one(
             let per_capita = rate / n_src as f64;
             exit_rate += per_capita;
             if let ResolvedDraw::Deterministic = &scratch.draws[tr_idx] {
-                // A sole-exit deterministic source transition fires
-                // `round(rate*dt)`, capped by source availability for
-                // conservation — the same `round(rate*dt)` convention as the
-                // source-less deterministic path below. A source that mixes a
+                // A sole-exit deterministic source transition accumulates
+                // `rate * dt` into its fractional carry and emits the integer
+                // part, capped by source availability for conservation (see
+                // `deterministic_step_count`). A source that mixes a
                 // deterministic exit with another exit is rejected upstream
                 // (`validate_deterministic_source_exits`), so a deterministic
                 // member here is always the group's only exit; it is therefore
@@ -987,7 +1062,10 @@ pub fn step_one(
                 // competing-risk draw (Step 2/3) does not run. This branch
                 // consumes no RNG, so it shifts no later draw in the stream and
                 // paired-seed coupling is preserved.
-                let count = ((rate * dt).round() as i64).clamp(0, n_src) as u64;
+                let (count, next_carry) = deterministic_step_count(
+                    determ_carry[tr_idx], rate, dt, Some(n_src),
+                );
+                determ_carry[tr_idx] = next_carry;
                 for &(local, delta) in &model.transition_stoich[tr_idx] {
                     scratch.pending_deltas.push((local, delta * count as i64));
                 }
@@ -1080,7 +1158,12 @@ pub fn step_one(
         let mean = rate * dt;
         let count = match &scratch.draws[i] {
             ResolvedDraw::Poisson => rng.poisson(mean),
-            ResolvedDraw::Deterministic => mean.round() as u64,
+            ResolvedDraw::Deterministic => {
+                let (count, next_carry) =
+                    deterministic_step_count(determ_carry[i], rate, dt, None);
+                determ_carry[i] = next_carry;
+                count
+            }
             ResolvedDraw::Overdispersed(sigma_sq) => {
                 let (count, g) = rng.neg_binomial(mean, *sigma_sq, dt).map_err(|e| match e {
                     SimError::InvalidNoiseAllocation { reason, .. } => {

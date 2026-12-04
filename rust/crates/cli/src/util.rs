@@ -3833,6 +3833,7 @@ pub fn simulate_compiled(
         // is test-only (it exists to prove splice byte-identity); a forecast
         // re-rolls its forward noise, which is the point of the replicates.
         rng: None,
+        determ_carry: None,
     });
 
     let traj = match backend {
@@ -3852,6 +3853,7 @@ pub fn simulate_compiled(
                 sim::chain_binomial::Resume {
                     start: start_state.as_ref(),
                     capture_final_rng: None,
+                    capture_final_determ_carry: None,
                 },
             )
         }

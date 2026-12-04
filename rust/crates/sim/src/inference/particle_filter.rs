@@ -1041,13 +1041,7 @@ pub fn bootstrap_filter_from<P: ProcessModel<State = ParticleState>>(
         let indices: Option<Vec<usize>> = if resamples {
             let indices = systematic_resample(&swarm.log_weights, &mut resample_rng);
             for (i, &src) in indices.iter().enumerate() {
-                states_buf[i].counts.copy_from_slice(&swarm.states[src].counts);
-                states_buf[i].flow_accumulators.copy_from_slice(&swarm.states[src].flow_accumulators);
-                states_buf[i].noise.copy_from_slice(&swarm.states[src].noise);
-                // Phase 2a: the per-stream `acc` bins travel with the particle, so
-                // an ancestor swap carries the right partial bins for streams not
-                // observed at this union index.
-                states_buf[i].acc.copy_from_slice(&swarm.states[src].acc);
+                states_buf[i].copy_from(&swarm.states[src]);
             }
             std::mem::swap(&mut swarm.states, &mut states_buf);
 
@@ -1198,12 +1192,12 @@ fn check_checkpoint(
              filter runs {n} particles", c.states.len(), c.streams.process.len(), c.streams.prequential.len()));
     }
     if let Some(s) = c.states.iter().find(|s| s.counts.len() != n_int || s.flow_accumulators.len() != n_tr
-        || s.noise.len() != n_tr || s.acc.len() != n_acc)
+        || s.noise.len() != n_tr || s.acc.len() != n_acc || s.determ_carry.len() != n_tr)
     {
         return refuse(format!(
-            "a particle holds {} counts, {} flows and {} interval bins; the model has {n_int} \
+            "a particle holds {} counts, {} flows, {} carries and {} interval bins; the model has {n_int} \
              compartments, {n_tr} transitions and {n_acc} interval bins",
-            s.counts.len(), s.flow_accumulators.len(), s.acc.len()));
+            s.counts.len(), s.flow_accumulators.len(), s.determ_carry.len(), s.acc.len()));
     }
     Ok(())
 }

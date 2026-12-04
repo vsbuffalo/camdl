@@ -705,6 +705,12 @@ pub struct ParticleState {
     /// overdispersed transition ever draws one, so every other entry stays
     /// zero. Filled by the process model from `StepScratch::noise_drawn`.
     pub noise: Vec<NoiseAcc>,
+    /// Per-transition fractional carry for `@ deterministic(rate)` transitions,
+    /// initialized to [`crate::chain_binomial::DETERM_CARRY_INIT`]. Persists
+    /// across observation intervals (never cleared by `reset_flows()`), copies
+    /// on particle resampling, and resets only on a fresh trajectory start
+    /// (such as a new IF2 iteration).
+    pub determ_carry: Vec<f64>,
 }
 
 /// The rate multipliers one transition drew over an interval: their
@@ -754,7 +760,28 @@ impl ParticleState {
             flow_accumulators: vec![0; n_transitions],
             acc: vec![0; n_interval_streams],
             noise: vec![NoiseAcc::default(); n_transitions],
+            determ_carry: vec![crate::chain_binomial::DETERM_CARRY_INIT; n_transitions],
         }
+    }
+
+    /// Copy every per-particle field from `src` without reallocating. Used by
+    /// double-buffered resampling in PF and IF2 so no particle-carried state
+    /// (`counts`, `flow_accumulators`, `noise`, `acc`, `determ_carry`) can be
+    /// dropped on an ancestor swap.
+    pub fn copy_from(&mut self, src: &ParticleState) {
+        self.counts.copy_from_slice(&src.counts);
+        self.flow_accumulators.copy_from_slice(&src.flow_accumulators);
+        self.noise.copy_from_slice(&src.noise);
+        self.acc.copy_from_slice(&src.acc);
+        self.determ_carry.copy_from_slice(&src.determ_carry);
+    }
+
+    /// Reset deterministic fractional carries to [`crate::chain_binomial::DETERM_CARRY_INIT`]
+    /// at the start of a fresh trajectory (e.g. a new IF2 iteration). Not called
+    /// by `reset_flows()`, because fractional remainders carry across observation
+    /// intervals within a trajectory.
+    pub fn reset_determ_carry(&mut self) {
+        self.determ_carry.fill(crate::chain_binomial::DETERM_CARRY_INIT);
     }
 
     /// Reset flow accumulators to zero (called after each observation).

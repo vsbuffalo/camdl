@@ -59,6 +59,7 @@ pub fn log_transition_density_grad(
     counts_before: &[i64],
     flows: &[u64],
     gammas: &[f64],
+    determ_carry: &mut [f64],
     params: &[f64],
     t: f64,
     dt: f64,
@@ -71,6 +72,12 @@ pub fn log_transition_density_grad(
     crate::inference::pgas::refuse_joint_gamma_in_pgas(model)?;
     let n_int = model.int_local_to_global.len();
     let n_tr = model.model.transitions.len();
+    if model.has_deterministic_transitions && determ_carry.len() != n_tr {
+        return Err(SimError::Validation(format!(
+            "log_transition_density_grad: determ_carry length {} != {n_tr} transitions",
+            determ_carry.len(),
+        )));
+    }
 
     let mut int_s = IntState::new(n_int);
     int_s.counts.copy_from_slice(counts_before);
@@ -123,19 +130,30 @@ pub fn log_transition_density_grad(
         for &tr_idx in group {
             let rate = propensities[tr_idx];
             // A sole-exit deterministic source member is a point mass.
-            // `step_one` records `count = clamp(round(rate*dt), 0, n_src)`; the
-            // density is a point mass (no term) and its gradient is 0 (`round`
-            // is piecewise-constant → d/dθ = 0 a.e.). A flow disagreeing with the
-            // recorded count is an impossible trajectory (density 0 → -inf), and
-            // that guard must match the value fn (`log_transition_density_substep`)
-            // so the NUTS (energy, gradient) pair stays consistent. (Mixed sources
-            // are rejected upstream, so a deterministic member is the sole exit.)
+            // `step_one` advances its fractional carry via
+            // `deterministic_step_count` (capped at `n_src`); the density is a
+            // point mass (no term) and its gradient is 0 (piecewise-constant →
+            // d/dθ = 0 a.e.). A flow disagreeing with the expected count is an
+            // impossible trajectory (density 0 → -inf), matching the value fn
+            // (`log_transition_density_substep`) so the NUTS (energy, gradient)
+            // pair stays consistent. (Mixed sources are rejected upstream, so a
+            // deterministic member is the sole exit.)
             if matches!(model.model.transitions[tr_idx].draw_method,
                         ir::transition::DrawMethod::Deterministic)
             {
-                let expected = ((rate * dt).round() as i64).clamp(0, n_src) as u64;
-                if flows[tr_idx] != expected {
-                    return Ok((f64::NEG_INFINITY, vec![0.0; d]));
+                if rate <= crate::chain_binomial::RATE_EPSILON {
+                    if flows[tr_idx] != 0 {
+                        return Ok((f64::NEG_INFINITY, vec![0.0; d]));
+                    }
+                } else {
+                    let (expected, next_carry) =
+                        crate::chain_binomial::deterministic_step_count(
+                            determ_carry[tr_idx], rate, dt, Some(n_src),
+                        );
+                    if flows[tr_idx] != expected {
+                        return Ok((f64::NEG_INFINITY, vec![0.0; d]));
+                    }
+                    determ_carry[tr_idx] = next_carry;
                 }
                 handled[tr_idx] = true;
                 continue;
@@ -290,18 +308,32 @@ pub fn log_transition_density_grad(
     // `complete_data_loglik`: a deterministic source-less inflow is not
     // Poisson-scored, and the skip is on RATE_EPSILON, as in `step_one`.
     for (tr_idx, &rate) in propensities.iter().enumerate() {
-        if handled[tr_idx] || rate <= crate::chain_binomial::RATE_EPSILON { continue; }
+        if handled[tr_idx] { continue; }
+        let is_determ = matches!(
+            model.model.transitions[tr_idx].draw_method,
+            ir::transition::DrawMethod::Deterministic
+        );
+        if rate <= crate::chain_binomial::RATE_EPSILON {
+            if is_determ && flows[tr_idx] != 0 {
+                return Ok((f64::NEG_INFINITY, vec![0.0; d]));
+            }
+            continue;
+        }
         let mean = rate * dt;
         let flow = flows[tr_idx] as f64;
 
-        if matches!(model.model.transitions[tr_idx].draw_method,
-                    ir::transition::DrawMethod::Deterministic) {
-            // Deterministic: the flow is a fixed function of the rate, not a
-            // Poisson draw. Exact-count guard, no density term and no gradient
-            // (same as the value fn). A mismatch is an impossible trajectory.
-            if flows[tr_idx] != mean.round() as u64 {
+        if is_determ {
+            // Deterministic: the flow is a fixed function of the rate and carry,
+            // not a Poisson draw. Exact-count guard, no density term and no
+            // gradient (same as the value fn). A mismatch is an impossible trajectory.
+            let (expected, next_carry) =
+                crate::chain_binomial::deterministic_step_count(
+                    determ_carry[tr_idx], rate, dt, None,
+                );
+            if flows[tr_idx] != expected {
                 return Ok((f64::NEG_INFINITY, vec![0.0; d]));
             }
+            determ_carry[tr_idx] = next_carry;
             continue;
         }
 
@@ -569,6 +601,7 @@ pub fn complete_data_loglik_grad(
     // value objective accepts — a silent bias. They must match (fold and
     // reset_due in lockstep).
     let mut acc = vec![0u64; obs_model.n_interval_streams()];
+    let mut determ_carry = model.initial_determ_carry();
     // Tiling invariant (debug): records partition the run contiguously, each
     // duration in (0, dt]. A substep shortened to land on an off-grid time
     // has `rec.t0 != t_start + s·dt`, so value and gradient both reconstruct
@@ -603,7 +636,7 @@ pub fn complete_data_loglik_grad(
         let counts_before = &rec.counts_before;
 
         let (td, td_grad) = log_transition_density_grad(
-            model, counts_before, &rec.flows, &rec.gammas,
+            model, counts_before, &rec.flows, &rec.gammas, &mut determ_carry,
             params, t, dt_s, per_eval, d, rate_grads_for_run,
         )?;
 

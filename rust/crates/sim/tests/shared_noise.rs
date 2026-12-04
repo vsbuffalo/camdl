@@ -388,6 +388,7 @@ fn req2_same_driver_gives_bit_identical_multiplier_per_step() {
             &compiled,
             &mut counts,
             &mut flows,
+            &mut [],
             &mut real,
             &params,
             step as f64,
@@ -469,7 +470,7 @@ fn req3_distinct_drivers_with_identical_intensity_are_independent() {
     for _ in 0..n {
         let mut counts = vec![5000, 0, 5000, 0];
         let mut flows = vec![0u64; 2];
-        step_one(&compiled, &mut counts, &mut flows, &mut real, &params, 0.0, 1.0, None, &mut rng, &mut scratch)
+        step_one(&compiled, &mut counts, &mut flows, &mut [], &mut real, &params, 0.0, 1.0, None, &mut rng, &mut scratch)
             .unwrap();
         g1s.push(scratch.gamma_used[0]);
         g2s.push(scratch.gamma_used[1]);
@@ -607,7 +608,7 @@ fn req5_and_req6_subdivision_exact_equivalence_and_covariance_structure() {
                 counts[s_idx] = (s_tot / n_cohorts as f64) as i64;
             }
             let mut flows = vec![0u64; cm.model.transitions.len()];
-            step_one(cm, &mut counts, &mut flows, &mut real, &params, 0.0, dt, None, &mut rng, &mut scratch)
+            step_one(cm, &mut counts, &mut flows, &mut [], &mut real, &params, 0.0, dt, None, &mut rng, &mut scratch)
                 .unwrap();
             let mut sum_i = 0.0;
             let mut sum_m = 0.0;
@@ -766,7 +767,7 @@ fn req5_multigroup_partition_within_vs_between_covariance() {
             counts[s_idx] = 2000;
         }
         let mut flows = vec![0u64; n_cohorts];
-        step_one(&compiled, &mut counts, &mut flows, &mut real, &params, 0.0, 1.0, None, &mut rng, &mut scratch)
+        step_one(&compiled, &mut counts, &mut flows, &mut [], &mut real, &params, 0.0, 1.0, None, &mut rng, &mut scratch)
             .unwrap();
         for c in 0..n_cohorts {
             flow_series[c].push(flows[c] as f64);
@@ -842,7 +843,7 @@ fn req6_shared_driver_inflows_exact_poisson_additivity() {
         for _ in 0..5000 {
             let mut counts = vec![0i64; cm.int_local_to_global.len()];
             let mut flows = vec![0u64; cm.model.transitions.len()];
-            step_one(cm, &mut counts, &mut flows, &mut real, &[], 0.0, dt, None, &mut rng, &mut scratch)
+            step_one(cm, &mut counts, &mut flows, &mut [], &mut real, &[], 0.0, dt, None, &mut rng, &mut scratch)
                 .unwrap();
             out.push(flows.iter().sum::<u64>() as f64);
         }
@@ -956,7 +957,7 @@ fn req7_erlang_stage_count_invariance_with_shared_noise() {
                 counts[idx] = (1200 / stages) as i64;
             }
             let mut flows = vec![0u64; stages];
-            step_one(cm, &mut counts, &mut flows, &mut real, &params, 0.0, 1.0, None, &mut rng, &mut scratch)
+            step_one(cm, &mut counts, &mut flows, &mut [], &mut real, &params, 0.0, 1.0, None, &mut rng, &mut scratch)
                 .unwrap();
             exits.push(flows.iter().sum::<u64>() as f64);
         }
@@ -1028,7 +1029,7 @@ fn req8_zero_intensity_matches_plain_chain_binomial_bit_for_bit() {
     let mut real = RealState::new(0);
     let mut scratch = StepScratch::new(&m_zero);
     let mut rng = StatefulRng::new(1);
-    step_one(&m_zero, &mut counts, &mut flows, &mut real, &p_zero, 0.0, 1.0, None, &mut rng, &mut scratch)
+    step_one(&m_zero, &mut counts, &mut flows, &mut [], &mut real, &p_zero, 0.0, 1.0, None, &mut rng, &mut scratch)
         .unwrap();
     assert_eq!(scratch.gamma_used, vec![1.0]);
 }
@@ -1216,6 +1217,7 @@ fn req9_pgas_scores_shared_driver_gamma_exactly_once_not_per_transition() {
         &counts_before,
         &flows,
         &[g],
+        &mut [],
         &params,
         0.0,
         dt,
@@ -1265,21 +1267,21 @@ fn req9_pgas_zero_gamma_and_truncated_gammas_edge_cases() {
 
     // 1. Truncated gammas (empty when n_drivers == 1) -> -inf.
     let td_trunc = log_transition_density_substep(
-        &compiled, &counts_before, &[0, 0], &[], &params, 0.0, 1.0, None,
+        &compiled, &counts_before, &[0, 0], &[], &mut [], &params, 0.0, 1.0, None,
     )
     .unwrap();
     assert_eq!(td_trunc, f64::NEG_INFINITY);
 
     // 2. g_d == 0.0 with zero flows -> 0.0 (no fall-through to Poisson inflow).
     let td_zero_ok = log_transition_density_substep(
-        &compiled, &counts_before, &[0, 0], &[0.0], &params, 0.0, 1.0, None,
+        &compiled, &counts_before, &[0, 0], &[0.0], &mut [], &params, 0.0, 1.0, None,
     )
     .unwrap();
     assert_eq!(td_zero_ok, 0.0);
 
     // 3. g_d == 0.0 with nonzero flow -> -inf in BOTH pgas and pgas_grad.
     let td_zero_bad = log_transition_density_substep(
-        &compiled, &counts_before, &[1, 0], &[0.0], &params, 0.0, 1.0, None,
+        &compiled, &counts_before, &[1, 0], &[0.0], &mut [], &params, 0.0, 1.0, None,
     )
     .unwrap();
     assert_eq!(td_zero_bad, f64::NEG_INFINITY);

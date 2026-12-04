@@ -314,11 +314,11 @@ const BASELINES: &[(&str, &str, u64)] = &[
     // (capability-skip on gillespie/ode).
     ("flu_data_forcing", "chain_binomial", 0x7b037870200ca140),
     ("flu_data_forcing", "ode", 0x19cffc0fbaebe987),
-    // gh#122: the sole-exit deterministic `waning : R --> S @ deterministic(omega*R)`
-    // was silently frozen on chain_binomial (never fired); it fires
-    // `round(omega*R*dt)`. gillespie and ode run `deterministic()` as a flow.
-    // This is the only golden with a sourced deterministic transition.
-    ("phenom_mixing_unchecked", "chain_binomial", 0xeb226deae32a4e86),
+    // Sole-exit deterministic `waning : R --> S @ deterministic(omega*R)` fires
+    // via fractional carry (`DETERM_CARRY_INIT = 0.5`, capped at `n_src`);
+    // gillespie and ode run `deterministic()` as a flow. This is the only golden
+    // with a sourced deterministic transition.
+    ("phenom_mixing_unchecked", "chain_binomial", 0x3d19bb46f2051016),
     ("phenom_mixing_unchecked", "ode", 0x38dcf13c1d2f0570),
     ("seir_pop_balance", "chain_binomial", 0xc3eb97c9311a8dca),
     ("seir_seasonal_importation", "gillespie", 0xba237ff576896498),

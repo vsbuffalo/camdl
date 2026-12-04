@@ -169,7 +169,7 @@ transitions {
   # Gamma noise on the rate — variance scales quadratically with mean
   infection : S --> E  @ overdispersed(beta * S * I / N, sigma_se)
 
-  # Deterministic rounding: count = nearbyint(rate × dt)
+  # Deterministic flow with fractional carry (no stochasticity, dt-invariant)
   # For demographic flows where Poisson noise is unphysical
   birth : --> S  @ deterministic((1.0 - cohort) * daily_births)
 }

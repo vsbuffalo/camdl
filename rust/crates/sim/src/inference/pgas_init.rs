@@ -229,6 +229,9 @@ pub fn unconditional_smc_pass(
     let mut cum_flows: Vec<Vec<u64>> = vec![vec![0u64; n_tr]; n_particles];
     let n_acc = obs_model.n_interval_streams();
     let mut acc: Vec<Vec<u64>> = vec![vec![0u64; n_acc]; n_particles];
+    let mut determ_carry: Vec<Vec<f64>> = (0..n_particles)
+        .map(|_| model.initial_determ_carry())
+        .collect();
 
     let mut scratches: Vec<StepScratch> =
         (0..n_particles).map(|_| StepScratch::new(model)).collect();
@@ -314,14 +317,17 @@ pub fn unconditional_smc_pass(
             let mut new_counts = Vec::with_capacity(n_particles);
             let mut new_cum_flows = Vec::with_capacity(n_particles);
             let mut new_acc = Vec::with_capacity(n_particles);
+            let mut new_carry = Vec::with_capacity(n_particles);
             for &src in &indices {
                 new_counts.push(counts[src].clone());
                 new_cum_flows.push(cum_flows[src].clone());
                 new_acc.push(acc[src].clone());
+                new_carry.push(determ_carry[src].clone());
             }
             counts = new_counts;
             cum_flows = new_cum_flows;
             acc = new_acc;
+            determ_carry = new_carry;
             // Any particle that survived a resample had finite weight, so it is
             // alive; the pre-resample dead vector is index-invalid anyway.
             deaths.clear();
@@ -337,13 +343,14 @@ pub fn unconditional_smc_pass(
         let outcomes: Vec<Result<bool, SimError>> = counts
             .par_iter_mut()
             .zip(substep_flows.par_iter_mut())
+            .zip(determ_carry.par_iter_mut())
             .zip(particle_reals.par_iter_mut())
             .zip(rngs.par_iter_mut())
             .zip(scratches.par_iter_mut())
             .zip(substep_gammas.par_iter_mut())
             .zip(deaths.as_slice().par_iter())
             .map(
-                |((((((cnt, flows), real), rng), scratch), gammas), &dead)| {
+                |(((((((cnt, flows), carry), real), rng), scratch), gammas), &dead)| {
                     if dead {
                         return Ok(true);
                     }
@@ -355,7 +362,7 @@ pub fn unconditional_smc_pass(
                     // `classify` is the shared policy: `?` tears the pass down on
                     // a non-recoverable error, `true` kills this particle only.
                     let died = DeathMask::classify(step_one(
-                        model, cnt, flows, real, params, t, step_dt, staged, rng, scratch,
+                        model, cnt, flows, carry, real, params, t, step_dt, staged, rng, scratch,
                     ))?;
                     std::mem::swap(gammas, &mut scratch.gamma_used);
                     Ok(died)

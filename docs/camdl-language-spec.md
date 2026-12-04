@@ -3495,18 +3495,24 @@ arithmetic (`2 * overdispersed(…)`) it is **E100**, an undeclared function.
 | ------------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------- |
 | `overdispersed(rate, σ²)`             | `@ overdispersed(beta * S * I / N, sigma_se)`                   | independent per-transition gamma-noised rate, negative-binomial counts (§9.8) |
 | `overdispersed(rate, noise = driver)` | `@ overdispersed(beta * S[c] * I / N, noise = transmission[g])` | shared gamma white-noise driver across transitions (§9.8.1)                 |
-| `deterministic(rate)`                 | `@ deterministic(mu * N)`                                       | the count `rate × dt`, rounded to the nearest integer                       |
+| `deterministic(rate)`                 | `@ deterministic(mu * N)`                                       | `rate × dt` accumulated with a fractional carry, no stochasticity           |
 
-`deterministic(rate)` is a chain-binomial construct. Each step fires the count
-`rate · dt` rounded to the nearest integer, halves away from zero, and for a
-transition with a source, clamped to `[0, n_src]` so that it never removes more
-than the source holds. A source whose `deterministic(...)` exit has any other
-exit beside it, stochastic or a second `deterministic(...)`, is refused on
-chain-binomial, in `simulate`, `pfilter` and every chain-binomial `fit`: the
-exits would be drawn independently and could together remove more than the
-source holds. The ODE backend runs every transition as a deterministic flow and
-does not apply the restriction. Gillespie fires a `deterministic(...)`
-transition as an ordinary stochastic event at its rate.
+`deterministic(rate)` is a chain-binomial construct. Each deterministic
+transition maintains a fractional carry initialized to `0.5`. On each step it
+adds `rate · dt` to the carry, fires the integer floor of the sum, and retains
+the fractional remainder in `[0, 1)` for the next step. Unclamped, the
+cumulative count after `n` steps equals `round(Σ rate · dt)`, so low-rate
+deterministic transitions converge as `dt → 0` rather than rounding to zero
+below `rate · dt = 0.5`. For a transition with a source, the fired count is
+clamped to `[0, n_src]` so that it never removes more than the source holds;
+when clamping discards excess demand, the carry resets to `0`. A source whose
+`deterministic(...)` exit has any other exit beside it, stochastic or a second
+`deterministic(...)`, is refused on chain-binomial, in `simulate`, `pfilter` and
+every chain-binomial `fit`: the exits would be drawn independently and could
+together remove more than the source holds. The ODE backend runs every
+transition as a deterministic flow and does not apply the restriction. Gillespie
+fires a `deterministic(...)` transition as an ordinary stochastic event at its
+rate.
 
 **Names.** A name is declared in one namespace only: a name declared as two of
 compartment, parameter, `let`, forcing, table and `noise` driver is **E278**. A
@@ -8136,7 +8142,7 @@ NAME[indices] : SRC --> @ RATE       outflow (death)
 noise { NAME[g in dim] : gamma_white_noise(intensity = σ²) }  shared environmental noise driver (§9.8.1)
 @ overdispersed(RATE, σ²)            independent Gamma-Poisson (NegBinomial) draws (§9.8)
 @ overdispersed(RATE, noise = DRV)   shared Gamma white-noise driver (§9.8.1)
-@ deterministic(RATE)                nearbyint(rate × dt), no stochasticity
+@ deterministic(RATE)                rate × dt with fractional carry, no stochasticity
 
 # Data
 NAME[axis, ...] : KIND ['UNIT] = [...]   typed, shape-checked, unit-annotated table

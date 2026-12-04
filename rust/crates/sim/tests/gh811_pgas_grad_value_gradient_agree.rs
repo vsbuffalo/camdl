@@ -81,7 +81,7 @@ fn a_rejected_substep_has_a_zero_gradient_not_a_nan_one() {
         nan_gammas[0] = f64::NAN;
 
         let (lp, grad) = log_transition_density_grad(
-            &compiled, &rec.counts_before, &rec.flows, &nan_gammas,
+            &compiled, &rec.counts_before, &rec.flows, &nan_gammas, &mut [],
             &good, t, DT, None, d, &rate_grads,
         ).expect("grad call must not error");
 

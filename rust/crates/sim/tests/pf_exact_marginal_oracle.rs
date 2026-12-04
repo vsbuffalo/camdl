@@ -913,7 +913,7 @@ fn hand_written_kernel_is_the_law_step_one_draws() {
             let mut counts = start.clone();
             let mut flows = vec![0u64; 2];
             let mut real = RealState::new(compiled.real_local_to_global.len());
-            step_one(&compiled, &mut counts, &mut flows, &mut real, &params, t0, h, None, &mut rng, &mut scratch)
+            step_one(&compiled, &mut counts, &mut flows, &mut [], &mut real, &params, t0, h, None, &mut rng, &mut scratch)
                 .unwrap();
             *tally.entry((flows[INF], flows[REC])).or_insert(0) += 1;
         }

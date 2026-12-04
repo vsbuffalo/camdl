@@ -162,6 +162,7 @@ fn pf_and_pgas_likelihood_paths_agree() {
         flow_accumulators: flows.clone(),
         acc: vec![],
         noise: vec![],
+        determ_carry: vec![],
     };
 
     for obs_idx in 0..2 {

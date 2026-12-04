@@ -251,14 +251,14 @@ fn check_ratio_matches_complete_data_loglik(kind: Kind, label: &str) {
     // it is not part of the ratio — subtract it from the trajectory difference.
     let rec = &f.reference.substeps[s];
     let td_ref = log_transition_density_substep(
-        &f.compiled, &rec.counts_before, &rec.flows, &rec.gammas, &f.params,
+        &f.compiled, &rec.counts_before, &rec.flows, &rec.gammas, &mut [], &f.params,
         rec.t0, rec.dt_substep, None,
     )
     .unwrap();
     let shifted_before: Vec<i64> =
         rec.counts_before.iter().zip(&offset).map(|(c, d)| c + d).collect();
     let td_spliced = log_transition_density_substep(
-        &f.compiled, &shifted_before, &rec.flows, &rec.gammas, &f.params,
+        &f.compiled, &shifted_before, &rec.flows, &rec.gammas, &mut [], &f.params,
         rec.t0, rec.dt_substep, None,
     )
     .unwrap();
@@ -273,7 +273,7 @@ fn check_ratio_matches_complete_data_loglik(kind: Kind, label: &str) {
     let (cum_seed, acc_seed) = accumulation_entering(&f, s);
     let got = splice_log_ratio(
         &f.compiled, &f.reference, &f.params, &f.obs_model, &f.obs_at_substep, None,
-        &baseline, s, &offset, &cum_seed, &acc_seed,
+        &baseline, s, &offset, &cum_seed, &acc_seed, &[],
     )
     .expect("splice_log_ratio");
 
@@ -328,7 +328,7 @@ fn an_off_support_offset_is_refused_by_both() {
     let (cum_seed, acc_seed) = accumulation_entering(&f, s);
     let got = splice_log_ratio(
         &f.compiled, &f.reference, &f.params, &f.obs_model, &f.obs_at_substep, None,
-        &baseline, s, &offset, &cum_seed, &acc_seed,
+        &baseline, s, &offset, &cum_seed, &acc_seed, &[],
     )
     .expect("splice_log_ratio");
     assert_eq!(
@@ -364,7 +364,7 @@ fn gamma_desync_is_a_zero_density() {
 
     // Sanity: at its own state the record is on-support.
     let at_own = log_transition_density_substep(
-        &f.compiled, &rec.counts_before, &rec.flows, &rec.gammas, &f.params,
+        &f.compiled, &rec.counts_before, &rec.flows, &rec.gammas, &mut [], &f.params,
         rec.t0, rec.dt_substep, None,
     )
     .unwrap();
@@ -375,7 +375,7 @@ fn gamma_desync_is_a_zero_density() {
     let mut emptied = rec.counts_before.clone();
     emptied[S_IDX] = 0;
     let at_emptied = log_transition_density_substep(
-        &f.compiled, &emptied, &rec.flows, &rec.gammas, &f.params,
+        &f.compiled, &emptied, &rec.flows, &rec.gammas, &mut [], &f.params,
         rec.t0, rec.dt_substep, None,
     )
     .unwrap();
@@ -430,7 +430,7 @@ fn a_differing_accumulator_seed_is_not_a_free_splice() {
 
     let unchanged = splice_log_ratio(
         &f.compiled, &f.reference, &f.params, &f.obs_model, &f.obs_at_substep, None,
-        &baseline, s, &offset, &cum_seed, &acc_seed,
+        &baseline, s, &offset, &cum_seed, &acc_seed, &[],
     )
     .expect("splice_log_ratio");
     assert_eq!(
@@ -441,7 +441,7 @@ fn a_differing_accumulator_seed_is_not_a_free_splice() {
 
     let got = splice_log_ratio(
         &f.compiled, &f.reference, &f.params, &f.obs_model, &f.obs_at_substep, None,
-        &baseline, s, &offset, &perturbed, &acc_seed,
+        &baseline, s, &offset, &perturbed, &acc_seed, &[],
     )
     .expect("splice_log_ratio");
 

@@ -643,7 +643,7 @@ impl Arm {
         // Fork from X_i(fork): inject the state at cfg.t_start = fork, fresh RNG from
         // the shared per-draw seed (CRN at the fork; after it the streams diverge).
         let cfg = sim::ChainBinomialConfig { t_start: fork_t, t_end: run_end, dt, binomial: self.binomial };
-        let ss = sim::chain_binomial::StartState { int_s, real_s, rng: None };
+        let ss = sim::chain_binomial::StartState { int_s, real_s, rng: None, determ_carry: None };
         let traj = sim::chain_binomial::run_chain_binomial_with_observer(
             self.compiled.as_ref(),
             &pvec,
@@ -651,7 +651,7 @@ impl Arm {
             &cfg,
             None,
             None,
-            sim::chain_binomial::Resume { start: Some(&ss), capture_final_rng: None },
+            sim::chain_binomial::Resume { start: Some(&ss), capture_final_rng: None, capture_final_determ_carry: None },
         )
         .map_err(|e| format!("contrast arm '{run}': forking at fork={fork_t}: {e:?}"))?;
 

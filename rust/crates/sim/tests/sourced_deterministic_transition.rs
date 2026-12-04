@@ -149,8 +149,8 @@ fn count_at(compiled: &CompiledModel, traj: &Trajectory, name: &str, t: f64) -> 
 const DT: f64 = 1.0;
 
 /// `I --> R @ deterministic(gamma*I)`, single source, integer I. The whole
-/// chain-binomial trajectory must equal the exact integer recursion
-/// `I_{n+1} = I_n − min(round(γ·I_n·dt), I_n)` — deterministic ⇒ seed-independent.
+/// chain-binomial trajectory must equal the exact fractional-carry integer
+/// recursion starting at `carry = 0.5` — deterministic ⇒ seed-independent.
 #[test]
 fn deterministic_only_decay_matches_integer_recursion() {
     const GAMMA: f64 = 0.1;
@@ -167,13 +167,21 @@ fn deterministic_only_decay_matches_integer_recursion() {
     );
     let compiled = CompiledModel::new(model).expect("compile determ_decay");
 
-    // Independent oracle: the exact integer recursion.
+    // Independent oracle: exact fractional-carry integer recursion (init 0.5).
     let mut i = I0;
+    let mut carry = 0.5_f64;
     let mut expected = vec![i];
     let n_steps = T_END as usize;
     for _ in 0..n_steps {
-        let flow = (GAMMA * i as f64 * DT).round() as i64;
-        let flow = flow.clamp(0, i);
+        let acc = carry + GAMMA * i as f64 * DT;
+        let raw = acc.floor().max(0.0) as i64;
+        let flow = if raw > i {
+            carry = 0.0;
+            i
+        } else {
+            carry = (acc - raw as f64).max(0.0);
+            raw
+        };
         i -= flow;
         expected.push(i);
     }
@@ -270,11 +278,14 @@ fn sim_density_and_gradient_agree_for_sole_exit_deterministic() {
         resolve_rate_grad_for_run(&compiled.resolved.rate_grads_indexed, &model_to_estimated);
 
     let mut scored_any = false;
+    let mut carry_val = compiled.initial_determ_carry();
+    let mut carry_grad = compiled.initial_determ_carry();
     for (s, rec) in reference.substeps.iter().enumerate() {
         let t = t_start + s as f64 * DT;
 
         let dens = log_transition_density_substep(
-            &compiled, &rec.counts_before, &rec.flows, &rec.gammas, &params, t, DT, None,
+            &compiled, &rec.counts_before, &rec.flows, &rec.gammas, &mut carry_val,
+            &params, t, DT, None,
         )
         .expect("density call ok");
         assert!(
@@ -284,8 +295,8 @@ fn sim_density_and_gradient_agree_for_sole_exit_deterministic() {
         );
 
         let (glp, grad) = log_transition_density_grad(
-            &compiled, &rec.counts_before, &rec.flows, &rec.gammas, &params, t, DT, None, d,
-            &rate_grads_for_run,
+            &compiled, &rec.counts_before, &rec.flows, &rec.gammas, &mut carry_grad,
+            &params, t, DT, None, d, &rate_grads_for_run,
         )
         .expect("grad call ok");
         assert!(glp.is_finite(), "substep {s}: gradient-path log_p must be finite, got {glp}");

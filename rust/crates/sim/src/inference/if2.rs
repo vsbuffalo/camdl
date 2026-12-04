@@ -543,9 +543,10 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                     return Ok(true);
                 }
                 s.reset_flows();
+                s.reset_determ_carry();
                 // Per-iteration re-seed (not a per-observation reset): zero both the
                 // per-transition tally and every per-stream `acc` bin, so no
-                // stale incidence carries across IF2 iterations.
+                // stale incidence or deterministic carry leaks across IF2 iterations.
                 for a in &mut s.acc { *a = 0; }
                 Ok(false)
             })
@@ -872,11 +873,7 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                 if !log_weights_all_equal(&log_weights) {
                     let indices = systematic_resample(&log_weights, &mut resample_rng);
                     for (i, &src) in indices.iter().enumerate() {
-                        states_buf[i].counts.copy_from_slice(&states[src].counts);
-                        states_buf[i].flow_accumulators.copy_from_slice(&states[src].flow_accumulators);
-                        states_buf[i].noise.copy_from_slice(&states[src].noise);
-                        // The per-stream `acc` bins travel with the particle.
-                        states_buf[i].acc.copy_from_slice(&states[src].acc);
+                        states_buf[i].copy_from(&states[src]);
                         params_buf[i].copy_from_slice(&particle_params[src]);
                     }
                     std::mem::swap(&mut states, &mut states_buf);

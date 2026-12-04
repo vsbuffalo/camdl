@@ -411,6 +411,7 @@ fn generate_data(compiled: &CompiledModel, params: &[f64]) -> (Vec<f64>, Vec<f64
             compiled,
             &mut state.counts,
             &mut state.flow_accumulators,
+            &mut state.determ_carry,
             &mut real,
             params,
             t,

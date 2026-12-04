@@ -323,7 +323,7 @@ fn the_scored_density_is_the_producers_own_law() {
         let mut flows = vec![0u64; n_tr];
         let mut real = RealState::new(f.compiled.real_local_to_global.len());
         step_one(
-            &f.compiled, &mut counts, &mut flows, &mut real, &f.params, 0.0, DT, None, &mut rng,
+            &f.compiled, &mut counts, &mut flows, &mut [], &mut real, &f.params, 0.0, DT, None, &mut rng,
             &mut scratch,
         )
         .expect("step_one");
@@ -337,7 +337,7 @@ fn the_scored_density_is_the_producers_own_law() {
         for k_rec in 0..=(state[I_IDX] as u64) {
             let flows = vec![k_inf, k_rec];
             let ld = log_transition_density_substep(
-                &f.compiled, &state, &flows, &[], &f.params, 0.0, DT, None,
+                &f.compiled, &state, &flows, &[], &mut [], &f.params, 0.0, DT, None,
             )
             .expect("density");
             let p = ld.exp();

@@ -83,7 +83,7 @@ fn ancestor_weight_includes_importance_weight() {
 
     // Independently compute the two transition densities via the public fn.
     let td_free = log_transition_density_substep(
-        &compiled, &free_state, &rec.flows, &rec.gammas, &params, t, dt, None,
+        &compiled, &free_state, &rec.flows, &rec.gammas, &mut [], &params, t, dt, None,
     )
     .expect("finite free-slot density");
     let td_ref = log_transition_density_substep(
@@ -91,6 +91,7 @@ fn ancestor_weight_includes_importance_weight() {
         &ref_counts_before,
         &rec.flows,
         &rec.gammas,
+        &mut [],
         &params,
         t,
         dt,
@@ -107,6 +108,7 @@ fn ancestor_weight_includes_importance_weight() {
         &mut anc,
         &compiled,
         &prev_counts_for_ancestor,
+        &[],
         &rec.flows,
         &rec.gammas,
         &log_weights,

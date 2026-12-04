@@ -288,7 +288,7 @@ fn a_transition_stage_negative_is_a_simulator_invariant_not_a_dead_particle() {
         let mut rng = StatefulRng::new(seed);
         let mut scratch = StepScratch::new(&compiled);
         if let Err(e) = step_one(
-            &compiled, &mut counts, &mut flows, &mut real, &compiled.default_params,
+            &compiled, &mut counts, &mut flows, &mut [], &mut real, &compiled.default_params,
             0.0, 1.0, None, &mut rng, &mut scratch,
         ) {
             hit = Some(e);

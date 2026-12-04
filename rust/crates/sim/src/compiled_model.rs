@@ -1571,6 +1571,11 @@ pub struct CompiledModel {
     /// evaluation so pure shared-noise models skip it in O(1).
     pub has_unshared_overdispersion: bool,
 
+    /// Whether any transition uses `DrawMethod::Deterministic`. Gates
+    /// per-transition fractional carry allocation and validation so
+    /// stochastic-only models pay zero overhead.
+    pub has_deterministic_transitions: bool,
+
     /// Pre-resolved expression trees for all hot-path evaluations.
     pub resolved: ResolvedModel,
 }
@@ -3287,6 +3292,10 @@ impl CompiledModel {
             }
         }
         let has_unshared_overdispersion = overdispersion.iter().any(Option::is_some);
+        let has_deterministic_transitions = model
+            .transitions
+            .iter()
+            .any(|t| matches!(t.draw_method, ir::transition::DrawMethod::Deterministic));
 
         // Resolve each transition's rate gradient map, indexed by model
         // parameter, with `resolve_grad_map`, as the observation and σ²
@@ -3504,8 +3513,20 @@ impl CompiledModel {
             has_joint_gamma,
             transition_noise_driver,
             has_unshared_overdispersion,
+            has_deterministic_transitions,
             resolved,
         })
+    }
+
+    /// Initial per-transition fractional carry buffer for `chain_binomial::step_one`
+    /// and PGAS density/gradient evaluation. Empty when the model has no
+    /// `@ deterministic(...)` transitions.
+    pub fn initial_determ_carry(&self) -> Vec<f64> {
+        if self.has_deterministic_transitions {
+            vec![crate::chain_binomial::DETERM_CARRY_INIT; self.model.transitions.len()]
+        } else {
+            Vec::new()
+        }
     }
 
     /// Names of all declared `JointGamma` correlated noise processes in this model.

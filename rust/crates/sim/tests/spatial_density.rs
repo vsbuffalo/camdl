@@ -257,7 +257,7 @@ fn test_density_seir_spatial_5_vignette_regression() {
         let counts_before = &rec.counts_before;
 
         let td = log_transition_density_substep(
-            &compiled, counts_before, &rec.flows, &rec.gammas, &params, t, dt, None,
+            &compiled, counts_before, &rec.flows, &rec.gammas, &mut [], &params, t, dt, None,
         ).unwrap();
 
         if !td.is_finite() {
@@ -346,7 +346,7 @@ fn test_density_downstream_multi_seed() {
             let rec = &trajectory.substeps[s];
             let counts_before = &rec.counts_before;
             let td = log_transition_density_substep(
-                &compiled, counts_before, &rec.flows, &rec.gammas, &params, t, dt, None,
+                &compiled, counts_before, &rec.flows, &rec.gammas, &mut [], &params, t, dt, None,
             ).unwrap();
             if !td.is_finite() {
                 if n_inf == 0 {
@@ -443,7 +443,7 @@ fn test_step_one_zero_infection_flow() {
         let mut flows = vec![0u64; n_tr];
         scratch.gamma_used.clear();
         sim::effects::split_due_batch(&compiled, plan.batch_ending_substep(step as u64), &mut scratch.effect_batch);
-        step_one(&compiled, &mut counts, &mut flows, &mut real, &params, step as f64, 1.0, None, &mut rng, &mut scratch).unwrap();
+        step_one(&compiled, &mut counts, &mut flows, &mut [], &mut real, &params, step as f64, 1.0, None, &mut rng, &mut scratch).unwrap();
 
         if flows[inf_p5_idx] > 0 {
             eprintln!("  STEP {}: infection_p5 has {} flows but I_p5 was {}",

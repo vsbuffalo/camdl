@@ -1545,6 +1545,7 @@ pub fn log_transition_density_substep(
     counts_before: &[i64],
     flows: &[u64],
     gammas: &[f64],
+    determ_carry: &mut [f64],
     params: &[f64],
     t: f64,
     dt: f64,
@@ -1556,6 +1557,12 @@ pub fn log_transition_density_substep(
     refuse_joint_gamma_in_pgas(model)?;
     let n_int = model.int_local_to_global.len();
     let n_tr = model.model.transitions.len();
+    if model.has_deterministic_transitions && determ_carry.len() != n_tr {
+        return Err(SimError::Validation(format!(
+            "log_transition_density_substep: determ_carry length {} != {n_tr} transitions",
+            determ_carry.len(),
+        )));
+    }
 
     // Set up evaluation context (same as step_one)
     let mut int_s = IntState::new(n_int);
@@ -1610,21 +1617,32 @@ pub fn log_transition_density_substep(
         }
 
         // A sole-exit deterministic source member is a point mass.
-        // `step_one` records `count = clamp(round(rate*dt), 0, n_src)`, so its
-        // density is 0 (log 1) iff the recorded flow matches, else -inf. Mark it
-        // handled here (so it is not re-scored by the ungrouped Poisson loop
-        // below, which lacks the n_src cap) and validate the exact count.
-        // `compute_source_group_probs` skips deterministic members (they never
-        // enter the competing-risk split); because a source that mixes a
-        // deterministic exit with another exit is rejected upstream
+        // `step_one` advances its fractional carry via `deterministic_step_count`
+        // (capped at `n_src`), so its density is 0 (log 1) iff the recorded flow
+        // matches, else -inf. Mark it handled here (so it is not re-scored by the
+        // ungrouped Poisson loop below, which lacks the n_src cap) and validate
+        // the exact count. `compute_source_group_probs` skips deterministic
+        // members (they never enter the competing-risk split); because a source
+        // that mixes a deterministic exit with another exit is rejected upstream
         // (`CompiledModel::validate_deterministic_source_exits`), a
         // deterministic member here is always the group's only exit. No-op for
         // deterministic-free groups.
         for &tr_idx in group {
             if is_determ[tr_idx] {
-                let expected = ((propensities[tr_idx] * dt).round() as i64).clamp(0, n_src) as u64;
-                if flows[tr_idx] != expected {
-                    return Ok(f64::NEG_INFINITY);
+                let rate = propensities[tr_idx];
+                if rate <= RATE_EPSILON {
+                    if flows[tr_idx] != 0 {
+                        return Ok(f64::NEG_INFINITY);
+                    }
+                } else {
+                    let (expected, next_carry) =
+                        crate::chain_binomial::deterministic_step_count(
+                            determ_carry[tr_idx], rate, dt, Some(n_src),
+                        );
+                    if flows[tr_idx] != expected {
+                        return Ok(f64::NEG_INFINITY);
+                    }
+                    determ_carry[tr_idx] = next_carry;
                 }
                 handled[tr_idx] = true;
             }
@@ -1690,12 +1708,21 @@ pub fn log_transition_density_substep(
 
     // Ungrouped / inflow transitions: Poisson density (or deterministic exact-count check).
     for (i, &rate) in propensities.iter().enumerate() {
-        if handled[i] || rate <= RATE_EPSILON { continue; }
-        let mean = rate * dt;
-        if is_determ[i] {
-            if flows[i] != mean.round() as u64 {
+        if handled[i] { continue; }
+        if rate <= RATE_EPSILON {
+            if is_determ[i] && flows[i] != 0 {
                 return Ok(f64::NEG_INFINITY);
             }
+            continue;
+        }
+        let mean = rate * dt;
+        if is_determ[i] {
+            let (expected, next_carry) =
+                crate::chain_binomial::deterministic_step_count(determ_carry[i], rate, dt, None);
+            if flows[i] != expected {
+                return Ok(f64::NEG_INFINITY);
+            }
+            determ_carry[i] = next_carry;
         } else if let Some(d_idx) = model.transition_noise_driver[i] {
             let eff_mean = mean * gammas[d_idx];
             if !eff_mean.is_finite() || (eff_mean <= 0.0 && flows[i] > 0) {
@@ -1906,6 +1933,7 @@ pub fn complete_data_loglik(
     // interval and reset per-stream.
     let mut cum_flows = vec![0u64; n_tr];
     let mut acc = vec![0u64; obs_model.n_interval_streams()];
+    let mut determ_carry = model.initial_determ_carry();
     let t_start = model.model.simulation.t_start;
     // Tiling invariant (debug): the realized (t0, dt_substep) records partition
     // the run contiguously, each duration in (0, dt]. The consumers read time
@@ -1958,7 +1986,8 @@ pub fn complete_data_loglik(
 
         // Transition density
         let td = log_transition_density_substep(
-            model, counts_before, &rec.flows, &rec.gammas, params, t, dt_s, per_eval,
+            model, counts_before, &rec.flows, &rec.gammas, &mut determ_carry,
+            params, t, dt_s, per_eval,
         )?;
         if !td.is_finite() {
             log::debug!("complete_data_loglik: -inf transition density at substep {} (t={:.1})", s, t);
@@ -2266,21 +2295,28 @@ pub fn simulate_reference_on_grid(
     // RealState so rates that couple to a real compartment see 0. For real-free
     // models (n_real == 0) this is empty.
     let mut real = crate::state::RealState::new(model.real_local_to_global.len());
+    let mut determ_carry = model.initial_determ_carry();
 
     for (s, &(t0, dt_s)) in grid.iter().enumerate() {
         let mut flows = vec![0u64; n_tr];
         scratch.gamma_used.clear();
 
         let counts_before = counts.clone();
+        let mut carry_before = if cfg!(debug_assertions) {
+            determ_carry.clone()
+        } else {
+            Vec::new()
+        };
         // Populate the due batch step_one applies: the plan's batch for step s + 1.
         fill_producer_batch(model, plan, s, &mut scratch.effect_batch);
-        step_one(model, &mut counts, &mut flows, &mut real, params, t0, dt_s, staged, rng, &mut scratch)?;
+        step_one(model, &mut counts, &mut flows, &mut determ_carry, &mut real, params, t0, dt_s, staged, rng, &mut scratch)?;
 
         // Verify: density evaluation of this record won't produce k > n.
         // This catches state/flow mismatches before they cause -inf later.
         if cfg!(debug_assertions) {
             let verify_td = log_transition_density_substep(
-                model, &counts_before, &flows, &scratch.gamma_used, params, t0, dt_s, per_eval,
+                model, &counts_before, &flows, &scratch.gamma_used, &mut carry_before,
+                params, t0, dt_s, per_eval,
             );
             if let Ok(td) = verify_td {
                 debug_assert!(td.is_finite(),
@@ -2504,6 +2540,10 @@ pub struct ReferenceBaseline {
     /// Per-interval-stream accumulator entering each substep. Companion to
     /// [`Self::cum_at`]; see there.
     acc_at: Vec<Vec<u64>>,
+    /// Per-transition deterministic fractional carry entering each substep
+    /// (empty inner vectors when the model has no `@ deterministic(...)`
+    /// transitions). Companion to [`Self::cum_at`] and [`Self::acc_at`].
+    carry_at: Vec<Vec<f64>>,
 }
 
 impl ReferenceBaseline {
@@ -2538,17 +2578,20 @@ pub fn reference_baseline(
     let mut obs_ll = vec![0.0; n_substeps];
     let mut cum_flows = vec![0u64; n_tr];
     let mut acc = vec![0u64; obs_model.n_interval_streams()];
+    let mut determ_carry = model.initial_determ_carry();
 
     let mut cum_at = Vec::with_capacity(n_substeps);
     let mut acc_at = Vec::with_capacity(n_substeps);
+    let mut carry_at = Vec::with_capacity(n_substeps);
 
     for (t, rec) in reference.substeps.iter().enumerate() {
         // Entering `t`: the state a splice at `t` must match to be a no-op.
         cum_at.push(cum_flows.clone());
         acc_at.push(acc.clone());
+        carry_at.push(determ_carry.clone());
 
         td[t] = log_transition_density_substep(
-            model, &rec.counts_before, &rec.flows, &rec.gammas, params,
+            model, &rec.counts_before, &rec.flows, &rec.gammas, &mut determ_carry, params,
             rec.t0, rec.dt_substep, per_eval,
         )?;
         fold_gamma_multiplier_log_density_substep(
@@ -2566,7 +2609,7 @@ pub fn reference_baseline(
             obs_model.reset_due_acc(obs_idx, &mut acc);
         }
     }
-    Ok(ReferenceBaseline { td, gamma, obs_ll, cum_at, acc_at })
+    Ok(ReferenceBaseline { td, gamma, obs_ll, cum_at, acc_at, carry_at })
 }
 
 /// `log S_j − log S_ref` for a candidate ancestor whose splice shifts the
@@ -2658,20 +2701,23 @@ pub fn splice_log_ratio(
     offset: &[i64],
     cum_seed: &[u64],
     acc_seed: &[u64],
+    carry_seed: &[f64],
 ) -> Result<f64, SimError> {
     // Keeping the current ancestry is the identity move: every term is its own
     // baseline. Short-circuit it exactly, without arithmetic.
     //
     // A zero compartment offset is not sufficient. Two particles can
     // agree on compartment counts and disagree on the partly-filled interval
-    // bin they carry into `substep` — routine immediately after a resample
-    // duplicates particles — and the observation closing that bin then scores
-    // a different total. The identity holds only if the accumulator seeds also
+    // bin (or deterministic fractional carry) they carry into `substep` —
+    // routine immediately after a resample duplicates particles — and the
+    // observation closing that bin or a later deterministic step then scores
+    // differently. The identity holds only if all accumulator seeds also
     // match the baseline's own state entering `substep`; otherwise fall
     // through and let the walk charge the difference.
     if offset.iter().all(|&d| d == 0)
         && cum_seed == baseline.cum_at[substep].as_slice()
         && acc_seed == baseline.acc_at[substep].as_slice()
+        && carry_seed == baseline.carry_at[substep].as_slice()
     {
         return Ok(0.0);
     }
@@ -2679,6 +2725,7 @@ pub fn splice_log_ratio(
     let n_comp = offset.len();
     let mut cum_flows = cum_seed.to_vec();
     let mut acc = acc_seed.to_vec();
+    let mut determ_carry = carry_seed.to_vec();
     let mut shifted_before = vec![0i64; n_comp];
     let mut shifted_after = vec![0i64; n_comp];
     let real_s = RealState::new(model.real_local_to_global.len());
@@ -2693,13 +2740,24 @@ pub fn splice_log_ratio(
 
         if t > substep {
             let td = log_transition_density_substep(
-                model, &shifted_before, &rec.flows, &rec.gammas, params,
+                model, &shifted_before, &rec.flows, &rec.gammas, &mut determ_carry, params,
                 rec.t0, rec.dt_substep, per_eval,
             )?;
             if !td.is_finite() {
                 return Ok(f64::NEG_INFINITY);
             }
             total += td - baseline.td[t];
+        } else if model.has_deterministic_transitions {
+            // Advance deterministic carry across substep `substep` without
+            // adding `td - baseline.td[substep]` (that factor is already in the
+            // ancestor proposal weight).
+            let td = log_transition_density_substep(
+                model, &shifted_before, &rec.flows, &rec.gammas, &mut determ_carry, params,
+                rec.t0, rec.dt_substep, per_eval,
+            )?;
+            if !td.is_finite() {
+                return Ok(f64::NEG_INFINITY);
+            }
         }
 
         // The gamma multipliers, at every t from `substep` on — including
@@ -2803,6 +2861,7 @@ pub fn fill_ancestor_log_weights(
     ancestor_log_w: &mut [f64],
     model: &CompiledModel,
     prev_counts_for_ancestor: &[Vec<i64>],
+    prev_carry_for_ancestor: &[Vec<f64>],
     ref_flows: &[u64],
     ref_gammas: &[f64],
     log_weights: &[f64],
@@ -2819,9 +2878,13 @@ pub fn fill_ancestor_log_weights(
         .enumerate()
         .map(|(j, slot)| {
             // Ancestor states are the pre-resample ensemble.
+            let mut carry = prev_carry_for_ancestor
+                .get(j)
+                .cloned()
+                .unwrap_or_default();
             let td = log_transition_density_substep(
-                model, &prev_counts_for_ancestor[j], ref_flows, ref_gammas, params, t, step_dt,
-                per_eval,
+                model, &prev_counts_for_ancestor[j], ref_flows, ref_gammas, &mut carry,
+                params, t, step_dt, per_eval,
             )?;
             // Eq (17): log w̃_j = log w_{s-1}^j + log f_θ(x'_s | x_{s-1}^j).
             *slot = log_weights[j] + td;
@@ -2972,6 +3035,12 @@ pub fn csmc_as(
     let mut acc: Vec<Vec<u64>> = (0..n_particles)
         .map(|_| vec![0u64; n_acc])
         .collect();
+    // Per-particle deterministic fractional carries (empty inner vecs when the
+    // model has no `@ deterministic(...)` transitions). Travels with the
+    // particle at resampling and ancestor re-anchoring just like `acc`.
+    let mut determ_carry: Vec<Vec<f64>> = (0..n_particles)
+        .map(|_| model.initial_determ_carry())
+        .collect();
 
     // Store initial counts per particle before propagation (for traceback).
     // Needed because under a random `init {}` law each free particle draws its
@@ -3013,6 +3082,7 @@ pub fn csmc_as(
 
     // Previous states (for ancestor sampling: need state before propagation)
     let mut prev_counts: Vec<Vec<i64>> = counts.clone();
+    let mut prev_carry: Vec<Vec<f64>> = determ_carry.clone();
 
     // Diagnostic: count substeps where ancestor sampling is degenerate
     // (no particle can reach the reference state → reference stays self-connected)
@@ -3105,17 +3175,22 @@ pub fn csmc_as(
         // With ancestor sampling disabled these snapshots have no consumer, so
         // they are skipped along with the density pass; empty vectors are never
         // read (the AS branch below is unreachable).
-        let (prev_counts_for_ancestor, prev_cum_flows_for_ancestor, prev_acc_for_ancestor):
-            (Vec<Vec<i64>>, Vec<Vec<u64>>, Vec<Vec<u64>>) = if ancestor_sampling {
-            // The interval accumulators must be snapshotted here, in the
-            // same index space as `prev_counts_for_ancestor`. `ref_ancestor` indexes
-            // the pre-resample ensemble, while `cum_flows`/`acc` are permuted by the
-            // resample below — reading `cum_flows[ref_ancestor]` after it would be
-            // an index-space bug that silently pairs one particle's state with
-            // another's accumulated flows.
-            (counts.clone(), cum_flows.clone(), acc.clone())
+        let (
+            prev_counts_for_ancestor,
+            prev_cum_flows_for_ancestor,
+            prev_acc_for_ancestor,
+            prev_carry_for_ancestor,
+        ): (Vec<Vec<i64>>, Vec<Vec<u64>>, Vec<Vec<u64>>, Vec<Vec<f64>>) = if ancestor_sampling {
+            // The interval accumulators and deterministic carries must be
+            // snapshotted here, in the same index space as
+            // `prev_counts_for_ancestor`. `ref_ancestor` indexes the
+            // pre-resample ensemble, while `cum_flows`/`acc`/`determ_carry` are
+            // permuted by the resample below — reading `[ref_ancestor]` after
+            // it would silently pair one particle's state with another's
+            // accumulators.
+            (counts.clone(), cum_flows.clone(), acc.clone(), determ_carry.clone())
         } else {
-            (Vec::new(), Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new())
         };
 
         // ── 1. Resample free particles (ancestor selection from prev weights) ──
@@ -3146,16 +3221,19 @@ pub fn csmc_as(
             // exactly the `cum_flows` resampling (reference kept, free particles
             // take their ancestor's bins).
             let mut new_acc = Vec::with_capacity(n_particles);
+            let mut new_carry = Vec::with_capacity(n_particles);
             // No `j == j_ref` arm: `indices[j_ref] == j_ref` by construction, so
             // the reference keeps itself through the ordinary path.
             for j in 0..n_particles {
                 new_counts.push(counts[indices[j]].clone());
                 new_cum_flows.push(cum_flows[indices[j]].clone());
                 new_acc.push(acc[indices[j]].clone());
+                new_carry.push(determ_carry[indices[j]].clone());
             }
             counts = new_counts;
             cum_flows = new_cum_flows;
             acc = new_acc;
+            determ_carry = new_carry;
             n_resampled += 1;
             indices
         };
@@ -3163,6 +3241,7 @@ pub fn csmc_as(
         // Save pre-propagation states for ancestor sampling
         for j in 0..n_particles {
             prev_counts[j].copy_from_slice(&counts[j]);
+            prev_carry[j].copy_from_slice(&determ_carry[j]);
         }
 
         // ── 2. Propagate free particles (parallel) ──
@@ -3174,12 +3253,13 @@ pub fn csmc_as(
         // gate (`tests/gate_pgas_thread_invariance.rs`).
         let prop_results: Vec<Result<(), SimError>> = counts.par_iter_mut()
             .zip(substep_flows.par_iter_mut())
+            .zip(determ_carry.par_iter_mut())
             .zip(particle_reals.par_iter_mut())
             .zip(rngs.par_iter_mut())
             .zip(scratches.par_iter_mut())
             .zip(substep_gammas.par_iter_mut())
             .enumerate()
-            .map(|(j, (((((cnt, flows), real), rng), scratch), gammas))| {
+            .map(|(j, ((((((cnt, flows), carry), real), rng), scratch), gammas))| {
                 if j == j_ref { return Ok(()); }
                 // Reset substep flows
                 for f in flows.iter_mut() { *f = 0; }
@@ -3190,7 +3270,7 @@ pub fn csmc_as(
                 // the (clamped) reference fire identically.
                 fill_producer_batch(model, plan, s, &mut scratch.effect_batch);
                 step_one(
-                    model, cnt, flows, real,
+                    model, cnt, flows, carry, real,
                     // `step_dt` is the realized substep (clipped under Exact).
                     // `staged`: staged once for this sweep, threaded in.
                     params, t, step_dt, staged, rng, scratch,
@@ -3253,6 +3333,7 @@ pub fn csmc_as(
                 &mut ancestor_log_w,
                 model,
                 &prev_counts_for_ancestor,
+                &prev_carry_for_ancestor,
                 &ref_rec.flows,
                 &ref_rec.gammas,
                 &log_weights,
@@ -3321,6 +3402,7 @@ pub fn csmc_as(
                     &offset_of(&prev_counts_for_ancestor[proposed]),
                     &prev_cum_flows_for_ancestor[proposed],
                     &prev_acc_for_ancestor[proposed],
+                    &prev_carry_for_ancestor[proposed],
                 )?;
                 // The current ancestry's own suffix ratio. Exactly zero — and
                 // free — until some earlier splice this sweep has already
@@ -3331,6 +3413,7 @@ pub fn csmc_as(
                     &offset_of(&prev_counts[j_ref]),
                     &cum_flows[j_ref],
                     &acc[j_ref],
+                    &prev_carry[j_ref],
                 )?;
                 let accept = if log_s_prop == f64::NEG_INFINITY {
                     n_as_refused_inadmissible += 1;
@@ -3376,6 +3459,7 @@ pub fn csmc_as(
             // lineage, which is exactly the constant-offset shift.
             if ref_ancestor != j_ref {
                 prev_counts[j_ref].copy_from_slice(&prev_counts_for_ancestor[ref_ancestor]);
+                prev_carry[j_ref].copy_from_slice(&prev_carry_for_ancestor[ref_ancestor]);
                 // The flow accumulators are part of the extended state
                 // for an Interval (incidence) stream — the observation closing a
                 // bin scores flows summed since the bin opened. The reference
@@ -3398,6 +3482,24 @@ pub fn csmc_as(
             let mut step_ancestors = substep_ancestors;
             step_ancestors[j_ref] = ref_ancestor;
             ancestors.push(step_ancestors);
+        }
+
+        // Advance the reference slot's deterministic fractional carry across
+        // substep `s` from its (possibly re-anchored) pre-step state so the
+        // next substep sees the exact post-step carry.
+        if model.has_deterministic_transitions {
+            determ_carry[j_ref].copy_from_slice(&prev_carry[j_ref]);
+            let _ = log_transition_density_substep(
+                model,
+                &prev_counts[j_ref],
+                &ref_rec.flows,
+                &ref_rec.gammas,
+                &mut determ_carry[j_ref],
+                params,
+                t,
+                step_dt,
+                per_eval,
+            )?;
         }
 
         // Accumulate cumulative flows
@@ -3498,6 +3600,7 @@ pub fn csmc_as(
     // which a shortened exact substep would violate.
     if cfg!(debug_assertions) {
         let mut prev_end = t_start;
+        let mut verify_carry = model.initial_determ_carry();
         for (s, rec) in trajectory_substeps.iter().enumerate() {
             debug_assert!(rec.dt_substep > 0.0 && rec.dt_substep <= dt + 1e-9,
                 "traceback substep {s}: dt_substep {} not in (0, dt={dt}]", rec.dt_substep);
@@ -3506,7 +3609,8 @@ pub fn csmc_as(
             prev_end = rec.t0 + rec.dt_substep;
             let t = rec.t0;
             let verify_td = log_transition_density_substep(
-                model, &rec.counts_before, &rec.flows, &rec.gammas, params, t, rec.dt_substep, per_eval,
+                model, &rec.counts_before, &rec.flows, &rec.gammas, &mut verify_carry,
+                params, t, rec.dt_substep, per_eval,
             );
             if let Ok(td) = verify_td {
                 debug_assert!(td.is_finite(),

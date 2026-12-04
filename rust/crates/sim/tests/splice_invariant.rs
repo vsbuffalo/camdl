@@ -180,7 +180,7 @@ fn splice_is_byte_identical_to_the_continuous_tail() {
         &head_cfg,
         None,
         None,
-        Resume { start: None, capture_final_rng: Some(&mut captured) },
+        Resume { start: None, capture_final_rng: Some(&mut captured), capture_final_determ_carry: None },
     )
     .unwrap();
 
@@ -197,6 +197,7 @@ fn splice_is_byte_identical_to_the_continuous_tail() {
         int_s: state_at_tstar.int_state.clone(),
         real_s: state_at_tstar.real_state.clone(),
         rng: Some(captured),
+        determ_carry: None,
     };
     let tail_cfg = ChainBinomialConfig { t_start: T_STAR, t_end: T_END, dt: 1.0, binomial: sim::rng::BinomialAlgorithm::Btpe };
     let traj_tail = run_chain_binomial_with_observer(
@@ -206,7 +207,7 @@ fn splice_is_byte_identical_to_the_continuous_tail() {
         &tail_cfg,
         None,
         None,
-        Resume { start: Some(&start), capture_final_rng: None },
+        Resume { start: Some(&start), capture_final_rng: None, capture_final_determ_carry: None },
     )
     .unwrap();
 
@@ -310,7 +311,7 @@ fn resume_default_is_byte_identical_to_the_plain_wrapper() {
 fn off_grid_resume_time_is_rejected() {
     let (model, params) = sir_model(ints(T_END as u64), T_END);
     let (int_s, real_s) = model.initial_state_mean(&params).unwrap();
-    let start = StartState { int_s, real_s, rng: None };
+    let start = StartState { int_s, real_s, rng: None, determ_carry: None };
 
     // T* = 10.5 lands between the integer output emits.
     let cfg = ChainBinomialConfig { t_start: 10.5, t_end: T_END, dt: 1.0, binomial: sim::rng::BinomialAlgorithm::Btpe };
@@ -321,7 +322,7 @@ fn off_grid_resume_time_is_rejected() {
         &cfg,
         None,
         None,
-        Resume { start: Some(&start), capture_final_rng: None },
+        Resume { start: Some(&start), capture_final_rng: None, capture_final_determ_carry: None },
     )
     .expect_err("an off-grid resume time must be rejected");
     let msg = format!("{err:?}");
@@ -351,7 +352,7 @@ fn reactive_model_resume_is_rejected() {
     let compiled = CompiledModel::new(model).expect("compile reactive golden");
     let params = compiled.default_params.clone();
     let (int_s, real_s) = compiled.initial_state_mean(&params).unwrap();
-    let start = StartState { int_s, real_s, rng: None };
+    let start = StartState { int_s, real_s, rng: None, determ_carry: None };
 
     let cfg = ChainBinomialConfig { t_start: 0.0, t_end: 365.0, dt: 1.0, binomial: sim::rng::BinomialAlgorithm::Btpe };
     let err = run_chain_binomial_with_observer(
@@ -361,7 +362,7 @@ fn reactive_model_resume_is_rejected() {
         &cfg,
         None,
         None,
-        Resume { start: Some(&start), capture_final_rng: None },
+        Resume { start: Some(&start), capture_final_rng: None, capture_final_determ_carry: None },
     )
     .expect_err("a reactive model must be rejected at the start-from-state seam");
     let msg = format!("{err:?}");
@@ -398,7 +399,7 @@ fn splice_above_8192_is_byte_identical_to_the_continuous_tail() {
         &head_cfg,
         None,
         None,
-        Resume { start: None, capture_final_rng: Some(&mut captured) },
+        Resume { start: None, capture_final_rng: Some(&mut captured), capture_final_determ_carry: None },
     )
     .unwrap();
     let at_tstar = traj_head.snapshots.last().expect("head trajectory is non-empty");
@@ -409,6 +410,7 @@ fn splice_above_8192_is_byte_identical_to_the_continuous_tail() {
         int_s: at_tstar.int_state.clone(),
         real_s: at_tstar.real_state.clone(),
         rng: Some(captured),
+        determ_carry: None,
     };
     let tail_cfg = ChainBinomialConfig { t_start: T_STAR_BIG, t_end: T_END_BIG, dt: DT, binomial: sim::rng::BinomialAlgorithm::Btpe };
     let traj_tail = run_chain_binomial_with_observer(
@@ -418,7 +420,7 @@ fn splice_above_8192_is_byte_identical_to_the_continuous_tail() {
         &tail_cfg,
         None,
         None,
-        Resume { start: Some(&start), capture_final_rng: None },
+        Resume { start: Some(&start), capture_final_rng: None, capture_final_determ_carry: None },
     )
     .expect("an on-grid T* above 8192 must resume");
     assert_eq!(traj_tail.snapshots[0].t, T_STAR_BIG, "the resumed run's first row is T*");
@@ -455,7 +457,7 @@ fn off_grid_resume_above_8192_is_rejected_naming_the_neighbours() {
     let out: Vec<f64> = (0..=33).map(|k| 8000.0 + 7.0 * k as f64).collect();
     let (model, params) = sir_model_at(8000.0, [8100.0, 8210.0], out, 8231.0);
     let (int_s, real_s) = model.initial_state_mean(&params).unwrap();
-    let start = StartState { int_s, real_s, rng: None };
+    let start = StartState { int_s, real_s, rng: None, determ_carry: None };
     let cfg = ChainBinomialConfig { t_start: 8197.0, t_end: 8231.0, dt: 0.25, binomial: sim::rng::BinomialAlgorithm::Btpe };
     let err = run_chain_binomial_with_observer(
         &model,
@@ -464,7 +466,7 @@ fn off_grid_resume_above_8192_is_rejected_naming_the_neighbours() {
         &cfg,
         None,
         None,
-        Resume { start: Some(&start), capture_final_rng: None },
+        Resume { start: Some(&start), capture_final_rng: None, capture_final_determ_carry: None },
     )
     .expect_err("an off-grid resume time must be rejected");
     let msg = format!("{err:?}");
@@ -490,7 +492,7 @@ fn a_fork_at_an_effect_instant_does_not_fire_it_twice() {
         &ChainBinomialConfig { t_start: 0.0, t_end: T_STAR, dt: 1.0, binomial: sim::rng::BinomialAlgorithm::Btpe },
         None,
         None,
-        Resume { start: None, capture_final_rng: Some(&mut captured) },
+        Resume { start: None, capture_final_rng: Some(&mut captured), capture_final_determ_carry: None },
     )
     .unwrap();
     let at_tstar = traj_head.snapshots.last().unwrap();
@@ -499,6 +501,7 @@ fn a_fork_at_an_effect_instant_does_not_fire_it_twice() {
         int_s: at_tstar.int_state.clone(),
         real_s: at_tstar.real_state.clone(),
         rng: Some(captured),
+        determ_carry: None,
     };
     let traj_tail = run_chain_binomial_with_observer(
         &tail_model,
@@ -507,7 +510,7 @@ fn a_fork_at_an_effect_instant_does_not_fire_it_twice() {
         &ChainBinomialConfig { t_start: T_STAR, t_end: T_END, dt: 1.0, binomial: sim::rng::BinomialAlgorithm::Btpe },
         None,
         None,
-        Resume { start: Some(&start), capture_final_rng: None },
+        Resume { start: Some(&start), capture_final_rng: None, capture_final_determ_carry: None },
     )
     .unwrap();
     let (full_model, full_params) = model_at(ints(T_END as u64), T_END);

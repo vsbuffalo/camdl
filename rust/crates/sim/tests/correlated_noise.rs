@@ -526,6 +526,7 @@ fn identity_allocation_matches_independent_gamma_and_zero_off_diag() {
             &ind_model,
             &mut ci,
             &mut fi,
+            &mut [],
             &mut real,
             &[],
             0.0,
@@ -539,6 +540,7 @@ fn identity_allocation_matches_independent_gamma_and_zero_off_diag() {
             &joint_model,
             &mut cj,
             &mut fj,
+            &mut [],
             &mut real,
             &[],
             0.0,
@@ -582,6 +584,7 @@ fn single_common_component_bit_identical_multipliers() {
             &model,
             &mut counts,
             &mut flows,
+            &mut [],
             &mut real,
             &params,
             0.0,
@@ -629,6 +632,7 @@ fn london_3age_partial_sharing_covariance_correlation_and_ks() {
             &model,
             &mut counts,
             &mut flows,
+            &mut [],
             &mut real,
             &params,
             0.0,
@@ -689,6 +693,7 @@ fn independent_increments_across_consecutive_substeps() {
             &model,
             &mut counts,
             &mut flows,
+            &mut [],
             &mut real,
             &params,
             0.0,
@@ -705,6 +710,7 @@ fn independent_increments_across_consecutive_substeps() {
             &model,
             &mut counts,
             &mut flows,
+            &mut [],
             &mut real,
             &params,
             0.2,
@@ -758,6 +764,7 @@ fn unequal_substeps_additivity_matches_single_step() {
             &model,
             &mut c,
             &mut f,
+            &mut [],
             &mut real,
             &params,
             0.0,
@@ -772,6 +779,7 @@ fn unequal_substeps_additivity_matches_single_step() {
             &model,
             &mut c,
             &mut f,
+            &mut [],
             &mut real,
             &params,
             dt1,
@@ -791,6 +799,7 @@ fn unequal_substeps_additivity_matches_single_step() {
             &model,
             &mut c2,
             &mut f2,
+            &mut [],
             &mut real,
             &params,
             0.0,
@@ -834,6 +843,7 @@ fn zero_intensity_zero_fraction_and_inactive_column_consume_zero_rng() {
         &m_zero_q,
         &mut counts,
         &mut flows,
+        &mut [],
         &mut real,
         &p_zero_q,
         0.0,
@@ -889,6 +899,7 @@ fn zero_intensity_zero_fraction_and_inactive_column_consume_zero_rng() {
         &cm_extra,
         &mut c1,
         &mut f1,
+        &mut [],
         &mut real,
         &cm_extra.default_params,
         0.0,
@@ -902,6 +913,7 @@ fn zero_intensity_zero_fraction_and_inactive_column_consume_zero_rng() {
         &cm_single,
         &mut c2,
         &mut f2,
+        &mut [],
         &mut real,
         &cm_single.default_params,
         0.0,
@@ -1423,7 +1435,7 @@ fn capability_refusals_gillespie_ode_and_all_pgas_entry_points() {
     let gammas = vec![1.0, 1.0, 1.0];
     let params = cm.default_params.clone();
 
-    let e1 = log_transition_density_substep(&cm, &counts, &flows, &gammas, &params, 0.0, 0.5, None)
+    let e1 = log_transition_density_substep(&cm, &counts, &flows, &gammas, &mut [], &params, 0.0, 0.5, None)
         .expect_err("log_transition_density_substep must refuse JointGamma");
     assert!(
         matches!(e1, SimError::Validation(ref msg) if msg.contains("env")),
@@ -1441,7 +1453,7 @@ fn capability_refusals_gillespie_ode_and_all_pgas_entry_points() {
     );
 
     let e3 = log_transition_density_grad(
-        &cm, &counts, &flows, &gammas, &params, 0.0, 0.5, None, 0, &[],
+        &cm, &counts, &flows, &gammas, &mut [], &params, 0.0, 0.5, None, 0, &[],
     )
     .expect_err("log_transition_density_grad must refuse JointGamma");
     assert!(

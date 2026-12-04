@@ -94,6 +94,7 @@ impl ProcessModel for ChainBinomialProcess {
             &self.compiled,
             &mut state.counts,
             &mut state.flow_accumulators,
+            &mut state.determ_carry,
             &mut real,
             // `staged` holds per-eval bindings and validated JointGamma
             // allocations staged at the filter's θ-stable boundary (or `None`,
