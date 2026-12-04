@@ -317,11 +317,12 @@ pub(crate) fn rel_key(root: &Path, file: &Path) -> String {
 
 /// Renames `from` to `to` only when nothing is at `to`, failing with
 /// `AlreadyExists` otherwise. On macOS (`renamex_np` with `RENAME_EXCL`) and on
-/// Linux with glibc (`renameat2` with `RENAME_NOREPLACE`) the check and the
+/// Linux (`SYS_renameat2` with `RENAME_NOREPLACE`) the check and the
 /// rename are one system call, so a folder another process creates at `to`
-/// meanwhile is never replaced. Elsewhere, and on a filesystem that does not
-/// support the flag, `to` is checked first and then renamed onto, which leaves
-/// a window in which an empty directory created at `to` would be replaced.
+/// meanwhile is never replaced. Elsewhere, and on a filesystem or kernel that
+/// does not support the flag, `to` is checked first and then renamed onto,
+/// which leaves a window in which an empty directory created at `to` would be
+/// replaced.
 pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
     match rename_exclusive(from, to) {
         Some(r) => r,
@@ -336,7 +337,7 @@ pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// The platform's exclusive rename, or `None` where there is none or the
 /// filesystem refuses the flag.
-#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn rename_exclusive(from: &Path, to: &Path) -> Option<std::io::Result<()>> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -347,9 +348,22 @@ fn rename_exclusive(from: &Path, to: &Path) -> Option<std::io::Result<()>> {
     #[cfg(target_os = "macos")]
     let rc = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
     // SAFETY: as above; `AT_FDCWD` makes both paths relative to the working
-    // directory, as `rename` does.
+    // directory, as `rename` does. Invoking `SYS_renameat2` directly avoids
+    // linking against glibc's `renameat2` wrapper (added in glibc 2.28), so
+    // builds link on glibc 2.27 (Ubuntu 18.04) and musl; kernels older than
+    // 3.15 return `ENOSYS`, which falls through to the fallback below.
     #[cfg(target_os = "linux")]
-    let rc = unsafe { libc::renameat2(libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) };
+    let rc = unsafe {
+        const RENAME_NOREPLACE: libc::c_uint = 1;
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            f.as_ptr(),
+            libc::AT_FDCWD,
+            t.as_ptr(),
+            RENAME_NOREPLACE,
+        )
+    };
     if rc == 0 {
         return Some(Ok(()));
     }
@@ -360,7 +374,7 @@ fn rename_exclusive(from: &Path, to: &Path) -> Option<std::io::Result<()>> {
     }
 }
 
-#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn rename_exclusive(_from: &Path, _to: &Path) -> Option<std::io::Result<()>> {
     None
 }
