@@ -7023,6 +7023,16 @@ let resolve_lineage (ctx : context) (tr : Ast.transition_decl)
    hyper_erlang weight check (E225) uses: wide enough for the rounding in
    `0.7 + 0.2 + 0.1` (0.9999999999999999) or `1/3` three times, far below any
    weight a model would write on purpose. *)
+(* Format a float for diagnostics with platform-independent NaN/Inf spelling.
+   On x86_64 Linux, SSE2 operations such as `0.0 *. (1.0 /. 0.0)` produce a
+   negative-signed quiet NaN that glibc `printf("%g")` renders as `"-nan"`,
+   whereas macOS arm64 renders `"nan"`. *)
+let format_diag_float v =
+  if Float.is_nan v then "nan"
+  else if v = Float.infinity then "inf"
+  else if v = Float.neg_infinity then "-inf"
+  else Printf.sprintf "%g" v
+
 let branch_weight_tolerance = 1e-9
 
 (* A destination split `X --> { A : w_A, B : w_B } @ r` emits one
@@ -7067,8 +7077,8 @@ let check_branch_weights ctx (tr : transition_decl) =
         | (_, Some w) -> w < 0.0 || w > 1.0 | _ -> false) consts in
     match non_finite, out_of_range with
     | Some (dst, w), _ ->
-      err (Printf.sprintf "the weight of `%s` is not a finite number (%g)"
-             dst (Option.get w))
+      err (Printf.sprintf "the weight of `%s` is not a finite number (%s)"
+             dst (format_diag_float (Option.get w)))
     | None, Some (dst, w) ->
       err (Printf.sprintf "the weight of `%s` is %.12g, outside [0, 1]"
              dst (Option.get w))
@@ -7618,8 +7628,8 @@ let expand_noise_processes ctx (resolved_tables : Ir.table list) : Ir.noise_proc
          | Some v when not (Float.is_finite v) || v < 0.0 ->
            Diagnostics.error ctx.diags ~code:"E396" ~loc
              ~message:(Printf.sprintf
-               "noise process '%s': constant `intensity` evaluates to %g (must be finite and >= 0)"
-               nd.ndname v)
+               "noise process '%s': constant `intensity` evaluates to %s (must be finite and >= 0)"
+               nd.ndname (format_diag_float v))
              ~hint:"use a non-negative finite intensity (dim T)"
              ()
          | _ -> ());
@@ -7760,8 +7770,8 @@ let expand_noise_processes ctx (resolved_tables : Ir.table list) : Ir.noise_proc
                          Diagnostics.error ctx.diags ~code:"E396" ~loc
                            ~message:(Printf.sprintf
                              "noise process '%s': allocation table '%s' cell [%s, %s] \
-                              evaluates to %g (must be finite and in [0, 1])"
-                             nd.ndname tname output_arr.(i) comp_levels.(s) v)
+                              evaluates to %s (must be finite and in [0, 1])"
+                             nd.ndname tname output_arr.(i) comp_levels.(s) (format_diag_float v))
                            ~hint:"every variance-allocation fraction must lie in [0, 1]"
                            ()
                        | _ -> ())
@@ -9558,7 +9568,7 @@ let check_prior_arg_values ctx ~loc ~qualify (ps : prior_spec) vals =
     List.find_opt (fun (_, v) -> not (Float.is_finite v)) vals in
   let problem = match non_finite with
     | Some (k, v) ->
-      Some (Printf.sprintf "argument '%s' is not a finite number (got %g)" k v)
+      Some (Printf.sprintf "argument '%s' is not a finite number (got %s)" k (format_diag_float v))
     | None -> validate_prior_values ps.ps_name vals
   in
   match problem with
@@ -10497,7 +10507,7 @@ let check_probability_args ctx ~(subject : string) ~(loc : Diagnostics.loc)
     in
     match const_value ctx pa.pa_expr with
     | Some v when not (Float.is_finite v) ->
-      err (Printf.sprintf "`%s` is not a finite number (%g)" pa.pa_arg v)
+      err (Printf.sprintf "`%s` is not a finite number (%s)" pa.pa_arg (format_diag_float v))
     | Some v when (if pa.pa_open then v <= 0.0 || v >= 1.0
                    else v < 0.0 || v > 1.0) ->
       err (Printf.sprintf "`%s` is %.12g, outside %s" pa.pa_arg v interval)
@@ -12400,7 +12410,7 @@ let check_forcing_lags ctx ~(time_functions : Ir.time_function list)
         let what =
           if Float.is_finite v then
             Printf.sprintf "is negative (%g %s)" v (Param_annot.unit_name ctx.time_unit)
-          else Printf.sprintf "is not a finite number (%g)" v
+          else Printf.sprintf "is not a finite number (%s)" (format_diag_float v)
         in
         once "E424"
           (Printf.sprintf
