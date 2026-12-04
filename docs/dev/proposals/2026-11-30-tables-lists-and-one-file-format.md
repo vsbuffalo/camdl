@@ -1,6 +1,6 @@
 ---
 date: 2026-11-30
-status: Decided 2026-12-01 — every design decision is made and recorded in section 9; not yet implemented
+status: Accepted (2026-12-01) — every design decision is made and recorded in section 9; not yet implemented
 area: DSL tables, event and intervention schedules, external data binding, IR table schema
 related:
   - 2026-06-10-observation-data-entry-dsl.md (implemented; its §6.2 defers binding tables by name to a follow-up, which this is)
