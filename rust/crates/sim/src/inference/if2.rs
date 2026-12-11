@@ -48,7 +48,7 @@ use crate::rng::StatefulRng;
 use crate::error::{PFDegenerateKind, SimError};
 use crate::schedule::Cursor;
 use super::degeneracy::{
-    check_pf_degeneracy, check_iteration_budget, window_substep_cost, pf_bail_error, DeathMask,
+    ESS_FLOOR, check_iteration_budget, window_substep_cost, pf_bail_error, DeathMask,
 };
 use super::traits::{ProcessModel, ObservationModel};
 use super::types::{ParticleState, normalize_log_weights, ess_from_log_weights, LOG_PROB_FLOOR, init_particle_rngs};
@@ -232,6 +232,16 @@ pub struct IF2IterResult {
     /// Subset of `n_dead_particles` caused specifically by
     /// `SimError::InvalidNoiseAllocation`.
     pub n_invalid_noise_particles: usize,
+    /// Assimilation windows in this iteration with `0 < ESS <= ESS_FLOOR`.
+    pub n_low_ess_windows: usize,
+    /// Assimilation windows in this iteration where every live particle had
+    /// non-finite (`−∞`) observation log-likelihood (`ESS == 0`, filtering
+    /// failure). IF2 continues without resampling through these windows and
+    /// omits them from `if2_perturbed_loglik`.
+    pub n_filtering_failures: usize,
+    /// Minimum effective sample size across assimilation windows in this
+    /// iteration (`f64::NAN` when there are no assimilation events).
+    pub min_ess: f64,
 }
 
 /// Per-parameter diagnostics for one IF2 iteration.
@@ -418,16 +428,9 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
     let mut iterations = Vec::with_capacity(config.n_iterations);
     let mut global_step: u64 = 0; // total filtering steps across all iterations
 
-    // ESS history for the (deterministic) degeneracy watchdog. The watchdog
-    // spans the entire IF2 run, not a single iteration: a pathological init
-    // that walks the cooling trajectory through a degeneracy region produces
-    // an ESS history that crosses iteration boundaries. Every assimilation
-    // event's ESS goes into one trace (across all iterations) so the K-window
-    // detector can fire as soon as the cumulative pattern is bad. `t0_if2` is
-    // a display-only diagnostic (how long a failed run took); it never gates
-    // the bail, which depends only on the ESS history and the substep budget.
+    // Display-only diagnostic timer for `AllParticlesDead` bail messages;
+    // never gates any decision.
     let t0_if2 = Instant::now();
-    let mut ess_history: Vec<f64> = Vec::with_capacity(config.n_iterations * n_obs);
 
     // Pre-allocate particle state, params, RNGs, and scratch buffers once.
     // States are re-drawn from each particle's θ at the start of every
@@ -562,12 +565,9 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
 
         let mut log_weights = vec![0.0_f64; n];
         let mut total_loglik = 0.0;
-        // Count observations whose ll_inc came back non-finite (all N particles hit an
-        // impossible-state likelihood — NegBin on μ=0 with y>0, a
-        // dimension failure, a zero-weight swarm during early
-        // perturbation). Skip those from the total instead of
-        // poisoning the rest of the iteration with -inf.
-        let mut n_skipped_obs: usize = 0;
+        let mut n_low_ess_windows: usize = 0;
+        let mut n_filtering_failures: usize = 0;
+        let mut min_ess = f64::INFINITY;
         let mut t = config.t_start;
 
         // Cumulative particle-substep count for the
@@ -741,6 +741,14 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
             // resampling call is skipped, and `deaths` persists until an actual
             // resampling step replaces dead particles.
             if assimilates {
+                // Every particle died from recoverable step errors: no valid
+                // state or parameter vector exists to carry forward.
+                if deaths.all_dead() {
+                    return Err(pf_bail_error(
+                        PFDegenerateKind::AllParticlesDead, obs_idx, t0_if2.elapsed().as_secs_f64(),
+                    ));
+                }
+
                 // Weight by observation likelihood — at the same θ that drove the
                 // step above. Dead particles receive −∞ weight directly.
                 for i in 0..n {
@@ -751,97 +759,9 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                     };
                 }
 
-                // Degeneracy check BEFORE weight normalization so an all-dead
-                // swarm reports `AllParticlesDead` cleanly rather than feeding
-                // all-`-inf` weights into diagnostics or resampling.
                 let ess_now = ess_from_log_weights(&log_weights);
-                ess_history.push(ess_now);
-                if let Some(kind) = check_pf_degeneracy(&ess_history, deaths.count(), n) {
-                    // Statistical pathology (ESS collapse / all dead) → PFDegenerate.
-                    // elapsed is a display-only diagnostic, never the bail trigger.
-                    return Err(super::degeneracy::pf_bail_error(
-                        kind, obs_idx, t0_if2.elapsed().as_secs_f64(),
-                    ));
-                }
-
-                // Per-parameter diagnostics (before resampling, using continuous weights):
-                //
-                // weighted_var_ratio: Var_w(θ_k) / Var(θ_k post-perturbation)
-                //   where Var_w uses normalized importance weights.
-                //   Measures selection pressure without resampling noise.
-                //
-                // q_k: effective SD / sd(θ_k before perturbation)
-                //   Perturbation-to-cloud width ratio.
-                //
-                // Dead particles and non-finite parameter entries are excluded
-                // explicitly: `0.0 * NaN == NaN` would otherwise poison the
-                // weighted moments.
-                {
-                    let weights = normalize_log_weights(&log_weights);
-
-                    for (pi, spec) in if2_params.iter().enumerate() {
-                        let mut n_valid = 0usize;
-                        let mut sum_u = 0.0_f64;
-                        let mut sum_w = 0.0_f64;
-                        let mut w_tot = 0.0_f64;
-                        for i in 0..n {
-                            if deaths.is_dead(i) { continue; }
-                            let v = particle_params[i][spec.index];
-                            if !v.is_finite() { continue; }
-                            n_valid += 1;
-                            sum_u += v;
-                            let w = weights[i];
-                            if w > 0.0 && w.is_finite() {
-                                sum_w += w * v;
-                                w_tot += w;
-                            }
-                        }
-
-                        // Unweighted variance (post-perturbation live cloud)
-                        let var_u = if n_valid > 0 {
-                            let nf = n_valid as f64;
-                            let mean_u = sum_u / nf;
-                            let mut sq = 0.0_f64;
-                            for i in 0..n {
-                                if deaths.is_dead(i) { continue; }
-                                let v = particle_params[i][spec.index];
-                                if !v.is_finite() { continue; }
-                                sq += (v - mean_u).powi(2);
-                            }
-                            sq / nf
-                        } else {
-                            0.0
-                        };
-
-                        // Weighted variance (what the weights "want" the cloud to look like)
-                        let var_w = if w_tot > 0.0 {
-                            let mean_w = sum_w / w_tot;
-                            let mut sq = 0.0_f64;
-                            for i in 0..n {
-                                if deaths.is_dead(i) { continue; }
-                                let v = particle_params[i][spec.index];
-                                if !v.is_finite() { continue; }
-                                let w = weights[i];
-                                if w > 0.0 && w.is_finite() {
-                                    sq += (w / w_tot) * (v - mean_w).powi(2);
-                                }
-                            }
-                            sq
-                        } else {
-                            0.0
-                        };
-
-                        let wvr = if var_u > 1e-30 { var_w / var_u } else { 1.0 };
-                        wvr_accum[pi] += wvr;
-
-                        // q_k: effective perturbation / cloud width
-                        let sd_u = var_u.sqrt();
-                        let eff_sd = diag_sds[pi] * cooling_now;
-                        let q = if sd_u > 1e-30 { eff_sd / sd_u } else { 0.0 };
-                        q_k_accum[pi] += q;
-
-                        diag_count[pi] += 1;
-                    }
+                if ess_now < min_ess {
+                    min_ess = ess_now;
                 }
 
                 // Log-likelihood increment. Under IC-free inference
@@ -851,34 +771,150 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                 // accumulated log-likelihood. See
                 // docs/dev/proposals/archive/pre-alpha/2026-04-18-ic-free-inference.md.
                 let ll_inc = log_sum_exp(&log_weights) - (n as f64).ln();
-                if !(config.skip_first_obs_from_loglik && Some(obs_idx) == first_observation_idx) {
-                    if ll_inc.is_finite() {
-                        total_loglik += ll_inc;
-                    } else {
-                        n_skipped_obs += 1;
-                    }
-                }
 
-                // Resample states and parameters jointly via double-buffer (no
-                // allocation), unless every weight is exactly equal: the
-                // swarm is then already uniformly weighted, and a resample
-                // would only add Monte Carlo variance and lose distinct
-                // parameter ancestors. Skipping it does not draw from the
-                // resampling stream, so every later resample in this iteration
-                // draws differently and the surviving parameter ancestry
-                // differs from a run that resampled here.
-                //
-                // Clear `deaths` ONLY after resampling has replaced dead slots
-                // with surviving live ancestors.
-                if !log_weights_all_equal(&log_weights) {
-                    let indices = systematic_resample(&log_weights, &mut resample_rng);
-                    for (i, &src) in indices.iter().enumerate() {
-                        states_buf[i].copy_from(&states[src]);
-                        params_buf[i].copy_from_slice(&particle_params[src]);
+                if !ll_inc.is_finite() {
+                    // Filtering failure (ESS == 0): every live particle scored
+                    // −∞ on the observation model. IF2 continues rather than
+                    // bailing (matching pomp's `mif2`, `src/pfilter.c:89-95,
+                    // 202-213`), because parameter perturbations regenerate
+                    // diversity and post-hoc `loglik_eval` scores the final
+                    // estimate independently.
+                    //
+                    // Never call `systematic_resample` here: its uniform
+                    // fallback would resample dead slots (`deaths`) with
+                    // invalid state and parameters. Leave live particles
+                    // untouched; if any particles died from step errors during
+                    // this window, replace ONLY those dead slots from
+                    // surviving live particles and clear `deaths`.
+                    n_filtering_failures += 1;
+                    if deaths.count() > 0 {
+                        let live_indices: Vec<usize> = (0..n).filter(|&i| !deaths.is_dead(i)).collect();
+                        let mut cursor = 0usize;
+                        for i in 0..n {
+                            let src = if deaths.is_dead(i) {
+                                let s = live_indices[cursor % live_indices.len()];
+                                cursor += 1;
+                                s
+                            } else {
+                                i
+                            };
+                            states_buf[i].copy_from(&states[src]);
+                            params_buf[i].copy_from_slice(&particle_params[src]);
+                        }
+                        std::mem::swap(&mut states, &mut states_buf);
+                        std::mem::swap(&mut particle_params, &mut params_buf);
+                        deaths.clear();
                     }
-                    std::mem::swap(&mut states, &mut states_buf);
-                    std::mem::swap(&mut particle_params, &mut params_buf);
-                    deaths.clear();
+                } else {
+                    if ess_now <= ESS_FLOOR {
+                        n_low_ess_windows += 1;
+                    }
+
+                    // Per-parameter diagnostics (before resampling, using continuous weights):
+                    //
+                    // weighted_var_ratio: Var_w(θ_k) / Var(θ_k post-perturbation)
+                    //   where Var_w uses normalized importance weights.
+                    //   Measures selection pressure without resampling noise.
+                    //
+                    // q_k: effective SD / sd(θ_k before perturbation)
+                    //   Perturbation-to-cloud width ratio.
+                    //
+                    // Dead particles and non-finite parameter entries are excluded
+                    // explicitly: `0.0 * NaN == NaN` would otherwise poison the
+                    // weighted moments.
+                    {
+                        let weights = normalize_log_weights(&log_weights);
+
+                        for (pi, spec) in if2_params.iter().enumerate() {
+                            let mut n_valid = 0usize;
+                            let mut sum_u = 0.0_f64;
+                            let mut sum_w = 0.0_f64;
+                            let mut w_tot = 0.0_f64;
+                            for i in 0..n {
+                                if deaths.is_dead(i) { continue; }
+                                let v = particle_params[i][spec.index];
+                                if !v.is_finite() { continue; }
+                                n_valid += 1;
+                                sum_u += v;
+                                let w = weights[i];
+                                if w > 0.0 && w.is_finite() {
+                                    sum_w += w * v;
+                                    w_tot += w;
+                                }
+                            }
+
+                            // Unweighted variance (post-perturbation live cloud)
+                            let var_u = if n_valid > 0 {
+                                let nf = n_valid as f64;
+                                let mean_u = sum_u / nf;
+                                let mut sq = 0.0_f64;
+                                for i in 0..n {
+                                    if deaths.is_dead(i) { continue; }
+                                    let v = particle_params[i][spec.index];
+                                    if !v.is_finite() { continue; }
+                                    sq += (v - mean_u).powi(2);
+                                }
+                                sq / nf
+                            } else {
+                                0.0
+                            };
+
+                            // Weighted variance (what the weights "want" the cloud to look like)
+                            let var_w = if w_tot > 0.0 {
+                                let mean_w = sum_w / w_tot;
+                                let mut sq = 0.0_f64;
+                                for i in 0..n {
+                                    if deaths.is_dead(i) { continue; }
+                                    let v = particle_params[i][spec.index];
+                                    if !v.is_finite() { continue; }
+                                    let w = weights[i];
+                                    if w > 0.0 && w.is_finite() {
+                                        sq += (w / w_tot) * (v - mean_w).powi(2);
+                                    }
+                                }
+                                sq
+                            } else {
+                                0.0
+                            };
+
+                            let wvr = if var_u > 1e-30 { var_w / var_u } else { 1.0 };
+                            wvr_accum[pi] += wvr;
+
+                            // q_k: effective perturbation / cloud width
+                            let sd_u = var_u.sqrt();
+                            let eff_sd = diag_sds[pi] * cooling_now;
+                            let q = if sd_u > 1e-30 { eff_sd / sd_u } else { 0.0 };
+                            q_k_accum[pi] += q;
+
+                            diag_count[pi] += 1;
+                        }
+                    }
+
+                    if !(config.skip_first_obs_from_loglik && Some(obs_idx) == first_observation_idx) {
+                        total_loglik += ll_inc;
+                    }
+
+                    // Resample states and parameters jointly via double-buffer (no
+                    // allocation), unless every weight is exactly equal: the
+                    // swarm is then already uniformly weighted, and a resample
+                    // would only add Monte Carlo variance and lose distinct
+                    // parameter ancestors. Skipping it does not draw from the
+                    // resampling stream, so every later resample in this iteration
+                    // draws differently and the surviving parameter ancestry
+                    // differs from a run that resampled here.
+                    //
+                    // Clear `deaths` ONLY after resampling has replaced dead slots
+                    // with surviving live ancestors.
+                    if !log_weights_all_equal(&log_weights) {
+                        let indices = systematic_resample(&log_weights, &mut resample_rng);
+                        for (i, &src) in indices.iter().enumerate() {
+                            states_buf[i].copy_from(&states[src]);
+                            params_buf[i].copy_from_slice(&particle_params[src]);
+                        }
+                        std::mem::swap(&mut states, &mut states_buf);
+                        std::mem::swap(&mut particle_params, &mut params_buf);
+                        deaths.clear();
+                    }
                 }
             }
 
@@ -962,6 +998,9 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
             param_diag,
             n_dead_particles: n_dead_particles_iter,
             n_invalid_noise_particles: n_invalid_noise_iter,
+            n_low_ess_windows,
+            n_filtering_failures,
+            min_ess: if min_ess.is_finite() { min_ess } else { f64::NAN },
         });
 
         // Report progress (passes filter-mean params so the runner can
@@ -974,12 +1013,11 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                 "if2 iter {}: {} per-particle recoverable death(s) ({} invalid noise allocation)",
                 iter, n_dead_particles_iter, n_invalid_noise_iter);
         }
-        if n_skipped_obs > 0 {
+        if n_filtering_failures > 0 || n_low_ess_windows > 0 {
             log::debug!(
-                "if2 iter {}: skipped {}/{} observations with non-finite log-lik \
-                 increment (typically early-exploration particles hit \
-                 impossible states)",
-                iter, n_skipped_obs, n_assimilations);
+                "if2 iter {}: {} filtering-failure window(s) (ESS=0), {} low-ESS window(s) \
+                 (0 < ESS <= {}) out of {} assimilations (min ESS = {:.2})",
+                iter, n_filtering_failures, n_low_ess_windows, ESS_FLOOR, n_assimilations, min_ess);
         }
 
     }

@@ -320,6 +320,9 @@ mod tests {
             param_diag: vec![],
             n_dead_particles: 0,
             n_invalid_noise_particles: 0,
+            n_low_ess_windows: 0,
+            n_filtering_failures: 0,
+            min_ess: f64::NAN,
         }
     }
 

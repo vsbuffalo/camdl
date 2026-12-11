@@ -2412,6 +2412,7 @@ mod tests {
             iteration: 19, loglik: f64::NAN, if2_perturbed_loglik: -50.0,
             param_means: vec![], param_diag: vec![diag(0.1), diag(0.3)],
             n_dead_particles: 0, n_invalid_noise_particles: 0,
+            n_low_ess_windows: 0, n_filtering_failures: 0, min_ess: f64::NAN,
         };
         let got = cooling_final(&schedule, n_assimilations, &last);
         assert_eq!(got, factor);

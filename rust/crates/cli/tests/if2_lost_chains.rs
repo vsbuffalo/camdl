@@ -9,11 +9,13 @@
 //! to compare between chains"), a verdict that a `from_mle` warm start
 //! accepts. A deliberately one-chain fit is `not_assessed` and accepted.
 //!
-//! The fixture is chosen to lose chains: four particles on a ten-day SIR, six
-//! chains under `starts = "lhs"`. With so few particles the filter's ESS sits
-//! below the watchdog's floor for three windows in a row on some chains and not
-//! others. Which chains are lost is a function of the seed; the test reads the
-//! count off stderr and checks every artifact against it.
+//! The fixture is chosen to lose some (not all) chains at pre-flight: wide
+//! `beta` bounds `[0.01, 50.0]` with `particles = 3` on a ten-day SIR, six
+//! chains under `starts = "lhs"`. Chains in high-`beta` strata exhaust their
+//! 10 pre-flight redraws and are refused (`refused`), while chains in healthy
+//! strata pass and run to completion. Which chains are lost is a function of
+//! the seed; the test reads the count off stderr and checks every artifact
+//! against it.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -38,7 +40,7 @@ const MODEL: &str = r#"
 time_unit = 'days
 compartments { S, I, R }
 parameters {
-  beta  : rate  in [0.01, 3.0]
+  beta  : rate  in [0.01, 50.0]
   gamma : rate  in [0.01, 1.0]
   N0    : count in [100, 10000]
 }
@@ -78,7 +80,7 @@ fn fit_toml(dir: &Path, name: &str, chains: usize, particles: usize, starts: &st
     std::fs::write(dir.join(format!("{name}.toml")), format!(
         "store = \"store\"\n[model]\ncamdl = \"m.ir.json\"\n\
          [data.observations]\ncases = \"cases.tsv\"\n\
-         [estimate]\nbeta = {{ bounds = [0.01, 3.0] }}\ngamma = {{ bounds = [0.01, 1.0] }}\n\
+         [estimate]\nbeta = {{ bounds = [0.01, 50.0] }}\ngamma = {{ bounds = [0.01, 1.0] }}\n\
          [fixed]\nN0 = 1000\n\
          [method]\nalgorithm = \"if2\"\nbackend = \"chain_binomial\"\nchains = {chains}\n\
          particles = {particles}\niterations = 5\ncooling = 0.7\nstarts = {starts}\n"
@@ -142,11 +144,13 @@ fn an_if2_fit_that_lost_chains_is_incomplete_and_refused_as_a_warm_start() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     setup(dir);
-    fit_toml(dir, "lossy", 6, 4, "\"lhs\"");
+    fit_toml(dir, "lossy", 6, 3, "\"lhs\"");
     let out = camdl(dir, &["fit", "run", "lossy.toml", "--seed", "6", "--progress", "none"]);
     let err = stderr(&out);
     assert!(out.status.success(), "the lossy fit itself completes: {err}");
-    let lost = err.lines().filter(|l| l.contains("skipped") && l.contains("PF degenerate")).count();
+    let lost = err.lines()
+        .filter(|l| l.contains("✗ refused") || (l.contains("skipped") && l.contains("PF degenerate")))
+        .count();
     assert!((1..6).contains(&lost),
         "fixture precondition: seed 6 must lose some but not all of the 6 chains \
          (lost {lost}); pick another seed\n{err}");
@@ -157,9 +161,9 @@ fn an_if2_fit_that_lost_chains_is_incomplete_and_refused_as_a_warm_start() {
         "fit_state.toml must record how many chains finished");
     let statuses = final_statuses(&leaf);
     assert_eq!(statuses.len(), 6, "{statuses:?}");
-    let skipped = statuses.iter().filter(|(_, s)| s == "skipped").count();
-    assert_eq!(skipped, lost,
-        "chain_starts.tsv must mark each lost chain `skipped`, not `accepted`: {statuses:?}");
+    let not_run = statuses.iter().filter(|(_, s)| s == "refused" || s == "skipped").count();
+    assert_eq!(not_run, lost,
+        "chain_starts.tsv must mark each lost chain `refused` or `skipped`, not `accepted`: {statuses:?}");
 
     let summary = camdl(dir, &["fit", "summary", &leaf.to_string_lossy()]);
     let text = String::from_utf8_lossy(&summary.stdout).into_owned() + &stderr(&summary);

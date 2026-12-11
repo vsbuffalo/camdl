@@ -236,13 +236,13 @@ fn bootstrap_filter_bails_on_ess_collapse() {
     }
 }
 
-/// gh#110 acceptance: an IF2 chain with a bad init (R₀ ≈ 50 here)
-/// must return `Err(SimError::PFDegenerate)` from
-/// `run_if2_with_progress` within 5 seconds, not a hang. The shared
-/// `check_pf_degeneracy` helper is wired into IF2's inner per-iter
-/// PF loop independently of `bootstrap_filter` (IF2 doesn't call it).
+/// Proposal 2026-12-10: IF2 continues through low ESS and observation-only
+/// filtering failures (matching `pomp::mif2`), recording per-iteration
+/// `n_low_ess_windows`, `n_filtering_failures`, and `min_ess` instead of
+/// dropping the chain mid-run. The `bootstrap_filter` watchdog above still
+/// bails on `EssCollapsed`.
 #[test]
-fn if2_bails_on_ess_collapse() {
+fn if2_continues_through_low_ess_and_records_diagnostics() {
     let (compiled, params) = pathological_sir_model();
     let compiled = Arc::new(compiled);
     let process = ChainBinomialProcess::new(compiled.clone());
@@ -252,9 +252,6 @@ fn if2_bails_on_ess_collapse() {
     let observations: Vec<f64> = vec![0.0; 50];
     let obs_model = PoissonOnIObs { observations, obs_times };
 
-    // Estimate beta. IF2 will perturb it but the init is already
-    // pathological — the very first iteration's PF eval should
-    // collapse before cooling has a chance to bring things down.
     let beta_idx = compiled.param_index["beta"];
     let if2_params = vec![EstimatedParam {
         index: beta_idx,
@@ -270,8 +267,6 @@ fn if2_bails_on_ess_collapse() {
         dt: 1.0,
         t_start: 0.0,
         simplex_groups: vec![],
-        // The step in z: a natural-scale 0.1 converted once at the box's
-        // geometric midpoint, as `build_if2_params_from_specs` converts one.
         steps: vec![If2Step::every_observation(ZSd::new(
             Transform::for_domain(0.01, 100.0, true).expect("domain").step_from_natural(0.1, 5.0)).unwrap())],
         skip_first_obs_from_loglik: false,
@@ -280,25 +275,186 @@ fn if2_bails_on_ess_collapse() {
     };
 
     let t0 = Instant::now();
-    let res = run_if2(&process, &obs_model, &params, &if2_params, &config, 42);
+    let res = run_if2(&process, &obs_model, &params, &if2_params, &config, 42)
+        .expect("IF2 must continue through low ESS instead of bailing on EssCollapsed");
     let elapsed = t0.elapsed();
 
-    assert!(elapsed.as_secs() < 5,
-        "IF2 watchdog must bail within 5s; took {:?}", elapsed);
+    assert!(elapsed.as_secs() < 5, "IF2 must finish in bounded time; took {:?}", elapsed);
+    assert_eq!(res.iterations.len(), 3);
+    let total_low_ess: usize = res.iterations.iter().map(|it| it.n_low_ess_windows).sum();
+    let total_failures: usize = res.iterations.iter().map(|it| it.n_filtering_failures).sum();
+    assert!(
+        total_low_ess > 0 || total_failures > 0,
+        "pathological model must record low-ESS or filtering-failure windows; got {:?}",
+        res.iterations.iter().map(|it| (it.n_low_ess_windows, it.n_filtering_failures, it.min_ess)).collect::<Vec<_>>()
+    );
+    assert!(
+        res.iterations.iter().any(|it| it.min_ess <= sim::inference::degeneracy::ESS_FLOOR),
+        "min_ess must record the low-ESS dip"
+    );
+}
 
-    match res {
-        Err(SimError::PFDegenerate { kind, .. }) => {
-            // EssCollapsed or AllParticlesDead is acceptable — the
-            // deterministic ESS detector must fire in IF2's inner loop.
-            assert!(
-                matches!(kind, PFDegenerateKind::EssCollapsed { .. }
-                              | PFDegenerateKind::AllParticlesDead),
-                "expected EssCollapsed/AllParticlesDead; got {:?} (means IF2's \
-                 per-iter ESS detector didn't fire)",
-                kind);
+/// Proposal 2026-12-10: on an observation window where SOME particles died
+/// from a per-particle recoverable step error (`DeathMask`) AND all remaining
+/// live particles score `−∞` on the observation model (filtering failure,
+/// `ESS == 0`), IF2 must replace dead slots strictly from surviving live
+/// particles and NEVER resurrect a dead particle's poisoned state/parameters.
+#[test]
+fn if2_filtering_failure_with_partial_deaths_never_resurrects_dead_particles() {
+    const POISON_STATE: i64 = 999_999;
+
+    struct PartialDeathProcess;
+    impl ProcessModel for PartialDeathProcess {
+        type State = ParticleState;
+        type Scratch = ();
+        fn n_compartments(&self) -> usize { 1 }
+        fn n_transitions(&self) -> usize { 0 }
+        fn new_scratch(&self) {}
+        fn initial_state_draw(&self, _params: &[f64], _rng: &mut StatefulRng) -> Result<ParticleState, SimError> {
+            let mut s = ParticleState::new(1, 0, 0);
+            s.counts[0] = 10;
+            Ok(s)
         }
-        Err(other) => panic!("expected SimError::PFDegenerate, got {:?}", other),
-        Ok(_) => panic!("IF2 returned Ok on a pathological model; watchdog didn't fire"),
+        fn step(
+            &self,
+            state: &mut ParticleState,
+            params: &[f64],
+            t: f64,
+            _dt: f64,
+            _staged: Option<&sim::resolved_expr::StagedEval>,
+            _rng: &mut StatefulRng,
+            _scratch: &mut (),
+            _due_effects: &[usize],
+        ) -> Result<(), SimError> {
+            // At window 0 (t < 1.0), kill roughly half the particles (those
+            // perturbed above 0.5) AFTER poisoning their state so any
+            // resurrection is caught loudly at window 1.
+            if t < 1.0 && params[0] > 0.5 {
+                state.counts[0] = POISON_STATE;
+                return Err(SimError::NumericalCollapse {
+                    kind: sim::error::CollapseKind::DivByZero,
+                    t,
+                });
+            }
+            assert_ne!(
+                state.counts[0], POISON_STATE,
+                "dead particle state was resurrected across the filtering-failure window!"
+            );
+            state.counts[0] += 1;
+            Ok(())
+        }
+    }
+
+    struct FailFirstObsModel;
+    impl ObservationModel<ParticleState> for FailFirstObsModel {
+        fn log_likelihood(&self, state: &ParticleState, obs_idx: usize, _params: &[f64]) -> f64 {
+            assert_ne!(
+                state.counts[0], POISON_STATE,
+                "obs_idx={obs_idx}: dead particle state reached observation scoring!"
+            );
+            if obs_idx == 0 {
+                f64::NEG_INFINITY
+            } else {
+                -1.0
+            }
+        }
+        fn n_observations(&self) -> usize { 2 }
+        fn obs_time(&self, obs_idx: usize) -> f64 { (obs_idx + 1) as f64 }
+        fn n_streams(&self) -> usize { 1 }
+        fn sample(&self, _: &ParticleState, _: usize, _: &[f64], _: &mut StatefulRng) -> Vec<f64> { vec![] }
+        fn mean(&self, _: &ParticleState, _: usize, _: &[f64]) -> Vec<f64> { vec![] }
+    }
+
+    let if2_params = vec![EstimatedParam {
+        index: 0,
+        name: "p".into(),
+        initial: 0.5,
+        transform: Transform::Interval { lo: 0.0, hi: 1.0 },
+    }];
+    let config = IF2Config {
+        n_particles: 64,
+        n_iterations: 2,
+        cooling: sim::inference::if2::CoolingSchedule { fraction: 0.5, target_iters: 10 },
+        dt: 1.0,
+        t_start: 0.0,
+        simplex_groups: vec![],
+        steps: vec![If2Step::every_observation(ZSd::new(0.5).unwrap())],
+        skip_first_obs_from_loglik: false,
+        max_substeps: sim::inference::degeneracy::ITER_BUDGET,
+        binomial: sim::rng::BinomialAlgorithm::Btpe,
+    };
+
+    let res = run_if2(&PartialDeathProcess, &FailFirstObsModel, &[0.5], &if2_params, &config, 7)
+        .expect("IF2 must survive a filtering failure with partial deaths without resurrecting dead slots");
+    assert_eq!(res.iterations[0].n_filtering_failures, 1);
+    assert!(res.iterations[0].n_dead_particles > 0, "non-vacuous: some particles must have died");
+    assert!(res.mle[0].is_finite());
+}
+
+/// Proposal 2026-12-10: `AllParticlesDead` (every particle hit a recoverable
+/// step error) still bails immediately — no valid state exists to carry forward.
+#[test]
+fn if2_still_bails_on_all_particles_dead() {
+    struct AlwaysDieProcess;
+    impl ProcessModel for AlwaysDieProcess {
+        type State = ParticleState;
+        type Scratch = ();
+        fn n_compartments(&self) -> usize { 1 }
+        fn n_transitions(&self) -> usize { 0 }
+        fn new_scratch(&self) {}
+        fn initial_state_draw(&self, _params: &[f64], _rng: &mut StatefulRng) -> Result<ParticleState, SimError> {
+            Ok(ParticleState::new(1, 0, 0))
+        }
+        fn step(
+            &self,
+            _state: &mut ParticleState,
+            _params: &[f64],
+            t: f64,
+            _dt: f64,
+            _staged: Option<&sim::resolved_expr::StagedEval>,
+            _rng: &mut StatefulRng,
+            _scratch: &mut (),
+            _due_effects: &[usize],
+        ) -> Result<(), SimError> {
+            Err(SimError::NumericalCollapse {
+                kind: sim::error::CollapseKind::DivByZero,
+                t,
+            })
+        }
+    }
+
+    struct DummyObs;
+    impl ObservationModel<ParticleState> for DummyObs {
+        fn log_likelihood(&self, _: &ParticleState, _: usize, _: &[f64]) -> f64 { 0.0 }
+        fn n_observations(&self) -> usize { 2 }
+        fn obs_time(&self, i: usize) -> f64 { (i + 1) as f64 }
+        fn n_streams(&self) -> usize { 1 }
+        fn sample(&self, _: &ParticleState, _: usize, _: &[f64], _: &mut StatefulRng) -> Vec<f64> { vec![] }
+        fn mean(&self, _: &ParticleState, _: usize, _: &[f64]) -> Vec<f64> { vec![] }
+    }
+
+    let if2_params = vec![EstimatedParam {
+        index: 0,
+        name: "p".into(),
+        initial: 0.5,
+        transform: Transform::Interval { lo: 0.0, hi: 1.0 },
+    }];
+    let config = IF2Config {
+        n_particles: 16,
+        n_iterations: 2,
+        cooling: sim::inference::if2::CoolingSchedule { fraction: 0.5, target_iters: 10 },
+        dt: 1.0,
+        t_start: 0.0,
+        simplex_groups: vec![],
+        steps: vec![If2Step::every_observation(ZSd::new(0.1).unwrap())],
+        skip_first_obs_from_loglik: false,
+        max_substeps: sim::inference::degeneracy::ITER_BUDGET,
+        binomial: sim::rng::BinomialAlgorithm::Btpe,
+    };
+
+    match run_if2(&AlwaysDieProcess, &DummyObs, &[0.5], &if2_params, &config, 1) {
+        Err(SimError::PFDegenerate { kind: PFDegenerateKind::AllParticlesDead, .. }) => {}
+        other => panic!("expected AllParticlesDead, got {:?}", other.err()),
     }
 }
 

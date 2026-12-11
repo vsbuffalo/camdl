@@ -271,6 +271,21 @@ pub enum DiagnosticKind {
         attempts: Vec<crate::inference::obs_attempt::StreamAttempt>,
     },
 
+    /// One IF2 chain encountered observation windows where every live particle
+    /// scored `−∞` (`ESS = 0`, filtering failure). IF2 continued through those
+    /// windows without resampling (matching `pomp::mif2`) and omitted them
+    /// from the perturbed log-likelihood trace; the chain's final estimate is
+    /// still scored independently by `loglik_eval`.
+    If2FilteringFailure {
+        chain_id: usize,
+        n_failures: usize,
+        n_low_ess: usize,
+        n_iters_affected: usize,
+        n_iters_total: usize,
+        #[serde(with = "json_f64")]
+        min_ess: f64,
+    },
+
     // ── NUTS ─────────────────────────────────────────────────────
     MaxTreeDepthHits {
         n_hits: usize,
@@ -710,6 +725,14 @@ impl DiagnosticKind {
                     chain_id, reason, pretty,
                 )
             }
+            Self::If2FilteringFailure {
+                n_failures, n_low_ess, n_iters_affected, n_iters_total, min_ess, ..
+            } => format!(
+                "IF2 continued through {n_failures} filtering-failure window(s) \
+                 (ESS = 0, all live particles scored -inf) across \
+                 {n_iters_affected}/{n_iters_total} iterations \
+                 ({n_low_ess} additional low-ESS window(s), min ESS = {min_ess:.2})."
+            ),
             Self::MaxTreeDepthHits { n_hits, n_sweeps, max_depth, .. } =>
                 format!("{}/{} sweeps ({:.0}%) hit max tree depth {}.",
                     n_hits, n_sweeps,
@@ -855,6 +878,10 @@ impl DiagnosticKind {
                 }
                 hints
             }
+            Self::If2FilteringFailure { .. } => vec![
+                "The perturbed loglik trace omits filtering-failure windows; trust the post-hoc clean-eval loglik",
+                "Increase particles or check observation overdispersion if failures persist into late iterations",
+            ],
             Self::MaxTreeDepthHits { .. } => vec![
                 "Increase max_treedepth in [pgas] config",
                 "Consider reparameterizing correlated parameters",
@@ -1032,6 +1059,7 @@ impl DiagnosticKind {
     pub fn chain(&self) -> Option<usize> {
         match self {
             Self::BadInit { chain_id, .. }
+            | Self::If2FilteringFailure { chain_id, .. }
             | Self::ScaleAtFloor { chain_id, .. }
             | Self::ScaleFarFromOptimum { chain_id, .. } => Some(*chain_id),
             Self::AcceptanceRateUnhealthy { chain_id, .. } => *chain_id,
@@ -1096,6 +1124,7 @@ impl DiagnosticKind {
             | Self::InitialLoglikInfinite
             | Self::PerturbedSwarmInfeasible { .. }
             | Self::BadInit { .. }
+            | Self::If2FilteringFailure { .. }
             | Self::MaxTreeDepthHits { .. }
             | Self::DivergentTransitions { .. }
             | Self::ChainFrozen { .. }
@@ -1660,6 +1689,10 @@ mod tests {
             DiagnosticKind::ChainLoglikDiffers {
                 chain_id: 2, column: "obs_ll".into(), diff: x, z: x, cutoff: x,
             },
+            DiagnosticKind::If2FilteringFailure {
+                chain_id: 1, n_failures: 3, n_low_ess: 12,
+                n_iters_affected: 2, n_iters_total: 10, min_ess: x,
+            },
         ]
     }
 
@@ -1701,6 +1734,7 @@ mod tests {
             ScaleFarFromOptimum { .. } => 29,
             ChainFrozen { .. } => 30,
             ChainLoglikDiffers { .. } => 31,
+            If2FilteringFailure { .. } => 32,
         }
     }
 
@@ -1874,7 +1908,7 @@ mod tests {
     fn every_variant_round_trips_non_finite_numbers_losslessly() {
         let covered: std::collections::BTreeSet<usize> =
             every_variant(0.5).iter().map(variant_index).collect();
-        assert_eq!(covered, (0..32).collect(),
+        assert_eq!(covered, (0..33).collect(),
             "every_variant must build one of every DiagnosticKind variant");
 
         for x in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
@@ -1964,6 +1998,10 @@ mod tests {
             concat!(
                 r#"{"type":"chain_loglik_differs","chain_id":2,"column":"obs_ll","#,
                 r#""diff":0.25,"z":0.25,"cutoff":0.25}"#,
+            ),
+            concat!(
+                r#"{"type":"if2_filtering_failure","chain_id":1,"n_failures":3,"#,
+                r#""n_low_ess":12,"n_iters_affected":2,"n_iters_total":10,"min_ess":0.25}"#,
             ),
         ];
         assert_eq!(json.len(), want.len());

@@ -99,22 +99,25 @@ fn best(lls: &[f64]) -> f64 {
 
 /// Far start, half-bounded maps: β and γ with no range ([0, ∞)) started at 4
 /// and 2, ten and thirteen times the truth (0.4, 0.15). The default step, 1/5
-/// in z, reaches the basin in 60 iterations; a step of 1/50 leaves every chain
-/// where the filter cannot score it, and the watchdog stops them all. The
-/// benchmark's `far` rows show the same for every step at or below 1/10.
+/// in z, brings every chain to the basin in 60 iterations; a step of 1/50
+/// leaves chains stranded hundreds to thousands of nats outside the basin
+/// (and with hundreds of filtering-failure windows).
 #[test]
 fn the_one_sided_default_step_reaches_the_basin_from_a_far_start() {
     let Some(camdlc) = camdlc_bin() else { return };
     let (out, lls) = fit(&camdlc, "sir_lb", "beta = { start = 4.0 }\ngamma = { start = 2.0 }", "", 60, "single");
     assert!(out.status.success(), "the default step must fit from the far start:\n{}",
         String::from_utf8_lossy(&out.stderr));
-    assert!(best(&lls) >= BASIN, "best clean log-likelihood {} is outside the basin (>= {BASIN}): {lls:?}",
-        best(&lls));
-    // A step of 1/50 in z.
-    let (out, _) = fit(&camdlc, "sir_lb",
+    let worst = |xs: &[f64]| xs.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!(best(&lls) >= BASIN && worst(&lls) >= BASIN - 10.0,
+        "default step: best must reach the basin (>= {BASIN}) and no chain may be stranded far out, got {lls:?}");
+    // A step of 1/50 in z: IF2 continues through filtering failures rather than
+    // bailing the whole run, but chains stay stranded far outside the basin.
+    let (out, contrast_lls) = fit(&camdlc, "sir_lb",
         "beta = { start = 4.0 }\ngamma = { start = 2.0 }", "beta = 0.02\ngamma = 0.02", 60, "single");
-    assert!(!out.status.success(),
-        "contrast: a step of 1/50 should not survive this start, or the test pins nothing:\n{}",
+    assert!(
+        !out.status.success() || worst(&contrast_lls) < BASIN - 100.0,
+        "contrast: a step of 1/50 should fail or leave chains far outside the basin, got {contrast_lls:?}:\n{}",
         String::from_utf8_lossy(&out.stderr));
 }
 

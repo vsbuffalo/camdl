@@ -1188,6 +1188,43 @@ fn preflight_specs<'a>(
     (shown, differ)
 }
 
+/// Format the transform and starting-position columns of one `print_preflight`
+/// row, pushing `CompressedLogitPosition` when a non-simplex interval/log-interval
+/// parameter starts at `|z| > 2`. Simplex group members move jointly in additive
+/// log-ratio space (`SimplexGroup::perturb`), never through `spec.transform`'s
+/// scalar interval map, so the interval compression warning does not apply to them.
+fn preflight_transform_row(
+    spec: &EstimatedParam,
+    is_simplex: bool,
+    collector: &DiagnosticCollector,
+) -> (String, String) {
+    let (lo, hi) = spec.bounds();
+    if is_simplex {
+        return (
+            format!("{:13} [{}, {}]", "simplex", lo, hi),
+            format!("start={:.4} (log-ratio)", spec.initial),
+        );
+    }
+    // Each map's position is its own z (`to_transformed`). A start far
+    // from an interval map's midpoint (|z| > 2) sits where the map is
+    // compressed: a step in z moves θ little there.
+    let z = spec.to_transformed(spec.initial);
+    let tname = format!("{:13} [{}, {}]", spec.transform.tag(), lo, hi);
+    let compressed = matches!(spec.transform,
+        Transform::Interval { .. } | Transform::LogInterval { .. }) && z.abs() > 2.0;
+    if compressed {
+        collector.push(DiagnosticKind::CompressedLogitPosition {
+            param: spec.name.clone(), z,
+        });
+    }
+    let mark = if compressed {
+        format!(" {}", crate::out::paint::stderr().paint("⚠ compressed", Style::Warn))
+    } else {
+        String::new()
+    };
+    (tname, format!("start={:.4} z={:.2}{}", spec.initial, z, mark))
+}
+
 /// Print preflight transform report to stderr, pushing diagnostics to collector.
 ///
 /// `per_chain_params` is the per-chain start override the chains will actually
@@ -1214,25 +1251,10 @@ pub fn print_preflight(
         out.say("\ntransforms:");
     }
     for spec in specs.iter() {
-        // Each map's position is its own z (`to_transformed`). A start far
-        // from an interval map's midpoint (|z| > 2) sits where the map is
-        // compressed: a step in z moves θ little there.
-        let z = spec.to_transformed(spec.initial);
-        let (lo, hi) = spec.bounds();
-        let tname = format!("{:13} [{}, {}]", spec.transform.tag(), lo, hi);
-        let compressed = matches!(spec.transform,
-            Transform::Interval { .. } | Transform::LogInterval { .. }) && z.abs() > 2.0;
-        if compressed {
-            collector.push(DiagnosticKind::CompressedLogitPosition {
-                param: spec.name.clone(), z,
-            });
-        }
-        let mark = if compressed {
-            format!(" {}", crate::out::paint::stderr().paint("⚠ compressed", Style::Warn))
-        } else {
-            String::new()
-        };
-        let pos = format!("start={:.4} z={:.2}{}", spec.initial, z, mark);
+        let is_simplex = config.if2_config.simplex_groups
+            .iter()
+            .any(|g| g.indices.contains(&spec.index));
+        let (tname, pos) = preflight_transform_row(spec, is_simplex, collector);
         // The step in z, the same for every chain and particle, and the
         // natural-scale step it is at θ₀, the one start it is converted at
         // whichever chain is shown. A method with no step shows none.
@@ -2452,6 +2474,30 @@ pub(crate) fn canonical_duration_unit(tok: &str) -> String {
     .to_string()
 }
 
+/// Open `chain_N/parameter_traces.tsv` and write its header line. Called for
+/// every chain (including one refused at pre-flight, which keeps a header-only
+/// trace with no rows — matching PMMH and PGAS in `result_files/fit_run.rs`).
+fn open_parameter_traces_writer(
+    files: Option<&dyn super::output::RunWriter>,
+    chain_id: usize,
+    if2_params: &[EstimatedParam],
+) -> Option<std::cell::RefCell<std::io::BufWriter<super::output::OutFile>>> {
+    files.and_then(|files| {
+        files.create(&parameter_traces_file(ChainIndex(chain_id))).ok().map(|f| {
+            use std::io::Write;
+            let mut w = std::io::BufWriter::new(f);
+            let _ = writeln!(w, "# {}", crate::version::VERSION_SHORT);
+            let _ = write!(w, "iteration\tloglik\tif2_perturbed_loglik");
+            for spec in if2_params {
+                let _ = write!(w, "\t{}", spec.name);
+            }
+            let _ = writeln!(w);
+            let _ = w.flush();
+            std::cell::RefCell::new(w)
+        })
+    })
+}
+
 /// Run one IF2 chain, on one worker of the chain fan-out
 /// ([`run_chains_with_per_chain_params`]).
 fn run_one_chain(
@@ -2483,20 +2529,7 @@ fn run_one_chain(
     //
     // Per-chain, single-writer-per-thread: no Mutex needed. RefCell
     // lets the `Fn` closure mutate the BufWriter.
-    let trace_writer: Option<std::cell::RefCell<std::io::BufWriter<super::output::OutFile>>>
-        = files.and_then(|files| {
-            files.create(&parameter_traces_file(ChainIndex(chain_id))).ok().map(|f| {
-                use std::io::Write;
-                let mut w = std::io::BufWriter::new(f);
-                let _ = writeln!(w, "# {}", crate::version::VERSION_SHORT);
-                let _ = write!(w, "iteration\tloglik\tif2_perturbed_loglik");
-                for spec in if2_params {
-                    let _ = write!(w, "\t{}", spec.name);
-                }
-                let _ = writeln!(w);
-                std::cell::RefCell::new(w)
-            })
-        });
+    let trace_writer = open_parameter_traces_writer(files, chain_id, if2_params);
 
     let progress_cb = |iter: usize, loglik: f64, param_means: &[f64]| {
         // Passive bar tick. The callback fires once per iteration in order,
@@ -2570,10 +2603,16 @@ fn run_one_chain(
 
 /// Run the IF2 chains, each from its own start when `per_chain_params` gives
 /// one, then re-score each chain's final estimate and choose the winner.
+///
+/// `preflight_refused` names chains whose spread-start pre-flight exhausted
+/// `MAX_START_ATTEMPTS` without finding a scoreable start `(chain_id, reason)`.
+/// Those chains are recorded as `BadInit` and omitted from IF2 rather than
+/// running a start pre-flight already marked `✗ refused`.
 pub fn run_chains_with_per_chain_params(
     out: &crate::out::Out,
     config: &FitRunConfig,
     per_chain_params: Option<&[Vec<EstimatedParam>]>,
+    preflight_refused: &[(usize, String)],
     collector: &DiagnosticCollector,
     files: Option<&dyn super::output::RunWriter>,
     heartbeat: &io::HeartbeatGuard,
@@ -2602,6 +2641,23 @@ pub fn run_chains_with_per_chain_params(
     let outcomes: Vec<Result<(usize, IF2Result), (usize, String)>> =
         super::chain_fanout::run_chains(config.n_chains, |chain_id| {
             let per_chain = per_chain_params.map(|pcp| &pcp[chain_id][..]);
+            if let Some((_, reason)) = preflight_refused.iter().find(|(c, _)| *c == chain_id) {
+                let init_specs = per_chain.unwrap_or(&config.estimated_params);
+                // Write the header-only trace file (no rows) so the leaf's
+                // declared file set matches PMMH/PGAS and `If2::outcome_files`.
+                let _ = open_parameter_traces_writer(files, chain_id, init_specs);
+                let params: std::collections::BTreeMap<String, f64> =
+                    init_specs.iter()
+                        .map(|spec| (spec.name.clone(), spec.initial))
+                        .collect();
+                collector.push(DiagnosticKind::BadInit {
+                    chain_id,
+                    params,
+                    reason: reason.clone(),
+                    attempts: Vec::new(),
+                });
+                return Err((chain_id, format!("PF degenerate: {reason}")));
+            }
             match run_one_chain(
                 chain_id, config, per_chain, Some(&bars[chain_id]), files, heartbeat,
             ) {
@@ -2690,6 +2746,30 @@ pub fn run_chains_with_per_chain_params(
                 config.n_chains,
                 crate::fit::chain_starts::UNSCOREABLE_START_ADVICE),
         );
+    }
+
+    // Surface any IF2 filtering-failure windows (ESS = 0, every live particle
+    // scored −∞) in diagnostics so they are never silent. IF2 continued through
+    // them (matching `pomp::mif2`) and post-hoc `loglik_eval` scores every
+    // chain's final estimate independently.
+    for (chain_id, res) in &results {
+        let n_failures: usize = res.iterations.iter().map(|it| it.n_filtering_failures).sum();
+        if n_failures > 0 {
+            let n_low_ess: usize = res.iterations.iter().map(|it| it.n_low_ess_windows).sum();
+            let n_iters_affected = res.iterations.iter().filter(|it| it.n_filtering_failures > 0).count();
+            let min_ess = res.iterations.iter()
+                .map(|it| it.min_ess)
+                .filter(|e| e.is_finite())
+                .fold(f64::INFINITY, f64::min);
+            collector.push(DiagnosticKind::If2FilteringFailure {
+                chain_id: *chain_id,
+                n_failures,
+                n_low_ess,
+                n_iters_affected,
+                n_iters_total: res.iterations.len(),
+                min_ess: if min_ess.is_finite() { min_ess } else { 0.0 },
+            });
+        }
     }
 
     // Evaluate the unperturbed loglik at selected iterations of every chain:
@@ -3916,6 +3996,9 @@ mod tests {
                 param_diag: vec![],
                 n_dead_particles: 0,
                 n_invalid_noise_particles: 0,
+                n_low_ess_windows: 0,
+                n_filtering_failures: 0,
+                min_ess: f64::NAN,
             }],
             mle: vec![theta],
             final_loglik: in_run_ll,
@@ -5848,6 +5931,9 @@ dt = 1.0
             param_diag: vec![],
             n_dead_particles: 0,
             n_invalid_noise_particles: 0,
+            n_low_ess_windows: 0,
+            n_filtering_failures: 0,
+            min_ess: f64::NAN,
         }).collect();
         IF2Result {
             iterations,
@@ -7112,5 +7198,38 @@ dt = 1.0
         assert!(err.contains("`start` in [estimate]"), "{err}");
         assert!(err.contains("nl-sbplx (ODE backend only)") && err.contains("profile"), "{err}");
         assert!(starts_on_an_end(&specs, &[start(0, 0.5, 0.3, 0.1)]).is_none());
+    }
+
+    /// Proposal 2026-12-10: simplex group members move in log-ratio space
+    /// (`SimplexGroup::perturb`), never through `Transform::Interval`, so
+    /// `preflight_transform_row` must NOT emit `CompressedLogitPosition` for a
+    /// small simplex fraction like `E_0 = 2e-5` (`|logit(2e-5)| ≈ 10.8 > 2`),
+    /// while still emitting it for a non-simplex interval parameter near its bound.
+    #[test]
+    fn preflight_skips_compressed_logit_warning_for_simplex_members() {
+        let unit = Transform::Interval { lo: 0.0, hi: 1.0 };
+        let specs = [
+            (EstimatedParam { index: 0, name: "S_0".into(), initial: 0.03, transform: unit }, true),
+            (EstimatedParam { index: 1, name: "E_0".into(), initial: 2e-5, transform: unit }, true),
+            (EstimatedParam { index: 2, name: "R_0".into(), initial: 0.96998, transform: unit }, true),
+            (EstimatedParam { index: 3, name: "rho".into(), initial: 0.001, transform: unit }, false),
+        ];
+        let collector = DiagnosticCollector::new("if2");
+        for (spec, is_simplex) in &specs {
+            let (tname, pos) = preflight_transform_row(spec, *is_simplex, &collector);
+            if *is_simplex {
+                assert!(tname.starts_with("simplex"), "expected simplex transform label: {tname}");
+                assert!(pos.contains("(log-ratio)"), "expected log-ratio label: {pos}");
+            }
+        }
+        let compressed_params: Vec<String> = collector.snapshot().iter().filter_map(|d| match &d.kind {
+            DiagnosticKind::CompressedLogitPosition { param, .. } => Some(param.clone()),
+            _ => None,
+        }).collect();
+        assert_eq!(
+            compressed_params,
+            vec!["rho".to_string()],
+            "CompressedLogitPosition must fire for non-simplex `rho` only, never for simplex members"
+        );
     }
 }

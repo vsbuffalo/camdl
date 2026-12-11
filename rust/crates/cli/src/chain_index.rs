@@ -33,9 +33,27 @@ use score::convergence::ChainIndex;
 /// every chain it is asked to run, so a leaf numbered from 0 with any chain
 /// directory at all has `chain_0/`, and a leaf with `chain_1/` and no
 /// `chain_0/` was numbered from 1.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "reads `chain_starts.tsv` from a method directory: the folder of the run this process's `fit run` is writing, read back, or a `fit_store::RunFiles` copy of a stored run read out through the store"
+)]
 pub fn refuse_one_based_layout(method_dir: &Path) -> Result<(), String> {
     let has = |c: usize| ChainIndex(c).dir_in(method_dir).is_dir();
     if has(1) && !has(0) {
+        // A 0-based fit whose chain 0 was refused at pre-flight creates no
+        // `chain_0/` directory, yet its `chain_starts.tsv` records `chain_id = 0`.
+        // A legacy 1-based leaf never records a `chain_id = 0` row.
+        let zero_based_in_starts = std::fs::read_to_string(method_dir.join("chain_starts.tsv"))
+            .ok()
+            .is_some_and(|text| {
+                text.lines()
+                    .filter(|l| !l.starts_with('#'))
+                    .skip(1)
+                    .any(|l| l.split('\t').next() == Some("0"))
+            });
+        if zero_based_in_starts {
+            return Ok(());
+        }
         return Err(format!(
             "{}: this leaf was written by a camdl that counted chains from 1 \
              (it holds chain_1/ and no chain_0/). camdl now counts every chain \
@@ -81,6 +99,10 @@ mod tests {
         std::fs::create_dir(dir.join("chain_1")).unwrap();
         let e = refuse_one_based_layout(&dir).unwrap_err();
         assert!(e.contains("counted chains from 1"), "{e}");
+        // chain_1/ without chain_0/, but chain_starts.tsv records chain_id 0 (chain 0 refused): 0-based.
+        std::fs::write(dir.join("chain_starts.tsv"), "chain_id\tattempt\tstatus\n0\t0\trefused\n1\t0\taccepted\n").unwrap();
+        assert!(refuse_one_based_layout(&dir).is_ok());
+        std::fs::remove_file(dir.join("chain_starts.tsv")).unwrap();
         // chain_0/ present: the current numbering, whatever else is there.
         std::fs::create_dir(dir.join("chain_0")).unwrap();
         assert!(refuse_one_based_layout(&dir).is_ok());

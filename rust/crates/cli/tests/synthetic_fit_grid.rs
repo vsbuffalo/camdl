@@ -232,19 +232,12 @@ cases = "{}"
     }
 }
 
-// ── gh#110: IF2 skips a degenerate chain instead of aborting ──
-/// When one IF2 chain's search wanders into the PF-degenerate region, the
-/// runner skips that chain, with a diagnostic, and finishes the fit on the
-/// survivors, as PMMH does (gh#110). The defect was a runner that exited on
-/// the first chain error, ending the whole fit even when other chains were
-/// healthy.
-///
-/// Base seed 2 is chosen because, at IF2's default steps (1/20 in z on these
-/// boxes), two of its chains deterministically collapse ESS and are skipped;
-/// with several chains at least one survives, so a correct runner completes
-/// the fit. The seed depends on the default step: rescan seeds if it changes.
+// ── Proposal 2026-12-10: IF2 continues through low ESS instead of dropping chains ──
+/// On this 6-chain seed-2 fixture, two chains hit transient low ESS mid-run
+/// (previously dropped on `EssCollapsed`). IF2 now continues through low ESS
+/// (matching `pomp::mif2`), so all 6 chains complete and write the MLE leaf.
 #[test]
-fn fit_run_skips_degenerate_if2_chain_and_continues() {
+fn fit_run_if2_continues_through_low_ess_instead_of_dropping_chains() {
     let bin = camdl_sim();
     if camdlc().is_none() { return; }
     let tmp = tempdir("degenskip");
@@ -287,23 +280,24 @@ cooling = 0.7
         .expect("camdl fit run must invoke");
     let stderr = String::from_utf8_lossy(&res.stderr);
 
-    // Acceptance 1: the fit completes despite a degenerate chain.
+    // Acceptance 1: the fit completes cleanly.
     assert!(res.status.success(),
-        "fit must succeed when an IF2 chain hits PFDegenerate — the bad \
-         chain should be skipped, not abort the whole fit.\nstderr:\n{}",
+        "fit must succeed when IF2 chains experience transient low ESS.\nstderr:\n{}",
         stderr);
 
-    // Acceptance 2 (non-vacuity): a chain was actually skipped for
-    // degeneracy. Without this the test could pass without ever exercising
-    // the skip path (e.g. if no chain degenerated).
-    assert!(stderr.to_lowercase().contains("degenerate"),
-        "expected a degenerate-chain skip diagnostic in stderr — the test \
-         must actually exercise the skip path; got:\n{}", stderr);
+    // Acceptance 2: no chain was dropped mid-run for PF degeneracy (preflight
+    // may still redraw a start, which is not a mid-run chain drop).
+    assert!(!stderr.contains("✗ skipped") && !stderr.contains("PF degenerate"),
+        "IF2 must not drop chains mid-run on low ESS; got:\n{}", stderr);
 
-    // Acceptance 3: the surviving chains still produced the fit's IF2 run.
+    // Acceptance 3: all 6 chains completed and wrote the MLE method leaf.
     let leaf = cas_method_leaf(&find_fit_dir(&out), "if2");
     assert!(leaf.join("run.json").is_file(),
-        "surviving chains must still write the mle method leaf at {}", leaf.display());
+        "must write the mle method leaf at {}", leaf.display());
+    for cid in 0..6 {
+        assert!(leaf.join(format!("chain_{cid}/parameter_traces.tsv")).is_file(),
+            "chain {cid} should have completed instead of being dropped");
+    }
 }
 
 // ── mode 3: synthetic generation — N datasets → N content-addressed cells ──

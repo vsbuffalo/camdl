@@ -3,8 +3,10 @@
 A `fit.toml` is the runtime config for `camdl fit run` — it names the model, the
 data, what to estimate, what to fix, and the one inference method to fit with.
 It is **not** part of the model language: the `.camdl` file declares parameter
-names, bounds, and priors; the `fit.toml` selects which parameters to estimate
-and how. Every field below is verified against the parser (`config_v2.rs`).
+names and kinds (and optional domain bounds and priors); `fit.toml` selects
+which parameters to estimate, fixes the rest, and supplies or narrows bounds and
+priors for the fit. Every field below is verified against the parser
+(`config_v2.rs`).
 
 For the workflow these configs drive, see `camdl docs workflow`.
 
@@ -214,6 +216,33 @@ cell pins it.
 **`[fixed]`** — `param = value` for every model parameter you are _not_
 estimating. camdl requires every declared parameter to be either estimated or
 fixed.
+
+**`[[simplex_groups]]`** — optional array of tables declaring groups of
+estimated parameters that form a probability simplex (non-negative, summing to
+1), such as initial-state compartment fractions. Honored by `if2` (which
+perturbs members jointly in additive log-ratio space at t = 0 and maps back via
+softmax, matching pomp's `barycentric` transform); other algorithms warn. Every
+member must be listed in `[estimate]` with bounds inside `[0, 1]`, and a group
+needs at least two members:
+
+```toml
+[[simplex_groups]]
+params = ["S_0", "E_0", "I_0", "R_0"]
+
+[estimate]
+S_0 = { bounds = [0.0, 1.0], start = 0.03 }
+E_0 = { bounds = [0.0, 1.0], start = 0.00005 }
+I_0 = { bounds = [0.0, 1.0], start = 0.00004 }
+R_0 = { bounds = [0.0, 1.0], start = 0.96991 }
+
+[method.perturbation]
+# Optional per-member log-ratio SDs (default 1/6; simplex groups are always
+# perturbed at t = 0 only, so do not write `initial_state = true` on members)
+S_0 = 0.05
+E_0 = 0.05
+I_0 = 0.05
+R_0 = 0.05
+```
 
 **`[method]`** — the one inference method. `algorithm` picks the method and
 `backend` the simulator it fits against: `chain_binomial` for the

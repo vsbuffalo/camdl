@@ -531,9 +531,16 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             runner::record_chain_starts(out, files, &run_config, &drawn);
             let chain_init_source = drawn.rule.spelled();
             let chain_starts_kind = drawn.rule.kind();
+            let preflight_refused: Vec<(usize, String)> = drawn.refused.iter().map(|&cid| {
+                let reason = drawn.rejected.iter().rev()
+                    .find(|r| r.chain_id == cid)
+                    .map(|r| r.reason.clone())
+                    .unwrap_or_else(|| "start refused by pre-flight filter".to_string());
+                (cid, reason)
+            }).collect();
             let chain_results = runner::run_chains_with_per_chain_params(
                 out,
-                &run_config, Some(&per_chain_params), collector,
+                &run_config, Some(&per_chain_params), &preflight_refused, collector,
                 Some(files), heartbeat)
                 .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
             let elapsed = t0.elapsed();

@@ -1,13 +1,18 @@
-//! The particle-filter watchdogs shared by `bootstrap_filter` and IF2's inner
-//! filter, each a deterministic function of its inputs.
+//! The particle-filter watchdogs shared by `bootstrap_filter`, `pgas_init`,
+//! and IF2's inner filter, each a deterministic function of its inputs.
 //!
-//! `bootstrap_filter` and IF2's inner per-iteration PF loop both advance
-//! particles, reweight, and resample at each observation window. Both have
-//! the same implicit contract: *return a finite log-likelihood for any θ
-//! within the parameter bounds, in bounded compute.* That contract can break
-//! at bound-box extremes (σ at the upper bound, R₀ ≈ 50, …) where ESS
-//! collapses to ~1, and under a misconfiguration (e.g. a sub-microsecond `dt`)
-//! where the substep count explodes.
+//! `bootstrap_filter` and `pgas_init` evaluate a single parameter vector θ and
+//! must return a finite, reliable log-likelihood estimate in bounded compute.
+//! Both use [`check_pf_degeneracy`] to bail on sustained ESS collapse or
+//! all-particles-dead, and [`check_iteration_budget`] to cap cumulative
+//! substeps.
+//!
+//! IF2's inner filter is an optimization step whose endpoint is scored
+//! independently post-hoc by `loglik_eval`, so it continues through low ESS
+//! and observation-only filtering failures (`ESS == 0`, matching `pomp::mif2`),
+//! recording those counts in its diagnostics. It still uses [`DeathMask`],
+//! bails on `AllParticlesDead` when every particle fails a step, and enforces
+//! [`check_iteration_budget`].
 //!
 //! Two watchdogs, each a pure function of its inputs (no clock, no thread
 //! state), so a stored fit's log-likelihood is the same on every machine:
@@ -19,10 +24,8 @@
 //!      compute-blowup safety.
 //!
 //! The module also owns [`DeathMask`], the per-particle recovery policy from
-//! which the `dead_count` read by [`check_pf_degeneracy`] is derived. It lives
-//! here because `bootstrap_filter` and the unconditional SMC pass of
-//! `pgas_init` apply the same policy; IF2's inner filter does not use it (any
-//! step error ends that filter evaluation), so IF2 passes a `dead_count` of 0.
+//! which the `dead_count` read by [`check_pf_degeneracy`] is derived, shared
+//! by `bootstrap_filter`, `pgas_init`, and `if2`.
 //!
 //! There is no wall-clock limit. A limit on elapsed time would make the
 //! log-likelihood depend on machine speed: two runs with identical inputs could
