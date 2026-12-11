@@ -11,43 +11,55 @@ change.** The header answers those three and then gets out of the way.
 
 ### The header
 
+Open the file with a `#'` doc block — above `time_unit`, with only blank lines
+or `#` comments above it. The compiler carries the block in the IR envelope
+under `docs.model` (and stores it in `docs.json` under `model`), outside the
+hashed model object, so `camdl inspect`, `camdl render`, `camdl fit summary` and
+downstream scripts read it without opening the `.camdl` file, and editing it
+never re-keys a fit.
+
 ```camdl
-# National SEIR with a facility-death delay: cases and deaths from one
-# confirmation flow, deaths lagged through an isolation compartment.
-#
-# Base:    bvd_national_twocfr.camdl
-# Adds:    nothing.
-# Changes: f_cfr_unret becomes free with a beta(2,2) prior instead of being
-#          derived from f_cfr, so the data can violate the care ordering.
-#
-# Fitted to: confirmed cases (daily), facility deaths (daily), community
-# deaths (daily), lab confirmations (daily, a proportion over specimens).
-#
-# Why: with f_cfr_unret derived, f_cfr did not move (0.419 vs 0.429) and the
-# care-death stream sat at -3.49 nats against a -2.95 ceiling. If the ordering
-# constraint is what binds f_cfr, freeing it should move f_cfr_unret above
-# f_cfr. Full argument: notes/2026-08-22-cfr-ordering.md
+#' National SEIR with a facility-death delay: cases and deaths from one
+#' confirmation flow, deaths lagged through an isolation compartment.
+#'
+#' Fitted to: confirmed cases (daily), facility deaths (daily), community
+#' deaths (daily), lab confirmations (daily, a proportion over specimens).
+#'
+#' Why: with f_cfr_unret derived, f_cfr did not move (0.419 vs 0.429) and the
+#' care-death stream sat at -3.49 nats against a -2.95 ceiling. If the ordering
+#' constraint is what binds f_cfr, freeing it should move f_cfr_unret above
+#' f_cfr. Full argument: notes/2026-08-22-cfr-ordering.md
+#'
+#' @base bvd_national_twocfr.camdl
+#' @adds nothing
+#' @changes f_cfr_unret is free with a beta(2,2) prior instead of derived from f_cfr
 ```
 
-**One line first, saying what the model is.** Not what it branches from — what
-it _is_, in words a reader who has never seen the project can follow. This is
-the line that is most often missing, and it is the one a reader needs first.
+**One paragraph first, saying what the model is.** Not what it branches from —
+what it _is_, in words a reader who has never seen the project can follow. This
+is the line that is most often missing, and it is the one a reader needs first.
 
-**Then `Base:` / `Adds:` / `Changes:`.** One change per variant wherever
-possible, so the contrast is readable. `Base: none — root of the <name> line`
-for a root model. `Adds: nothing.` and `Changes: nothing.` are both good answers
-and should be written rather than omitted.
+**What it is fitted to**, one clause per stream saying what the stream measures.
+If a stream is doing something subtle — a proportion over a subset, a stock
+rather than a flow, a second pipeline onto the same latent quantity — that is
+the place to say so.
 
-**Then what it is fitted to**, one clause per stream saying what the stream
-measures. If a stream is doing something subtle — a proportion over a subset, a
-stock rather than a flow, a second pipeline onto the same latent quantity — that
-is the place to say so.
+**`Why:`** — the observation that motivates the change, and the pre-registered
+read that would confirm or refute it. Both are scientific content; do not
+compress them to hit a line count. Keep proportion, though: a header is not a
+paper, and a `Why:` that runs to paragraphs is an argument, and an argument
+belongs in a dated note that the header cites by filename.
 
-**Then `Why:`** — the observation that motivates the change, and the
-pre-registered read that would confirm or refute it. Both are scientific
-content; do not compress them to hit a line count. Keep proportion, though: a
-header is not a paper, and a `Why:` that runs to paragraphs is an argument, and
-an argument belongs in a dated note that the header cites by filename.
+**Structured `@tag` lines — `@base`, `@adds`, `@changes`, plus project
+metadata.** Write one `@tag` per line. One change per variant wherever possible,
+so the contrast is readable. Write `@base none` (or
+`@base none — root of the <name> line`) for a root model; `@adds nothing` and
+`@changes nothing` are both good answers and should be written rather than
+omitted. The model header's tag vocabulary is open — projects may add tags such
+as `@family`, `@features`, `@ref` or `@report`. Every `@tag` line is stored in
+file order under `docs.model.tags` in the IR envelope and `model.tags` in
+`docs.json` (with repeated tags kept as a list of strings in file order), while
+the prose paragraphs stay in `text`.
 
 Past forty lines, something in the header belongs somewhere else.
 
@@ -101,15 +113,6 @@ Neither kind of comment re-keys a model — a `#` comment never reaches the IR,
 and `#'` docs are carried in the IR envelope, outside the hashed `model` object
 — so a wrong citation can be corrected without orphaning any fit.
 
-### The header moves to `#'` when gh#750 lands
-
-A `#'` must attach to a declaration today, so a model-level one is a syntax
-error and the header above is written in `#` comments, which no tool can read.
-gh#750 adds a model-level doc slot; the header's shape does not change, only the
-sigil, and `camdl render`, the viewer and `camdl fit summary` will then be able
-to say what a model is without anyone opening the file. Write `#` headers until
-it lands.
-
 ### Body comments
 
 Comment at the seams, not line by line. What earns a comment:
@@ -127,8 +130,10 @@ What does not:
 
 ### Checklist
 
-- [ ] First line says what the model **is**, in plain words
-- [ ] `Base:` / `Adds:` / `Changes:` present, one change if possible
+- [ ] Header written as a top-of-file `#'` block, first line saying what the
+      model **is** in plain words
+- [ ] `@base` / `@adds` / `@changes` present, one per line, one change if
+      possible
 - [ ] Every observation stream named, with what it measures
 - [ ] `Why:` gives the motivating observation and the pre-registered read, or
       cites the note that argues it
