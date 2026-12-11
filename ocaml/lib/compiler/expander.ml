@@ -247,7 +247,7 @@ type context = {
   mutable description     : string option;
       (** The [description = "..."] string, which is part of the compiled
           model. *)
-  mutable model_doc       : Ast.doc option;
+  mutable model_doc       : Ast.model_doc option;
       (** The [#'] documentation block at the top of the file. Unlike
           [description] it is written to the envelope's [docs] section, not
           into the model, so editing it does not change the identity of any
@@ -9810,6 +9810,15 @@ let ir_doc_of_ast (d : Ast.doc option) : Ir.doc option =
   Option.map (fun (a : Ast.doc) ->
     { Ir.text = a.Ast.d_text; symbol = a.d_symbol; reference = a.d_ref }) d
 
+let ir_tag_value_of_ast = function
+  | Ast.TagOne s   -> Ir.TagOne s
+  | Ast.TagMany ss -> Ir.TagMany ss
+
+let ir_model_doc_of_ast (d : Ast.model_doc option) : Ir.model_doc option =
+  Option.map (fun (a : Ast.model_doc) ->
+    { Ir.md_text = a.Ast.md_text;
+      md_tags = List.map (fun (k, v) -> (k, ir_tag_value_of_ast v)) a.Ast.md_tags }) d
+
 (* Fold the file-header `#'` block and every source declaration's `#'` doc into
    the model's doc dictionary, keyed by base declaration name (matching what an
    author wrote and the logical names ObsSchema groups by). Only documented
@@ -9821,7 +9830,7 @@ let build_doc_index ctx : Ir.doc_index =
       | Some doc -> Some (get_name d, doc)
       | None     -> None) decls
   in
-  { Ir.di_model = ir_doc_of_ast ctx.model_doc;
+  { Ir.di_model = ir_model_doc_of_ast ctx.model_doc;
     Ir.di_parameters =
       collect (function Ast.PScalar s -> s.pname | Ast.PIndexed i -> i.pname)
               (function Ast.PScalar s -> s.pdoc  | Ast.PIndexed i -> i.pdoc)

@@ -1838,9 +1838,39 @@ let doc_of_json j =
   let s key = match member_opt key j with Some (`String v) -> Some v | _ -> None in
   { text = s "text"; symbol = s "symbol"; reference = s "ref" }
 
-(* The doc dictionary, serialized as `{ model: doc, category: { name: doc, … }, … }`.
-   The model's own doc (the file-header block) is a bare doc, not a
-   name-keyed map — there is one model. Empty categories are omitted; an
+let tag_value_to_json = function
+  | TagOne s   -> str s
+  | TagMany ss -> arr (List.map str ss)
+
+let tag_value_of_json = function
+  | `String s -> TagOne s
+  | `List xs  ->
+    TagMany (List.map (function
+      | `String s -> s
+      | _ -> fail "model doc tag list entry must be a string") xs)
+  | _ -> fail "model doc tag value must be a string or list of strings"
+
+let model_doc_is_empty (d : model_doc) : bool =
+  d.md_text = None && d.md_tags = []
+
+(* The model's own `#'` doc block. Each member is omitted when empty. *)
+let model_doc_to_json (d : model_doc) : Yojson.Safe.t =
+  obj (
+    (match d.md_text with None -> [] | Some t -> [("text", str t)]) @
+    (if d.md_tags = [] then []
+     else [("tags", obj (List.map (fun (k, v) -> (k, tag_value_to_json v)) d.md_tags))]))
+
+let model_doc_of_json j : model_doc =
+  let md_text = match member_opt "text" j with Some (`String v) -> Some v | _ -> None in
+  let md_tags = match member_opt "tags" j with
+    | Some (`Assoc kvs) -> List.map (fun (k, v) -> (k, tag_value_of_json v)) kvs
+    | _ -> []
+  in
+  { md_text; md_tags }
+
+(* The doc dictionary, serialized as `{ model: model_doc, category: { name: doc, … }, … }`.
+   The model's own doc (the file-header block) carries prose and structured
+   tags in file order — there is one model. Empty categories are omitted; an
    entirely-empty index serializes to `{}`, and the envelope omits the `docs`
    key altogether (see envelope_to_json). *)
 let doc_index_to_json (di : doc_index) : Yojson.Safe.t =
@@ -1849,7 +1879,9 @@ let doc_index_to_json (di : doc_index) : Yojson.Safe.t =
     else [(name, obj (List.map (fun (k, d) -> (k, doc_to_json d)) entries))]
   in
   obj (
-    (match di.di_model with None -> [] | Some d -> [("model", doc_to_json d)]) @
+    (match di.di_model with
+     | Some d when not (model_doc_is_empty d) -> [("model", model_doc_to_json d)]
+     | _ -> []) @
     category "parameters"   di.di_parameters @
     category "constants"    di.di_constants @
     category "compartments" di.di_compartments @
@@ -1865,7 +1897,7 @@ let doc_index_of_json j : doc_index =
     | _ -> []
   in
   { di_model        = (match member_opt "model" j with
-                       | Some (`Assoc _ as d) -> Some (doc_of_json d)
+                       | Some (`Assoc _ as d) -> Some (model_doc_of_json d)
                        | _ -> None);
     di_parameters   = category "parameters";
     di_constants    = category "constants";
@@ -1877,7 +1909,7 @@ let doc_index_of_json j : doc_index =
     di_noise        = category "noise"; }
 
 let doc_index_is_empty (di : doc_index) : bool =
-  di.di_model = None
+  (match di.di_model with None -> true | Some d -> model_doc_is_empty d)
   && di.di_parameters = [] && di.di_constants = [] && di.di_compartments = [] && di.di_transitions = []
   && di.di_observations = [] && di.di_dimensions = [] && di.di_quantities = [] && di.di_noise = []
 

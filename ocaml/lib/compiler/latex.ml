@@ -574,7 +574,7 @@ type r_dynamics = { ry_state : string; ry_lhs : string; ry_rhs : string }
     [camdlc render --format json] prints. *)
 type rendered_model = {
   rm_name : string;                       (** The model's name, from its file name. *)
-  rm_doc : doc option;                    (** The model's own [#'] block, at the head of the file. *)
+  rm_doc : model_doc option;              (** The model's own [#'] block, at the head of the file. *)
   rm_mode : string;                       (** ["indexed"], or ["expanded over "] and the expanded dimensions. *)
   rm_states : string list;                (** The compartment names, as declared. *)
   rm_dims : (string * string list) list;  (** Each dimension whose levels the model lists, with its levels in order; a dimension read from a file is left out. *)
@@ -653,19 +653,30 @@ let to_document (rm : rendered_model) : string =
   p "\\begin{document}\n";
   p "\\begin{center}\\Large\\textbf{Model: \\texttt{%s}}\\end{center}\n\\vspace{0.5em}\n\n" (escape rm.rm_name);
   (* The model's own `#'` block: what this model is, before any of its
-     mathematics. Each source line stays a line, so a `@base`/`@adds`/`@changes`
-     lineage header reads as the author laid it out. *)
+     mathematics. Prose paragraphs first, then each structured tag in file
+     order (`@ref` in smaller type). *)
   (match rm.rm_doc with
-   | Some { d_text; d_ref; _ } ->
-     (match d_text with
+   | Some { md_text; md_tags } ->
+     (match md_text with
       | Some t ->
-        List.iter (fun line -> p "\\noindent %s\\par\n" (escape_prose line))
+        List.iter (fun line ->
+          if line <> "" then p "\\noindent %s\\par\n" (escape_prose line))
           (String.split_on_char '\n' t);
         p "\\medskip\n\n"
       | None -> ());
-     (match d_ref with
-      | Some r -> p "\\noindent\\small %s\\normalsize\\par\\medskip\n\n" (escape_prose r)
-      | None -> ())
+     if md_tags <> [] then begin
+       List.iter (fun (k, v) ->
+         let vals = match v with TagOne s -> [ s ] | TagMany ss -> ss in
+         List.iter (fun s ->
+           if k = "ref" then
+             p "\\noindent\\small %s\\normalsize\\par\\medskip\n\n" (escape_prose s)
+           else
+             let line = if s = "" then "@" ^ k else Printf.sprintf "@%s %s" k s in
+             p "\\noindent %s\\par\n" (escape_prose line))
+           vals)
+         md_tags;
+       p "\\medskip\n\n"
+     end
    | None -> ());
   List.iter
     (fun (name, levels) ->
@@ -701,13 +712,21 @@ let to_json (rm : rendered_model) : string =
   let str s : Yojson.Safe.t = `String s in
   let opt_desc = function Some d -> [ ("description", str d) ] | None -> [] in
   (* The model's own `#'` block, keyed exactly as in the IR envelope's
-     `docs.model` (`text` / `symbol` / `ref`) so a consumer reads one shape from
-     either source. Absent when the file opens with no `#'` block. *)
+     `docs.model` (`text` / `tags`) so a consumer reads one shape from either
+     source. Absent when the file opens with no `#'` block. *)
+  let tag_value_json = function
+    | TagOne s   -> str s
+    | TagMany ss -> `List (List.map str ss)
+  in
   let doc_field = match rm.rm_doc with
     | None -> []
-    | Some { d_text; d_symbol; d_ref } ->
-      let f k = function None -> [] | Some v -> [ (k, str v) ] in
-      match f "text" d_text @ f "symbol" d_symbol @ f "ref" d_ref with
+    | Some { md_text; md_tags } ->
+      let fields =
+        (match md_text with None -> [] | Some t -> [ ("text", str t) ]) @
+        (if md_tags = [] then []
+         else [ ("tags", `Assoc (List.map (fun (k, v) -> (k, tag_value_json v)) md_tags)) ])
+      in
+      match fields with
       | []  -> []
       | kvs -> [ ("doc", `Assoc kvs) ]
   in

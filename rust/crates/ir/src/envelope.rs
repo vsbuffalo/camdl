@@ -16,9 +16,60 @@
 //!   result's key covers them.
 
 use std::collections::BTreeMap;
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use crate::Model;
 use crate::parameter::DocBlock;
+
+/// The value of one `@tag` in the model's file-header `#'` block: a single
+/// string when the tag appears once, or a list of strings in file order when
+/// the tag is repeated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TagValue {
+    /// The tag appeared once (`"base": "none"`).
+    One(String),
+    /// The tag appeared more than once, in file order (`"ref": ["A", "B"]`).
+    Many(Vec<String>),
+}
+
+impl TagValue {
+    /// Every value carried by this tag, in file order.
+    pub fn as_slice(&self) -> &[String] {
+        match self {
+            TagValue::One(s) => std::slice::from_ref(s),
+            TagValue::Many(vs) => vs.as_slice(),
+        }
+    }
+}
+
+/// The model's own `#'` documentation block (the file header): free-text
+/// description paragraphs plus structured `@tag` metadata in file order.
+///
+/// Unlike a declaration [`DocBlock`] (whose tag vocabulary is closed to
+/// `@symbol` and `@ref`), the model header's tag vocabulary is open: every
+/// `@tag` line (including `@ref`) is parsed into `tags` keyed by tag name
+/// without the leading `@`. Empty fields are omitted from serialization.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelDoc {
+    /// Free-text description paragraphs (non-`@tag` lines).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Structured `@tag` entries in first-appearance file order, keyed by tag
+    /// name without the leading `@`.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub tags: IndexMap<String, TagValue>,
+}
+
+impl ModelDoc {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_none() && self.tags.is_empty()
+    }
+}
+
+fn model_doc_is_absent(doc: &Option<ModelDoc>) -> bool {
+    doc.as_ref().is_none_or(ModelDoc::is_empty)
+}
 
 /// The model's `#'` documentation dictionary, carried at the envelope level:
 /// presentation metadata outside `Model`, and so outside the model hash and
@@ -29,16 +80,16 @@ use crate::parameter::DocBlock;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelDocs {
     /// The model's own doc: the file-header `#'` block — what the model is,
-    /// what it is fitted to, what it branches from. Not a map, since there is
-    /// one model. `None` when the file opens with no `#'` block.
+    /// what it is fitted to, and its structured `@tag` metadata. Not a map,
+    /// since there is one model. `None` when the file opens with no `#'` block.
     ///
     /// This answers "what is this model?" without opening the `.camdl`. It is
     /// envelope metadata, not a second `Model::description`, because
     /// `Model::description` enters the model hash: correcting it changes the
     /// model identity `camdl` prints and compares, and a description nobody
     /// dares correct is worse than none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<DocBlock>,
+    #[serde(default, skip_serializing_if = "model_doc_is_absent")]
+    pub model: Option<ModelDoc>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parameters: BTreeMap<String, DocBlock>,
     /// Model constants' docs (typed constant `let`s), keyed by name.
@@ -60,7 +111,7 @@ pub struct ModelDocs {
 
 impl ModelDocs {
     pub fn is_empty(&self) -> bool {
-        self.model.is_none()
+        model_doc_is_absent(&self.model)
             && self.parameters.is_empty()
             && self.constants.is_empty()
             && self.compartments.is_empty()
@@ -205,47 +256,56 @@ mod doc_dict_tests {
         assert_eq!(docs, back);
     }
 
-    /// The model's own `#'` block. A multi-line header — prose plus the
-    /// `@base`/`@adds`/`@changes` lineage lines the compiler keeps as free text
-    /// — must survive the round trip with its line structure intact, because
-    /// that text is the answer to "what is this model" for every consumer that
-    /// reads the sidecar instead of the `.camdl`.
+    /// The model's own `#'` block: free-text description plus structured `@tag`
+    /// metadata (single values and repeated lists) in file order.
     #[test]
     fn model_docs_carry_the_models_own_doc_block() {
         let mut docs = ModelDocs::default();
         assert!(docs.is_empty(), "a default dictionary documents nothing");
-        docs.model = Some(DocBlock {
-            text: Some(
-                "National SEIR with a facility-death delay.\n\
-                 @base bvd_national_twocfr.camdl\n\
-                 @adds nothing"
+        let mut tags = IndexMap::new();
+        tags.insert("family".into(), TagValue::One("he2010".into()));
+        tags.insert("base".into(), TagValue::One("none".into()));
+        tags.insert("adds".into(), TagValue::One("nothing".into()));
+        tags.insert("changes".into(), TagValue::One("nothing".into()));
+        tags.insert(
+            "features".into(),
+            TagValue::One("term_forcing cohort_entry imports mixing_exponent gamma_noise".into()),
+        );
+        tags.insert(
+            "ref".into(),
+            TagValue::Many(vec![
+                "He, Ionides & King 2010, J R Soc Interface 7:271-283, doi:10.1098/rsif.2009.0151"
                     .into(),
-            ),
-            symbol:    None,
-            reference: Some("Camacho et al. 2015".into()),
+                "Bjørnstad, Finkenstädt & Grenfell 2002".into(),
+            ]),
+        );
+        tags.insert("report".into(), TagValue::One("site/modeling/he2010.qmd".into()));
+        docs.model = Some(ModelDoc {
+            text: Some("London measles SEIR with term-time forcing.".into()),
+            tags,
         });
         // A model doc alone makes the dictionary non-empty, so the envelope
         // serializes `docs` for a model that documents only itself.
         assert!(!docs.is_empty());
         let json = serde_json::to_string(&docs).unwrap();
         assert!(json.contains("\"model\""), "{json}");
+        assert!(json.contains("\"tags\""), "{json}");
         assert!(!json.contains("parameters"), "{json}");
         let back: ModelDocs = serde_json::from_str(&json).unwrap();
         assert_eq!(docs, back);
-        let text = back.model.unwrap().text.unwrap();
+        let back_keys: Vec<&str> =
+            back.model.as_ref().unwrap().tags.keys().map(String::as_str).collect();
         assert_eq!(
-            text.lines().count(),
-            3,
-            "the lineage lines stay on their own lines: {text:?}"
+            back_keys,
+            vec!["family", "base", "adds", "changes", "features", "ref", "report"],
+            "tag key order must survive JSON round-trip"
         );
     }
 
     /// The cross-language contract, on a committed golden the OCaml compiler
     /// actually emitted: `ocaml/golden/sir_basic.camdl` opens with a `#'` header
-    /// block, so its golden IR must carry `docs.model` and Rust must read it
-    /// under that key. A key-name disagreement between the two sides is
-    /// otherwise silent — Rust would simply see `None` and every consumer would
-    /// show an undocumented model.
+    /// block, so its golden IR must carry `docs.model` and Rust must read its
+    /// prose and structured tags in file order.
     #[test]
     fn the_ocaml_compiler_emits_the_model_doc_under_the_key_rust_reads() {
         let json = std::fs::read_to_string(concat!(
@@ -260,9 +320,16 @@ mod doc_dict_tests {
             text.contains("susceptible individuals become infectious"),
             "prose survived the compile: {text:?}"
         );
-        // The lineage lines are free text kept on their own lines.
-        assert!(text.lines().any(|l| l.starts_with("@base ")), "{text:?}");
-        assert_eq!(doc.reference.as_deref(), Some("Kermack and McKendrick 1927"));
+        assert!(!text.contains("@base"), "tags are split out of prose: {text:?}");
+        let tag_keys: Vec<&str> = doc.tags.keys().map(String::as_str).collect();
+        assert_eq!(tag_keys, vec!["base", "adds", "changes", "ref"]);
+        assert_eq!(doc.tags.get("base"), Some(&TagValue::One("none — root model".into())));
+        assert_eq!(doc.tags.get("adds"), Some(&TagValue::One("nothing".into())));
+        assert_eq!(doc.tags.get("changes"), Some(&TagValue::One("nothing".into())));
+        assert_eq!(
+            doc.tags.get("ref"),
+            Some(&TagValue::One("Kermack and McKendrick 1927".into()))
+        );
         // The parameter docs of the same model are untouched by the model slot.
         assert!(env.docs.parameters.contains_key("beta"));
     }

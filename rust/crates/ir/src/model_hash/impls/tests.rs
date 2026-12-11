@@ -1116,8 +1116,9 @@ fn a_model_level_doc_does_not_re_key_the_model() {
     .expect("read sir_basic.ir.json");
     let documented = plain.replacen(
         "\"model\":",
-        "\"docs\":{\"model\":{\"text\":\"National SEIR with a facility-death delay.\\n\
-         @base bvd_national_twocfr.camdl\",\"ref\":\"Camacho et al. 2015\"}},\"model\":",
+        "\"docs\":{\"model\":{\"text\":\"National SEIR with a facility-death delay.\",\
+         \"tags\":{\"family\":\"he2010\",\"base\":\"bvd_national_twocfr.camdl\",\
+         \"ref\":[\"Camacho et al. 2015\",\"He et al. 2010\"]}}},\"model\":",
         1,
     );
     assert_ne!(plain, documented, "the splice must actually change the JSON");

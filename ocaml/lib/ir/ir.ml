@@ -1168,11 +1168,28 @@ type doc = {
   reference: string option;   (** The [@ref] line: a citation. It serialises as ["ref"]. *)
 }
 
+(** The value of one [@tag] in the model's file-header [#'] block: a single
+    string when the tag appears once, or a list of strings in file order when
+    the tag is repeated. *)
+type tag_value =
+  | TagOne  of string
+  | TagMany of string list
+
+(** The model's file-header [#'] documentation block, kept for display and
+    project metadata. Not part of the run's identity. *)
+type model_doc = {
+  md_text: string option;
+      (** The free-text description paragraphs. *)
+  md_tags: (string * tag_value) list;
+      (** Structured [@tag] entries in first-appearance file order, keyed by
+          tag name without the leading [@]. *)
+}
+
 (** Every [#'] block of the model, by category and declared (not expanded)
     name. It is serialised beside the model in the JSON envelope, not inside
     it, so correcting documentation never changes the run's identity. *)
 type doc_index = {
-  di_model:        doc option;
+  di_model:        model_doc option;
       (** The block at the head of the file, about the model as a whole. *)
   di_parameters:   (string * doc) list;
   di_constants:    (string * doc) list;

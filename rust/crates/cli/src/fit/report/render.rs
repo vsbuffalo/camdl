@@ -488,12 +488,24 @@ pub(crate) fn summary_head(
         Line(vec![Span::styled(dir, Style::Bold), Span::plain("/")]),
     ];
     if let Some(d) = &docs.model {
-        if let Some(t) = &d.text {
+        if !d.is_empty() {
             out.push(Line::default());
-            out.extend(t.lines().map(|l| plain(format!("  {l}"))));
         }
-        if let Some(r) = &d.reference {
-            out.push(plain(format!("  [{r}]")));
+        if let Some(t) = &d.text {
+            out.extend(t.lines().map(|l| {
+                if l.is_empty() { Line::default() } else { plain(format!("  {l}")) }
+            }));
+        }
+        for (k, v) in &d.tags {
+            for s in v.as_slice() {
+                if k == "ref" {
+                    out.push(plain(format!("  [{s}]")));
+                } else if s.is_empty() {
+                    out.push(plain(format!("  @{k}")));
+                } else {
+                    out.push(plain(format!("  @{k} {s}")));
+                }
+            }
         }
     }
     out.extend(text_lines(&parameter_legend(&docs.parameters, parameters)));

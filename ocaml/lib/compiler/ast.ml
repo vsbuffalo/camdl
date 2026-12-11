@@ -409,14 +409,34 @@ end
 type doc = {
   d_text   : string option;
       (** The prose lines, joined with spaces; [None] when the block has only
-          tags. In the model's header block, each line that starts with an
-          unrecognised [@] tag is kept here on a line of its own. *)
+          tags. *)
   d_symbol : string option;
       (** [@symbol]: the label to show for the declaration in plots and
           reports. *)
   d_ref    : string option;
       (** [@ref]: a citation for the definition. On a declaration, any tag
           other than [@symbol] and [@ref] is error E111. *)
+}
+
+(** The value of one [@tag] in the model's file-header [#'] block: a single
+    string when the tag appears once, or a list of strings in file order when
+    the tag is repeated. *)
+type tag_value =
+  | TagOne  of string
+  | TagMany of string list
+
+(** The file-header [#'] documentation block that documents the model as a
+    whole. Its [@tag] vocabulary is open: every [@tag] line (including [@ref])
+    is parsed into [md_tags] in file order, leaving [md_text] with the
+    free-text description paragraphs. *)
+type model_doc = {
+  md_text : string option;
+      (** Prose paragraphs: consecutive non-tag lines join with spaces, and
+          blank [#'] lines separate paragraphs with ["\n\n"]. [None] when the
+          header holds only tags. *)
+  md_tags : (string * tag_value) list;
+      (** Structured [@tag] entries in first-appearance file order, keyed by
+          tag name without the leading [@]. *)
 }
 
 (** One compartment of the [compartments] block: its name, kind and doc
@@ -1452,7 +1472,7 @@ type declaration =
   | DDescription of string * loc
       (** [description = "..."]: a one-line description of the model, with
           the declaration's span. *)
-  | DModelDoc    of doc
+  | DModelDoc    of model_doc
       (** The [#'] block at the head of the file, which documents the model
           rather than a declaration. Only the first item of the list can be
           one. *)

@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.53",
+  "ir_version": "0.54",
   "validated_by": "ocaml-compiler-v0.52",
   "model": {
     "name": "bimolecular",

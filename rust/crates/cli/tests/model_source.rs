@@ -104,6 +104,92 @@ fn a_camdl_model_stores_its_render_and_graph() {
 }
 
 #[test]
+fn model_level_tags_reach_docs_json_structured_and_in_file_order() {
+    let tagged_model = r#"
+#' London measles SEIR with term-time forcing and cohort entry.
+#' @family he2010
+#' @base none
+#' @adds nothing
+#' @changes nothing
+#' @features term_forcing cohort_entry imports mixing_exponent gamma_noise
+#' @ref He, Ionides & King 2010, J R Soc Interface 7:271-283, doi:10.1098/rsif.2009.0151
+#' @ref Bjørnstad, Finkenstädt & Grenfell 2002, Ecol Monogr 72:169-184
+#' @report site/modeling/he2010.qmd
+
+time_unit = 'days
+compartments { S, I, R }
+parameters {
+  beta  : rate in [0.01, 2.0]
+  gamma : rate in [0.01, 1.0]
+}
+let N = S + I + R
+transitions {
+  infection : S --> I @ beta * S * I / N
+  recovery  : I --> R @ gamma * I
+}
+init { S = 990  I = 10 }
+simulate { from = 0 'days  to = 5 'days }
+scenarios { baseline { set = { beta = 0.3  gamma = 0.1 } } }
+"#;
+    let tmp = tempfile::tempdir().unwrap();
+    let model = tmp.path().join("he2010.camdl");
+    std::fs::write(&model, tagged_model).unwrap();
+    let store = tmp.path().join("store");
+    simulate(&model, &store);
+
+    let cell = cell_folder(&store).to_string_lossy().into_owned();
+    let cat = camdl(&["cat", &cell, "model_source:docs", "--store", &store.to_string_lossy()]);
+    assert!(cat.status.success(), "cat docs: {}", String::from_utf8_lossy(&cat.stderr));
+
+    // Deserialize through the typed ModelDocs (IndexMap) so key order is verified.
+    let typed: ir::ModelDocs = serde_json::from_slice(&cat.stdout).expect("parse docs.json");
+    let mdoc = typed.model.expect("docs.json carries model doc");
+    assert_eq!(
+        mdoc.text.as_deref(),
+        Some("London measles SEIR with term-time forcing and cohort entry.")
+    );
+    let keys: Vec<&str> = mdoc.tags.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        vec!["family", "base", "adds", "changes", "features", "ref", "report"],
+        "docs.json must preserve tag file order"
+    );
+    assert_eq!(mdoc.tags.get("family"), Some(&ir::TagValue::One("he2010".into())));
+    assert_eq!(mdoc.tags.get("base"), Some(&ir::TagValue::One("none".into())));
+    assert_eq!(mdoc.tags.get("adds"), Some(&ir::TagValue::One("nothing".into())));
+    assert_eq!(mdoc.tags.get("changes"), Some(&ir::TagValue::One("nothing".into())));
+    assert_eq!(
+        mdoc.tags.get("features"),
+        Some(&ir::TagValue::One(
+            "term_forcing cohort_entry imports mixing_exponent gamma_noise".into()
+        ))
+    );
+    assert_eq!(
+        mdoc.tags.get("ref"),
+        Some(&ir::TagValue::Many(vec![
+            "He, Ionides & King 2010, J R Soc Interface 7:271-283, doi:10.1098/rsif.2009.0151"
+                .into(),
+            "Bjørnstad, Finkenstädt & Grenfell 2002, Ecol Monogr 72:169-184".into(),
+        ]))
+    );
+    assert_eq!(
+        mdoc.tags.get("report"),
+        Some(&ir::TagValue::One("site/modeling/he2010.qmd".into()))
+    );
+
+    // Also verify the raw JSON text preserves the file order (not sorted alphabetically).
+    let raw = String::from_utf8(cat.stdout).unwrap();
+    let positions: Vec<usize> = ["\"family\"", "\"base\"", "\"adds\"", "\"changes\"", "\"features\"", "\"ref\"", "\"report\""]
+        .iter()
+        .map(|k| raw.find(k).unwrap_or_else(|| panic!("missing key {k} in {raw}")))
+        .collect();
+    assert!(
+        positions.windows(2).all(|w| w[0] < w[1]),
+        "raw docs.json keys must appear in file order, got positions {positions:?} in:\n{raw}"
+    );
+}
+
+#[test]
 fn a_compiled_model_has_no_render_and_says_so() {
     let tmp = tempfile::tempdir().unwrap();
     let model = tmp.path().join("sir.camdl");

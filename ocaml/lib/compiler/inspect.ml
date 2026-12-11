@@ -197,24 +197,35 @@ let run_summary ppf (model : Ir.model) ctx (sum : Expander.model_summary) =
   Term_style.bold (Term_style.transition Fmt.string) ppf model.name;
   Fmt.pf ppf "@\n";
   (* The model's own `#'` block — the answer to "what is this model?"
-     without opening the file. One source line per output line, so a
-     `@base`/`@adds`/`@changes` lineage header stays readable. *)
+     without opening the file. Prose paragraphs first, then each structured
+     tag in file order (`@ref` bracketed). *)
   (match model.doc_index.di_model with
    | Some d ->
      Fmt.pf ppf "@\n";
-     (match d.text with
+     (match d.Ir.md_text with
       | Some t ->
         List.iter
           (fun line ->
-             Term_style.dim_style Fmt.string ppf "  ";
-             Term_style.dim_style Fmt.string ppf line;
-             Fmt.pf ppf "@\n")
+             if line = "" then Fmt.pf ppf "@\n"
+             else begin
+               Term_style.dim_style Fmt.string ppf "  ";
+               Term_style.dim_style Fmt.string ppf line;
+               Fmt.pf ppf "@\n"
+             end)
           (String.split_on_char '\n' t)
       | None -> ());
-     (match d.reference with
-      | Some r -> Term_style.dim_style Fmt.string ppf (Printf.sprintf "  [%s]" r);
-                  Fmt.pf ppf "@\n"
-      | None -> ())
+     List.iter
+       (fun (k, v) ->
+          let vals = match v with Ir.TagOne s -> [ s ] | Ir.TagMany ss -> ss in
+          List.iter (fun s ->
+            let line =
+              if k = "ref" then Printf.sprintf "  [%s]" s
+              else if s = "" then Printf.sprintf "  @%s" k
+              else Printf.sprintf "  @%s %s" k s
+            in
+            Term_style.dim_style Fmt.string ppf line;
+            Fmt.pf ppf "@\n") vals)
+       d.Ir.md_tags
    | None -> ());
   Fmt.pf ppf "@\n";
   let lbl s = Term_style.dim_style Fmt.string ppf s in

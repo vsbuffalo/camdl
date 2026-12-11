@@ -421,12 +421,19 @@ time_unit = 'days
 
 Say what the compartments mean, what observation streams it is fitted to, and —
 when the model is a variant of another — what it branches from and what that
-variant changes. `@base` / `@adds` / `@changes` are free text the compiler keeps
-verbatim; nothing validates them, and no other `@tag` is refused here. The block
-reaches `camdl inspect`, both `camdl render` projections, and the fit sidecar,
-so "what is this model?" is answerable without opening the file. It is envelope
-metadata, so correcting it never re-keys a fit — write real content, and fix it
-when it is wrong.
+variant changes. The header's `@tag` vocabulary is open: every `@tag` line (one
+per line, such as `@base`, `@adds`, `@changes`, `@family`, `@features`, `@ref`,
+`@report`) is parsed into structured entries under `docs.model.tags` in the IR
+envelope, `model.tags` in stored `docs.json`
+(`camdl cat <handle>
+model_source:docs`), and `doc.tags` in
+`camdl render <model> --format json`, in file order (with repeated tags kept as
+a list of strings). Prose paragraphs stay in `text`. Nothing validates
+model-level tags, and no `@tag` is refused here. The block also reaches
+`camdl inspect`, LaTeX `camdl render`, and `camdl fit summary`, so "what is this
+model?" is answerable without opening the file. It is envelope metadata, so
+correcting it never re-keys a fit — write real content, and fix it when it is
+wrong.
 
 **A second exit from an Erlang-staged compartment is written on the compartment,
 never on its stages.** When `E` has `via erlang(stages = 3, ...)`, write deaths,

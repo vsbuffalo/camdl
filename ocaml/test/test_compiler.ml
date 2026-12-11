@@ -15894,26 +15894,85 @@ let test_model_doc_reaches_ir () =
   let m = compile_expect_ok model_doc_src in
   match m.Ir.doc_index.Ir.di_model with
   | None -> Alcotest.fail "the file-header #' block is missing from docs.model"
-  | Some (d : Ir.doc) ->
-    let text = match d.Ir.text with
+  | Some (d : Ir.model_doc) ->
+    let text = match d.Ir.md_text with
       | Some t -> t
       | None -> Alcotest.fail "docs.model carries no prose" in
-    (* Prose lines join into one paragraph, as they do on a declaration. *)
-    Alcotest.(check bool) "prose is present and joined" true
-      (contains_substring ~needle:"Two-patch SEIR for cVDPV2, fitted to AFP and \
-                                   environmental surveillance. The second prose line" text);
-    (* @base/@adds/@changes are free text at model level — kept verbatim, each
-       on its own line, so a lineage header round-trips as written. They are
-       not validated. *)
-    Alcotest.(check bool) "@base line kept verbatim" true
-      (List.mem "@base polio_national.camdl" (String.split_on_char '\n' text));
-    Alcotest.(check bool) "@adds line kept verbatim" true
-      (List.mem "@adds a second patch" (String.split_on_char '\n' text));
-    Alcotest.(check bool) "@changes line kept verbatim" true
-      (List.mem "@changes nothing else" (String.split_on_char '\n' text));
-    (* @ref keeps its slot, exactly as on a declaration. *)
-    Alcotest.(check (option string)) "@ref is split out of the prose"
-      (Some "Anderson & May 1991, ch. 6") d.Ir.reference
+    (* Prose lines join into one paragraph, and tags are parsed out of prose. *)
+    Alcotest.(check string) "prose is present and joined, without @tag lines"
+      "Two-patch SEIR for cVDPV2, fitted to AFP and environmental surveillance. \
+       The second prose line joins the first into one paragraph."
+      text;
+    (* Every @tag (including @ref) is stored in md_tags in file order. *)
+    let expected_tags = [
+      ("base",    Ir.TagOne "polio_national.camdl");
+      ("adds",    Ir.TagOne "a second patch");
+      ("changes", Ir.TagOne "nothing else");
+      ("ref",     Ir.TagOne "Anderson & May 1991, ch. 6");
+    ] in
+    Alcotest.(check bool) "all tags parsed in file order" true
+      (d.Ir.md_tags = expected_tags)
+
+let london_measles_doc_src = {|
+#' London measles SEIR with term-time forcing and cohort entry.
+#' Fitted to biweekly reported cases in London (1944-1964).
+#'
+#' @family he2010
+#' @base none
+#' @adds nothing
+#' @changes nothing
+#' @features term_forcing cohort_entry imports mixing_exponent gamma_noise
+#' @ref He, Ionides & King 2010, J R Soc Interface 7:271-283, doi:10.1098/rsif.2009.0151
+#' @ref Bjørnstad, Finkenstädt & Grenfell 2002, Ecol Monogr 72:169-184
+#' @report site/modeling/he2010.qmd
+
+time_unit = 'days
+compartments { S, E, I, R }
+let N = S + E + I + R
+parameters {
+  beta  : rate in [0.001, 5.0]
+  sigma : rate in [0.05, 0.5]
+  gamma : rate in [0.05, 0.5]
+}
+transitions {
+  exposure  : S --> E @ beta * S * I / N
+  onset     : E --> I @ sigma * E
+  recovery  : I --> R @ gamma * I
+}
+init { S = 100000  E = 20  I = 20 }
+simulate { from = 0 'days to = 90 'days }
+|}
+
+let test_model_doc_structured_tags_and_repeats () =
+  let m = compile_expect_ok london_measles_doc_src in
+  let d = match m.Ir.doc_index.Ir.di_model with
+    | Some d -> d
+    | None -> Alcotest.fail "missing docs.model" in
+  Alcotest.(check (option string)) "first paragraph kept as prose"
+    (Some "London measles SEIR with term-time forcing and cohort entry. \
+           Fitted to biweekly reported cases in London (1944-1964).")
+    d.Ir.md_text;
+  let expected_tags = [
+    ("family",   Ir.TagOne "he2010");
+    ("base",     Ir.TagOne "none");
+    ("adds",     Ir.TagOne "nothing");
+    ("changes",  Ir.TagOne "nothing");
+    ("features", Ir.TagOne "term_forcing cohort_entry imports mixing_exponent gamma_noise");
+    ("ref",      Ir.TagMany [
+      "He, Ionides & King 2010, J R Soc Interface 7:271-283, doi:10.1098/rsif.2009.0151";
+      "Bjørnstad, Finkenstädt & Grenfell 2002, Ecol Monogr 72:169-184";
+    ]);
+    ("report",   Ir.TagOne "site/modeling/he2010.qmd");
+  ] in
+  Alcotest.(check bool) "structured tags and repeated @ref preserved in file order" true
+    (d.Ir.md_tags = expected_tags);
+  (* Round-trip through JSON preserves both values and exact key order. *)
+  let json = Serde.model_to_string m in
+  let back = match Serde.model_of_string json with
+    | Ok m2 -> m2
+    | Error e -> Alcotest.failf "round-trip failed: %s" e in
+  Alcotest.(check bool) "tags round-trip identically in file order" true
+    (back.Ir.doc_index.Ir.di_model = Some d)
 
 let test_model_doc_absent_when_undocumented () =
   (* Absent, not an empty block: a model that documents nothing must serialize
@@ -15946,11 +16005,11 @@ let test_model_doc_round_trips_through_json () =
     | Ok m2 -> m2
     | Error e -> Alcotest.failf "envelope round-trip failed: %s" e in
   Alcotest.(check (option string)) "prose survives compile → IR → parse"
-    (Option.bind m.Ir.doc_index.Ir.di_model (fun d -> d.Ir.text))
-    (Option.bind back.Ir.doc_index.Ir.di_model (fun d -> d.Ir.text));
-  Alcotest.(check (option string)) "@ref survives compile → IR → parse"
-    (Some "Anderson & May 1991, ch. 6")
-    (Option.bind back.Ir.doc_index.Ir.di_model (fun d -> d.Ir.reference))
+    (Option.bind m.Ir.doc_index.Ir.di_model (fun d -> d.Ir.md_text))
+    (Option.bind back.Ir.doc_index.Ir.di_model (fun d -> d.Ir.md_text));
+  Alcotest.(check bool) "tags survive compile → IR → parse in file order" true
+    (Option.map (fun d -> d.Ir.md_tags) m.Ir.doc_index.Ir.di_model
+     = Option.map (fun d -> d.Ir.md_tags) back.Ir.doc_index.Ir.di_model)
 
 let test_model_doc_reaches_inspect () =
   let out = doc_inspect_output ~src:model_doc_src `Summary in
@@ -20302,6 +20361,8 @@ let () =
     "model_doc_comments_gh750", [
       Alcotest.test_case "file-header #' block reaches docs.model"
         `Quick test_model_doc_reaches_ir;
+      Alcotest.test_case "structured tags and repeated tags preserve file order"
+        `Quick test_model_doc_structured_tags_and_repeats;
       Alcotest.test_case "absent (not empty) when the file has no header block"
         `Quick test_model_doc_absent_when_undocumented;
       Alcotest.test_case "the hashed model body does not move"

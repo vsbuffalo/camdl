@@ -1,4 +1,4 @@
-{"ir_version":"0.53","validated_by":"ocaml-compiler-v0.53","model":{"name":"bspline_param_coefs","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.54","validated_by":"ocaml-compiler-v0.54","model":{"name":"bspline_param_coefs","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S","kind":"integer"},
 {"name":"I","kind":"integer"},
 {"name":"R","kind":"integer"}
@@ -23,7 +23,7 @@
 {"name":"N","expr":{"pop_sum":["S","I","R"]}}
 ],"lets":[
 {"name":"N","lowering":{"lowered":{"expr":{"pop_sum":["S","I","R"]}}}}
-]},"docs":{"model":{"text":"SIR whose transmission rate is exp of a cubic B-spline with estimable coefficients: positive for any coefficients, smooth through time, and held at its last value past day 100. Each coefficient's rate gradient is the forcing's value times one basis function.\n@base bspline_loglink.camdl\n@adds parameter coefficients, so the rate carries their gradients\n@changes the window is [0, 100] days with six basis functions"},"parameters":{"gamma":{"text":"recovery rate; the mean infectious period is 1/gamma","symbol":"γ"},"b1":{"text":"log transmission rate (per day) at the spline's k-th coefficient"},"N0":{"text":"total population size"},"I0":{"text":"initial number infectious"}}},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
+]},"docs":{"model":{"text":"SIR whose transmission rate is exp of a cubic B-spline with estimable coefficients: positive for any coefficients, smooth through time, and held at its last value past day 100. Each coefficient's rate gradient is the forcing's value times one basis function.","tags":{"base":"bspline_loglink.camdl","adds":"parameter coefficients, so the rate carries their gradients","changes":"the window is [0, 100] days with six basis functions"}},"parameters":{"gamma":{"text":"recovery rate; the mean infectious period is 1/gamma","symbol":"γ"},"b1":{"text":"log transmission rate (per day) at the spline's k-th coefficient"},"N0":{"text":"total population size"},"I0":{"text":"initial number infectious"}}},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},
 {"name":"I","kind":"integer","dims":[],"expands_to":["I"],"source_text":"I"},
 {"name":"R","kind":"integer","dims":[],"expands_to":["R"],"source_text":"R"}

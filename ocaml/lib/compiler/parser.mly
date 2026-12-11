@@ -273,12 +273,22 @@
       oloc = Parser_errors.ast_loc_of ~sp ~ep;
       ospan = Parser_errors.ast_loc_of ~sp ~ep }
 
-  (* A doc line whose first non-space character is `@` is a tag line; split it
-     into the tag word and the rest. `@ref` with nothing after it yields "". *)
+  (* A doc line whose first non-space character is `@` followed by a tag name
+     is a tag line; split it into the tag word and the rest. `@ref` with
+     nothing after it yields "". *)
   let split_doc_tag (t : string) : string * string =
-    match String.index_opt t ' ' with
-    | Some i -> (String.sub t 0 i, String.trim (String.sub t i (String.length t - i)))
+    let len = String.length t in
+    let rec first_ws i =
+      if i >= len then None
+      else if t.[i] = ' ' || t.[i] = '\t' then Some i
+      else first_ws (i + 1)
+    in
+    match first_ws 0 with
+    | Some i -> (String.sub t 0 i, String.trim (String.sub t i (len - i)))
     | None   -> (t, "")
+
+  let is_doc_tag_line (t : string) : bool =
+    String.length t > 1 && t.[0] = '@' && t.[1] <> ' ' && t.[1] <> '\t'
 
   (* Split a `#'` doc block (the lines after each `#'`, trimmed) into prose
      description + recognized tags. A line whose first non-space character is
@@ -310,46 +320,51 @@
       d_symbol = !symbol;
       d_ref = !reference }
 
-  (* The file-header block, which documents the model (gh#750). `@symbol` and
-     `@ref` behave exactly as they do on a declaration; every OTHER `@tag` line
-     is kept verbatim as free text instead of raising E111.
+  (* The file-header block, which documents the model as a whole. Its `@tag`
+     vocabulary is open: every `@tag` line (including `@ref`) is parsed into
+     `md_tags` in first-appearance file order, keyed by tag name without the
+     leading `@`. Repeated tags keep all occurrences as a list in file order.
+     Non-tag prose lines join into paragraphs with spaces, with blank `#'`
+     lines separating paragraphs (`\n\n`).
 
-     That is deliberate, and it is the one place the tag vocabulary is open. The
-     lineage header a model file opens with — `@base <parent>.camdl`, `@adds …`,
-     `@changes …` — is a house convention the compiler has no concept of: it
-     validates nothing about it and stores no structure for it (structured
-     lineage is deferred, gh#750), so it must not have an opinion about which
-     words may appear. E111's closed vocabulary stays where it earns its keep,
-     on a declaration, where `@default 0.3` reads as if it sets a value.
-
-     Consecutive prose lines join into one paragraph with a space, as everywhere
-     else; each free-tag line stays on its own line, so a lineage header
-     round-trips as the author laid it out. *)
-  let parse_model_doc_block (lines : string list) : Ast.doc =
-    let chunks = ref [] and prose = ref [] in
-    let symbol = ref None and reference = ref None in
+     E111's closed vocabulary stays on declarations, where `@default 0.3`
+     reads as if it sets a value. *)
+  let parse_model_doc_block (lines : string list) : Ast.model_doc =
+    let paragraphs = ref [] and prose = ref [] in
+    let tag_order = ref [] in
+    let tag_vals : (string, string list) Hashtbl.t = Hashtbl.create 8 in
     let flush () =
       match List.rev !prose with
-      | []  -> ()
-      | ws  -> chunks := String.concat " " ws :: !chunks; prose := []
+      | [] -> ()
+      | ws -> paragraphs := String.concat " " ws :: !paragraphs; prose := []
     in
     List.iter (fun line ->
       let t = String.trim line in
-      if t = "" then ()
-      else if t.[0] = '@' then begin
+      if t = "" then flush ()
+      else if is_doc_tag_line t then begin
         flush ();
-        match split_doc_tag t with
-        | ("@symbol", value) -> symbol := Some value
-        | ("@ref",    value) -> reference := Some value
-        | _                  -> chunks := t :: !chunks
+        let (raw_tag, value) = split_doc_tag t in
+        let name = String.sub raw_tag 1 (String.length raw_tag - 1) in
+        match Hashtbl.find_opt tag_vals name with
+        | None ->
+          tag_order := name :: !tag_order;
+          Hashtbl.replace tag_vals name [ value ]
+        | Some vs ->
+          Hashtbl.replace tag_vals name (value :: vs)
       end
       else prose := t :: !prose
     ) lines;
     flush ();
-    { Ast.d_text = (match List.rev !chunks with [] -> None
-                                              | xs -> Some (String.concat "\n" xs));
-      d_symbol = !symbol;
-      d_ref = !reference }
+    let md_tags =
+      List.rev !tag_order
+      |> List.map (fun name ->
+           match List.rev (Hashtbl.find tag_vals name) with
+           | [ v ] -> (name, Ast.TagOne v)
+           | vs    -> (name, Ast.TagMany vs))
+    in
+    { Ast.md_text = (match List.rev !paragraphs with [] -> None
+                                                    | ps -> Some (String.concat "\n\n" ps));
+      md_tags }
 
   (* One element of a `sum(...)` argument list: a binder, or the body. Under the
      uniform rule the LAST element is the body and every earlier one is a
@@ -618,7 +633,10 @@ file:
   | md = list(MODEL_DOC) ds = declaration* EOF
       { match md with
         | []    -> ds
-        | lines -> Ast.DModelDoc (parse_model_doc_block lines) :: ds }
+        | lines ->
+          let doc = parse_model_doc_block lines in
+          if doc.Ast.md_text = None && doc.Ast.md_tags = [] then ds
+          else Ast.DModelDoc doc :: ds }
 
 declaration:
   | TIME_UNIT EQ u = unit_lit

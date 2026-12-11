@@ -39,7 +39,7 @@ pub mod time_func;
 pub mod transition;
 pub mod validate;
 
-pub use envelope::{IrEnvelope, IrError, ModelDocs, IR_VERSION};
+pub use envelope::{IrEnvelope, IrError, ModelDoc, ModelDocs, TagValue, IR_VERSION};
 pub use model::Model;
 
 /// Reads a compiled model from the JSON `camdlc` writes.

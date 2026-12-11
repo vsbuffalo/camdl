@@ -485,7 +485,9 @@ let test_model_doc_in_json () =
   let out = render_json sir_model_doc in
   has ~doc:"doc object" "\"doc\":" out;
   has ~doc:"prose" "Bare SIR, fitted to weekly reported cases." out;
-  has ~doc:"ref field" "\"ref\": \"Anderson & May 1991, ch. 6\"" out
+  has ~doc:"tags object" "\"tags\":" out;
+  has ~doc:"base tag" "\"base\": \"none — root model\"" out;
+  has ~doc:"ref tag" "\"ref\": \"Anderson & May 1991, ch. 6\"" out
 
 let test_no_model_doc_key_when_undocumented () =
   (* Negative control: an undocumented model gains no `doc` key at all, the

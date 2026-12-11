@@ -175,10 +175,15 @@ R0 : positive in [0.5, 20]
 JSON output, wherever the name is typeset, so a model identifier spelled for
 code (`Conf`) can be printed as the paper spells it (`C`). `@ref` records a
 citation or a case definition. Both are optional, and either may appear without
-prose. In the model's doc comment the vocabulary is open: `@symbol` and `@ref`
-behave as on a declaration, and any other `@tag` line (such as `@base`, `@adds`
-and `@changes` above) is kept verbatim as prose. The compiler checks nothing
-about these lines, including whether a file they name exists.
+prose. In the model's doc comment the vocabulary is open: every `@tag` line
+(one per line, including `@ref`, `@base`, `@adds`, `@changes`, or any
+project-defined tag) is parsed into a structured `tags` map on `docs.model` in
+the IR envelope (and `model.tags` in stored `docs.json`, and `doc.tags` in
+`camdl render --format json`), keyed by tag name without the leading `@`, in
+file order. A tag that appears once maps to its trimmed text as a string; a
+repeated tag maps to a list of strings in file order. Non-tag prose lines stay
+in `text`, with blank `#'` lines separating paragraphs. The compiler checks
+nothing about model-level tags, including whether a file they name exists.
 
 **Doc comments and run identity.** A model's doc comment is stored outside the
 model's IR and is not part of run identity, so it can be edited without

@@ -1,4 +1,4 @@
-{"ir_version":"0.53","validated_by":"ocaml-compiler-v0.53","model":{"name":"bspline_smooth","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.54","validated_by":"ocaml-compiler-v0.54","model":{"name":"bspline_smooth","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S","kind":"integer"},
 {"name":"I","kind":"integer"},
 {"name":"R","kind":"integer"}
@@ -30,7 +30,7 @@
 {"name":"N","expr":{"pop_sum":["S","I","R"]}}
 ],"lets":[
 {"name":"N","lowering":{"lowered":{"expr":{"pop_sum":["S","I","R"]}}}}
-]},"docs":{"model":{"text":"SIR whose log transmission rate is a cubic B-spline with the smooth coefficient form: a level at mid-window, a slope per day, and ten whitened curvature modes scaled by tau, whose prior bounds the total curvature measured in weeks. The rate gradients carry the whitened and linear basis spaces.\n@base bspline_param_coefs.camdl\n@adds the smooth coefficient form and its priors\n@changes the window is [0, 168] days with twelve basis functions"},"parameters":{"gamma":{"text":"recovery rate; the mean infectious period is 1/gamma","symbol":"γ"},"a_b":{"text":"log transmission rate per day at mid-window (R ≈ 1.2 at the prior mean)"},"b_b":{"text":"slope of the log transmission rate, per day"},"tau_b":{"text":"curvature scale; PC prior with P(tau_b > 0.5) = 0.05"},"z":{"text":"whitened curvature modes"},"N0":{"text":"total population size"},"I0":{"text":"initial number infectious"}}},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+]},"docs":{"model":{"text":"SIR whose log transmission rate is a cubic B-spline with the smooth coefficient form: a level at mid-window, a slope per day, and ten whitened curvature modes scaled by tau, whose prior bounds the total curvature measured in weeks. The rate gradients carry the whitened and linear basis spaces.","tags":{"base":"bspline_param_coefs.camdl","adds":"the smooth coefficient form and its priors","changes":"the window is [0, 168] days with twelve basis functions"}},"parameters":{"gamma":{"text":"recovery rate; the mean infectious period is 1/gamma","symbol":"γ"},"a_b":{"text":"log transmission rate per day at mid-window (R ≈ 1.2 at the prior mean)"},"b_b":{"text":"slope of the log transmission rate, per day"},"tau_b":{"text":"curvature scale; PC prior with P(tau_b > 0.5) = 0.05"},"z":{"text":"whitened curvature modes"},"N0":{"text":"total population size"},"I0":{"text":"initial number infectious"}}},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"mode","source":"inline","levels":["m1","m2","m3","m4","m5","m6","m7","m8","m9","m10"],"source_text":"mode = [m1, m2, m3, m4, m5, m6, m7, m8, m9, m10]"}
 ],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},
