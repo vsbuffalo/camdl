@@ -10,7 +10,7 @@ use super::build::{MethodOutcome, MethodReport, ParameterReport, ProvenanceRepor
 use super::{ChainDetail, ChainWarmup, RefusedChains, RunHeader};
 use crate::fit::chain_diagnostics::ChainLoglikOutcome;
 use crate::fit::config_v2::GateConfig;
-use crate::fit::method_result::{If2Record, If2Run, MethodResult, NloptRun, PfilterRun};
+use crate::fit::method_result::{If2Record, If2Run, MethodResult, NloptRun};
 use crate::fit::method_result::PosteriorDiagnostics;
 use score::convergence::Stat;
 use crate::out::paint::{Line, Span, Style};
@@ -161,7 +161,6 @@ pub fn render_report(outcome: &MethodOutcome, view: View) -> Vec<Line> {
                 bayesian_block(v.version_lead, report, v.explain)
             }
             Some(MethodResult::Nlopt(r)) => nlopt_block(v.version_lead, report, r),
-            Some(MethodResult::Pfilter(r)) => pfilter_block(v.version_lead, r),
             None => Vec::new(),
         },
         (View::Summary(v), MethodOutcome::Failed { header, findings, error, .. }) => {
@@ -214,7 +213,7 @@ fn run_end_block(report: &MethodReport) -> Vec<Line> {
         }
         Some(MethodResult::If2(r)) => r.record.n_good_chains.unwrap_or(r.record.n_chains),
         Some(MethodResult::Nlopt(r)) => r.n_chains,
-        Some(MethodResult::Pfilter(_)) | None => 0,
+        None => 0,
     };
     out.extend(super::findings::render(&report.findings, HintContext { chains_completed: Some(completed) }));
     if let Some(MethodResult::Pmmh(r)) = &report.method_result {
@@ -432,17 +431,6 @@ fn nlopt_block(version_lead: bool, report: &MethodReport, r: &NloptRun) -> Vec<L
         }));
     }
     out
-}
-
-/// A pfilter method's block: the likelihood at fixed parameters, the mean
-/// and spread over its replicate filters, as the run printed them.
-fn pfilter_block(version_lead: bool, r: &PfilterRun) -> Vec<Line> {
-    vec![
-        Line::default(),
-        identity_line(version_lead, "pfilter", &[]),
-        plain(format!("    loglik = {:.1} ± {:.1} ({} reps, {} particles)",
-            r.ll_mean, r.ll_sd, r.n_replicates, r.n_particles)),
-    ]
 }
 
 /// A failed method's block: the run's opening block as `fit run` prints it,

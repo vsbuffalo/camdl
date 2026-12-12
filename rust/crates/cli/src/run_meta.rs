@@ -66,7 +66,6 @@ pub enum FitAlgorithm {
     #[serde(rename = "pgas")]     Pgas,
     #[serde(rename = "pmmh")]     Pmmh,
     #[serde(rename = "mh")]       Mh,
-    #[serde(rename = "pfilter")]  Pfilter,
     #[serde(rename = "nl-sbplx")] NlSbplx,
     #[serde(rename = "nl-bobyqa")] NlBobyqa,
     #[serde(rename = "nl-lbfgs")] NlLbfgs,
@@ -81,7 +80,6 @@ impl FitAlgorithm {
             FitAlgorithm::Pgas     => "pgas",
             FitAlgorithm::Pmmh     => "pmmh",
             FitAlgorithm::Mh       => "mh",
-            FitAlgorithm::Pfilter  => "pfilter",
             FitAlgorithm::NlSbplx  => "nl-sbplx",
             FitAlgorithm::NlBobyqa => "nl-bobyqa",
             FitAlgorithm::NlLbfgs  => "nl-lbfgs",
@@ -113,8 +111,6 @@ impl FitAlgorithm {
     /// An optimizer: it returns a single best-fit point (no posterior cloud), so
     /// a predictive can only ever plug those parameters in — there is no band.
     /// IF2 and the NLopt family (sbplx / bobyqa / lbfgs) are optimizers.
-    /// `Pfilter` is a likelihood evaluation, not a fit, so it is *neither* a
-    /// sampler nor an optimizer.
     pub fn is_optimizer(self) -> bool {
         matches!(
             self,
@@ -998,9 +994,9 @@ mod tests {
             (FitAlgorithm::Pgas, "pgas"),
             (FitAlgorithm::Pmmh, "pmmh"),
             (FitAlgorithm::Mh, "mh"),
-            (FitAlgorithm::Pfilter, "pfilter"),
             (FitAlgorithm::NlSbplx, "nl-sbplx"),
             (FitAlgorithm::NlBobyqa, "nl-bobyqa"),
+            (FitAlgorithm::NlLbfgs, "nl-lbfgs"),
         ];
         for (algo, wire) in cases {
             assert_eq!(serde_json::to_string(&algo).unwrap(), format!("\"{wire}\""));
@@ -1024,13 +1020,10 @@ mod tests {
             assert!(m.is_posterior_sampler(), "{m} is a posterior sampler");
             assert!(!m.is_optimizer(), "{m} is not an optimizer");
         }
-        for m in [FitAlgorithm::If2, FitAlgorithm::NlSbplx, FitAlgorithm::NlBobyqa] {
+        for m in [FitAlgorithm::If2, FitAlgorithm::NlSbplx, FitAlgorithm::NlBobyqa, FitAlgorithm::NlLbfgs] {
             assert!(m.is_optimizer(), "{m} is an optimizer");
             assert!(!m.is_posterior_sampler(), "{m} is not a posterior sampler");
         }
-        // A particle filter is a likelihood evaluation, not a fit — neither.
-        assert!(!FitAlgorithm::Pfilter.is_posterior_sampler());
-        assert!(!FitAlgorithm::Pfilter.is_optimizer());
     }
 
     /// `ForwardBackend`'s serialized spelling is pinned too: the sim and

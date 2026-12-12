@@ -106,9 +106,6 @@ pub(crate) struct StartsPlan {
     /// converged is used rather than refused. It decides whether the run
     /// starts, never what it computes once started.
     pub allow_nonconverged_source: bool,
-    /// Where the rule came from, for the prefix of an error about it:
-    /// `--starts <spec>` or the fit file.
-    pub origin: String,
 }
 
 /// Resolve `fit run`'s configuration from its arguments, its file and the
@@ -145,8 +142,6 @@ pub(crate) fn resolve(
         no_ancestor_sampling,
         no_adapt,
         adapt_start,
-        record_ancestry,
-        record_prequential,
     } = a.method.clone();
     let cli_overrides = crate::fit::config_v2::CliMethodOverrides {
         max_tree_depth,
@@ -164,8 +159,6 @@ pub(crate) fn resolve(
         dt_check_halvings,
         dt_check_strict,
         binomial,
-        record_ancestry,
-        record_prequential,
     };
     let sweep_specs: Vec<(String, Vec<f64>)> = a.problem.sweep.iter()
         .map(|s| (s.name.clone(), s.grid.expand()))
@@ -439,7 +432,6 @@ pub(crate) fn resolve(
             out.fail(format!("error: {}: {e}", super::starts_origin(a, &fit_path)));
         })
     };
-    let starts_origin = super::starts_origin(a, &fit_path);
     // From here the method is read-only: the identity below sees exactly what
     // the runners consume.
     let method: &config_v2::Method = config.inference.method.as_ref().expect("checked above");
@@ -500,7 +492,6 @@ pub(crate) fn resolve(
         starts: StartsPlan {
             resolution: starts_resolution,
             allow_nonconverged_source,
-            origin: starts_origin,
         },
     };
     (resolved, _forcing_route)

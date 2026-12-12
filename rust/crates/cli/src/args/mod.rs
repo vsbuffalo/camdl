@@ -1185,20 +1185,6 @@ pub struct FitMethodFlags {
     #[arg(long, value_name = "N")]
     #[input(identity)]
     pub adapt_start: Option<usize>,
-
-    // ── PFilter-specific algorithm overrides  ───────
-
-    /// Override [method.record_ancestry] to true (record
-    /// ancestor indices for smoothing-path reconstruction).
-    #[arg(long)]
-    #[input(identity)]
-    pub record_ancestry: bool,
-
-    /// Override [method.record_prequential] to true (record
-    /// per-step predictive samples for `camdl compare`).
-    #[arg(long)]
-    #[input(identity)]
-    pub record_prequential: bool,
 }
 
 /// One `camdl fit run` as its inputs reach the store: the command's

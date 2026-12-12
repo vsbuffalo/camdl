@@ -34,15 +34,6 @@ impl MethodStatus {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MethodCategory {
-    /// Inference algorithm — fits parameters to data (MLE or Bayesian).
-    Inference,
-    /// Diagnostic method — evaluates the likelihood at fixed parameters.
-    /// Not a parameter-inference method; surfaced separately.
-    Diagnostic,
-}
-
 /// Where a method can place the start and end of an observed period
 /// (`docs/camdl-run-spec.md` §6.5). A capability of
 /// the method, not a user setting: a period is never moved to a different
@@ -92,7 +83,6 @@ pub fn period_boundaries(algorithm: FitAlgorithm) -> PeriodBoundaries {
 pub struct InferenceMethod {
     pub algorithm: FitAlgorithm,
     pub backend: InferenceBackend,
-    pub category: MethodCategory,
     pub status: MethodStatus,
     /// One-line summary surfaced in `camdl fit methods` and error messages.
     pub one_liner: &'static str,
@@ -108,13 +98,12 @@ pub struct InferenceMethod {
 }
 
 /// Canonical method registry. Order is rendering order in
-/// `camdl fit methods`; group by backend, then by category, then by status.
+/// `camdl fit methods`; group by backend, then by status.
 pub const METHODS: &[InferenceMethod] = &[
     // ─── chain_binomial backend (stochastic process kernel) ───────────────
     InferenceMethod {
         algorithm: FitAlgorithm::If2,
         backend: InferenceBackend::ChainBinomial,
-        category: MethodCategory::Inference,
         status: MethodStatus::Stable,
         one_liner: "Iterated filtering MLE — perturbation-and-filter loop.",
         use_for: "maximum-likelihood point estimates on stochastic models, and starts for a sampler (`from_mle`).",
@@ -124,7 +113,6 @@ pub const METHODS: &[InferenceMethod] = &[
     InferenceMethod {
         algorithm: FitAlgorithm::Pgas,
         backend: InferenceBackend::ChainBinomial,
-        category: MethodCategory::Inference,
         status: MethodStatus::Stable,
         one_liner: "Particle Gibbs + NUTS-on-θ; default Bayesian path.",
         use_for: "Bayesian posteriors on stochastic models.",
@@ -134,7 +122,6 @@ pub const METHODS: &[InferenceMethod] = &[
     InferenceMethod {
         algorithm: FitAlgorithm::Pmmh,
         backend: InferenceBackend::ChainBinomial,
-        category: MethodCategory::Inference,
         status: MethodStatus::Stable,
         one_liner: "Pseudo-marginal MH; PF-inside-MH Bayesian sampler.",
         use_for: "Bayesian posteriors on stochastic models; \
@@ -145,22 +132,10 @@ pub const METHODS: &[InferenceMethod] = &[
              chain-binomial series.",
         period_boundaries: PeriodBoundaries::Anywhere,
     },
-    InferenceMethod {
-        algorithm: FitAlgorithm::Pfilter,
-        backend: InferenceBackend::ChainBinomial,
-        category: MethodCategory::Diagnostic,
-        status: MethodStatus::Stable,
-        one_liner: "Bootstrap particle filter — likelihood evaluation only.",
-        use_for: "post-fit diagnostic loglik (mean ± SD across replicates) \
-                  and prequential scoring.",
-        status_note: "",
-        period_boundaries: PeriodBoundaries::Anywhere,
-    },
     // ─── ode backend (deterministic skeleton) ─────────────────────────────
     InferenceMethod {
         algorithm: FitAlgorithm::NlSbplx,
         backend: InferenceBackend::Ode,
-        category: MethodCategory::Inference,
         status: MethodStatus::Beta,
         one_liner: "Sbplx via NLopt — Nelder-Mead variant, robust to \
                     boundary non-smoothness.",
@@ -174,7 +149,6 @@ pub const METHODS: &[InferenceMethod] = &[
     InferenceMethod {
         algorithm: FitAlgorithm::NlBobyqa,
         backend: InferenceBackend::Ode,
-        category: MethodCategory::Inference,
         status: MethodStatus::Beta,
         one_liner: "BOBYQA via NLopt — quadratic-trust-region.",
         use_for: "smooth deterministic objectives where Sbplx is overkill; \
@@ -188,7 +162,6 @@ pub const METHODS: &[InferenceMethod] = &[
     InferenceMethod {
         algorithm: FitAlgorithm::NlLbfgs,
         backend: InferenceBackend::Ode,
-        category: MethodCategory::Inference,
         status: MethodStatus::Beta,
         one_liner: "NLopt L-BFGS with the forward-sensitivity gradient → \
                     deterministic MLE; needs a differentiable model.",
@@ -210,7 +183,6 @@ pub const METHODS: &[InferenceMethod] = &[
     InferenceMethod {
         algorithm: FitAlgorithm::Mh,
         backend: InferenceBackend::Ode,
-        category: MethodCategory::Inference,
         status: MethodStatus::Beta,
         one_liner: "Metropolis-Hastings on the deterministic ODE marginal likelihood.",
         use_for: "Bayesian posteriors on ODE/equilibrium models without gradients.",
@@ -278,6 +250,18 @@ pub const NUTS_STEER: &str =
      NUTS on the ode backend was removed; fits stored with it are no longer \
      read by camdl.";
 
+/// What a request for `algorithm = "pfilter"` is told at both boundaries
+/// (`--algorithm` here and `[method]` in a `fit.toml`). Particle filtering
+/// evaluates a fixed parameter point rather than fitting parameters, so it
+/// lives in the standalone `camdl pfilter` subcommand.
+pub const PFILTER_STEER: &str =
+    "`pfilter` is not a fit algorithm — it evaluates the likelihood at a fixed \
+     parameter point rather than fitting parameters.\n\
+     Use `camdl pfilter` directly:\n  \
+       camdl pfilter MODEL --fit fit.toml --params <params.toml> --particles N --replicates M\n\
+     Add `--save-prequential STEM` for prequential scoring or `--sweep-file DESIGN.tsv` \
+     to evaluate a parameter design.";
+
 /// Wire-string → [`FitAlgorithm`]; `None` for any name not in the registry
 /// vocabulary (the inverse of [`FitAlgorithm::as_str`]).
 pub(crate) fn parse_algorithm(s: &str) -> Option<FitAlgorithm> {
@@ -286,7 +270,6 @@ pub(crate) fn parse_algorithm(s: &str) -> Option<FitAlgorithm> {
         "pgas" => FitAlgorithm::Pgas,
         "pmmh" => FitAlgorithm::Pmmh,
         "mh" => FitAlgorithm::Mh,
-        "pfilter" => FitAlgorithm::Pfilter,
         "nl-sbplx" => FitAlgorithm::NlSbplx,
         "nl-bobyqa" => FitAlgorithm::NlBobyqa,
         "nl-lbfgs" => FitAlgorithm::NlLbfgs,
@@ -484,6 +467,10 @@ fn render_unknown_combo(
         out.push('\n');
         append_indented(&mut out, NUTS_STEER);
     }
+    if parsed_algo.is_none() && algorithm == "pfilter" {
+        out.push('\n');
+        append_indented(&mut out, PFILTER_STEER);
+    }
     append_matrix_footer(&mut out);
     out
 }
@@ -581,6 +568,35 @@ pub enum InitLaw {
 ///
 /// Each is a hard error at config-load time naming its own reason —
 /// converting a silent wrong answer into a loud failure.
+/// Validate `ic_free = true` for standalone `camdl pfilter`.
+pub fn validate_pfilter_ic_free(init_law: InitLaw) -> Result<(), String> {
+    if init_law == InitLaw::Declared {
+        return Ok(());
+    }
+    Err(bootstrap_pf_ic_free_error("pfilter"))
+}
+
+fn bootstrap_pf_ic_free_error(algorithm: &str) -> String {
+    format!(
+        "ic_free = true is not supported for this model with the \
+         `{algorithm}` algorithm, because the model's `init {{ }}` computes \
+         every compartment from an expression. ic_free conditions the \
+         initial state on y₁ by weighting and resampling at the first \
+         observation, which requires the particles to DIFFER in their \
+         initial state — otherwise the first reweight scores every particle \
+         identically and ic_free degenerates to silently dropping y₁ \
+         instead of conditioning on it.\n\n  \
+         `{algorithm}` runs the bootstrap particle filter, which DOES draw \
+         x₀ per particle — but a deterministic `init {{ }}` returns the same \
+         state on every draw, so the swarm has no spread at t=0. Declaring \
+         the initial state as a law gives it that spread:\n\n      \
+         init {{ I ~ poisson(rate = I0) }}\n\n  \
+         Otherwise use `algorithm = if2`, which perturbs θ per particle at \
+         t=0 and lets each particle draw its own x₀ from its own θ, \
+         or remove `ic_free = true` from the fit."
+    )
+}
+
 pub fn validate_ic_free(
     algorithm: FitAlgorithm,
     init_law: InitLaw,
@@ -591,28 +607,11 @@ pub fn validate_ic_free(
         // from its own perturbed θ — for any model.
         A::If2 => Ok(()),
         // The bootstrap PF draws x₀ per particle, so a declared law
-        // gives these two the spread the first reweight needs.
-        A::Pfilter | A::Pmmh if init_law == InitLaw::Declared => Ok(()),
-        // …and a deterministic `init { }` gives them none, because every
+        // gives pmmh the spread the first reweight needs.
+        A::Pmmh if init_law == InitLaw::Declared => Ok(()),
+        // …and a deterministic `init { }` gives it none, because every
         // particle's draw returns the same state.
-        A::Pfilter | A::Pmmh => Err(format!(
-            "ic_free = true is not supported for this model with the \
-             `{algorithm}` algorithm, because the model's `init {{ }}` computes \
-             every compartment from an expression. ic_free conditions the \
-             initial state on y₁ by weighting and resampling at the first \
-             observation, which requires the particles to DIFFER in their \
-             initial state — otherwise the first reweight scores every particle \
-             identically and ic_free degenerates to silently dropping y₁ \
-             instead of conditioning on it.\n\n  \
-             `{algorithm}` runs the bootstrap particle filter, which DOES draw \
-             x₀ per particle — but a deterministic `init {{ }}` returns the same \
-             state on every draw, so the swarm has no spread at t=0. Declaring \
-             the initial state as a law gives it that spread:\n\n      \
-             init {{ I ~ poisson(rate = I0) }}\n\n  \
-             Otherwise use `algorithm = if2`, which perturbs θ per particle at \
-             t=0 and lets each particle draw its own x₀ from its own θ, \
-             or remove `ic_free = true` from the fit."
-        )),
+        A::Pmmh => Err(bootstrap_pf_ic_free_error(algorithm.as_str())),
         A::Pgas => Err(
             "ic_free = true is not supported with the `pgas` algorithm. PGAS \
              accumulates every observation's log-likelihood increment \
@@ -861,31 +860,23 @@ pub fn render_matrix() -> String {
         if methods_for_be.is_empty() {
             continue;
         }
-        // Inference algorithms first, diagnostics second.
-        for cat in [MethodCategory::Inference, MethodCategory::Diagnostic] {
-            for m in methods_for_be.iter().filter(|m| m.category == cat) {
-                let cat_label = match m.category {
-                    MethodCategory::Inference => "",
-                    MethodCategory::Diagnostic => " (diagnostic)",
-                };
-                let _ = writeln!(
-                    out,
-                    "  algorithm = \"{}\"  [{}{}]",
-                    m.algorithm,
-                    m.status.as_tag(),
-                    cat_label
-                );
-                for line in m.one_liner.lines() {
-                    let _ = writeln!(out, "    {}", line.trim_start());
-                }
-                if !m.use_for.is_empty() {
-                    let _ = writeln!(out, "    Use for: {}", m.use_for);
-                }
-                if !m.status_note.is_empty() {
-                    let _ = writeln!(out, "    ⚠ {}", m.status_note);
-                }
-                out.push('\n');
+        for m in methods_for_be {
+            let _ = writeln!(
+                out,
+                "  algorithm = \"{}\"  [{}]",
+                m.algorithm,
+                m.status.as_tag(),
+            );
+            for line in m.one_liner.lines() {
+                let _ = writeln!(out, "    {}", line.trim_start());
             }
+            if !m.use_for.is_empty() {
+                let _ = writeln!(out, "    Use for: {}", m.use_for);
+            }
+            if !m.status_note.is_empty() {
+                let _ = writeln!(out, "    ⚠ {}", m.status_note);
+            }
+            out.push('\n');
         }
     }
     out.push_str(
@@ -911,7 +902,7 @@ pub(crate) fn acceptance_kernel(
     match algorithm {
         A::PMMH { .. } | A::Mh { .. } => Some(super::pmmh::THETA_MOVE_KERNEL),
         A::PGAS { use_nuts, .. } => Some(super::pgas::theta_move_kernel(*use_nuts, compiled)),
-        A::IF2 { .. } | A::NlSbplx(_) | A::NlBobyqa(_) | A::NlLbfgs(_) | A::PFilter { .. } => None,
+        A::IF2 { .. } | A::NlSbplx(_) | A::NlBobyqa(_) | A::NlLbfgs(_) => None,
     }
 }
 
@@ -1186,7 +1177,6 @@ mod tests {
             (FitAlgorithm::If2, InferenceBackend::ChainBinomial),
             (FitAlgorithm::Pgas, InferenceBackend::ChainBinomial),
             (FitAlgorithm::Pmmh, InferenceBackend::ChainBinomial),
-            (FitAlgorithm::Pfilter, InferenceBackend::ChainBinomial),
             (FitAlgorithm::NlSbplx, InferenceBackend::Ode),
             (FitAlgorithm::NlBobyqa, InferenceBackend::Ode),
         ] {
@@ -1200,12 +1190,12 @@ mod tests {
     #[test]
     fn every_algorithm_records_its_period_boundaries() {
         use FitAlgorithm as A;
-        for a in [A::If2, A::Pgas, A::Pmmh, A::Mh, A::Pfilter, A::NlSbplx, A::NlBobyqa, A::NlLbfgs] {
+        for a in [A::If2, A::Pgas, A::Pmmh, A::Mh, A::NlSbplx, A::NlBobyqa, A::NlLbfgs] {
             assert_eq!(METHODS.iter().filter(|m| m.algorithm == a).count(), 1,
                 "{a} must have exactly one METHODS entry");
         }
         // The bootstrap-filter methods step to any boundary; PGAS only to its grid.
-        for a in [A::If2, A::Pfilter, A::Pmmh] {
+        for a in [A::If2, A::Pmmh] {
             assert_eq!(period_boundaries(a), PeriodBoundaries::Anywhere, "{a}");
         }
         assert_eq!(period_boundaries(A::Pgas), PeriodBoundaries::OnGrid);
@@ -1254,13 +1244,15 @@ mod tests {
     /// exactly the property `ic_free`'s first reweight needs.
     #[test]
     fn ic_free_bootstrap_pf_cells_are_admitted_when_the_model_draws_x0() {
-        for algo in [FitAlgorithm::Pfilter, FitAlgorithm::Pmmh] {
-            assert!(
-                validate_ic_free(algo, InitLaw::Declared).is_ok(),
-                "{algo} with a declared init law must be admitted: {:?}",
-                validate_ic_free(algo, InitLaw::Declared)
-            );
-        }
+        assert!(
+            validate_ic_free(FitAlgorithm::Pmmh, InitLaw::Declared).is_ok(),
+            "pmmh with a declared init law must be admitted: {:?}",
+            validate_ic_free(FitAlgorithm::Pmmh, InitLaw::Declared)
+        );
+        assert!(
+            validate_pfilter_ic_free(InitLaw::Declared).is_ok(),
+            "standalone pfilter with a declared init law must be admitted"
+        );
     }
 
     /// gh#732, the cell that stays SHUT. With a deterministic `init { }` every
@@ -1269,21 +1261,24 @@ mod tests {
     /// the refusal must say WHY and how to fix it — not merely that it refused.
     #[test]
     fn ic_free_bootstrap_pf_cells_are_refused_on_a_deterministic_init() {
-        for algo in [FitAlgorithm::Pfilter, FitAlgorithm::Pmmh] {
-            let err = validate_ic_free(algo, InitLaw::Absent).unwrap_err();
-            assert!(err.contains("ic_free"), "{algo}: must name ic_free: {err}");
-            assert!(err.contains(algo.as_str()),
-                "{algo}: must name the offending algorithm: {err}");
+        for (name, res) in [
+            ("pmmh", validate_ic_free(FitAlgorithm::Pmmh, InitLaw::Absent)),
+            ("pfilter", validate_pfilter_ic_free(InitLaw::Absent)),
+        ] {
+            let err = res.unwrap_err();
+            assert!(err.contains("ic_free"), "{name}: must name ic_free: {err}");
+            assert!(err.contains(name),
+                "{name}: must name the offending algorithm: {err}");
             // The REASON, not just the refusal.
             assert!(err.contains("bootstrap particle filter"),
-                "{algo}: must name the mechanism that fails: {err}");
+                "{name}: must name the mechanism that fails: {err}");
             assert!(err.contains("no spread at t=0"),
-                "{algo}: must say what is missing: {err}");
+                "{name}: must say what is missing: {err}");
             // …and the two ways out, the model one first.
             assert!(err.contains("poisson(rate = I0)"),
-                "{algo}: must show the init-law form that fixes it: {err}");
+                "{name}: must show the init-law form that fixes it: {err}");
             assert!(err.contains("if2"),
-                "{algo}: must name the algorithm that works regardless: {err}");
+                "{name}: must name the algorithm that works regardless: {err}");
         }
     }
 
@@ -1379,6 +1374,15 @@ mod tests {
     }
 
     #[test]
+    fn pfilter_is_an_unknown_fit_algorithm_that_steers_to_standalone_pfilter() {
+        for backend in ["chain_binomial", "ode"] {
+            let err = parse_combo("pfilter", backend).unwrap_err();
+            assert!(err.contains("Unknown algorithm \"pfilter\""), "{backend}: {err}");
+            assert!(err.contains("camdl pfilter"), "{backend}: steers to standalone pfilter: {err}");
+        }
+    }
+
+    #[test]
     fn render_matrix_groups_by_backend() {
         let out = render_matrix();
         let cb_pos = out
@@ -1389,16 +1393,7 @@ mod tests {
             cb_pos < ode_pos,
             "chain_binomial section should come before ode section"
         );
-        // Pfilter labelled as diagnostic.
-        let pf_idx = out.find("\"pfilter\"").expect("pfilter listed");
-        let pf_line_end = out[pf_idx..]
-            .find('\n')
-            .map(|n| pf_idx + n)
-            .unwrap_or(out.len());
-        assert!(
-            out[pf_idx..pf_line_end].contains("diagnostic"),
-            "pfilter line should mark it as diagnostic"
-        );
+        assert!(!out.contains("\"pfilter\""), "pfilter is no longer a fit method:\n{out}");
     }
 
     #[test]
@@ -1425,7 +1420,6 @@ mod tests {
         // Stable methods: no banner.
         assert_eq!(status_note(FitAlgorithm::If2, InferenceBackend::ChainBinomial), None);
         assert_eq!(status_note(FitAlgorithm::Pgas, InferenceBackend::ChainBinomial), None);
-        assert_eq!(status_note(FitAlgorithm::Pfilter, InferenceBackend::ChainBinomial), None);
         // Unregistered pair: no banner (validate_combo emits the hard error).
         assert_eq!(status_note(FitAlgorithm::Pgas, InferenceBackend::Ode), None);
     }

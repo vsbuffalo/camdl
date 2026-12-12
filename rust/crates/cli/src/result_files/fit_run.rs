@@ -73,10 +73,13 @@ const FILTER_ESS: [Column; 6] = [
 ];
 const PARAMETER_TRACES: [Column; 4] =
     [Column::Named("iteration"), Column::Named("loglik"), Column::Named("if2_perturbed_loglik"), ESTIMATED];
-const CHAIN_EVALUATIONS: [Column; 8] = [
+const CHAIN_EVALUATIONS: [Column; 11] = [
     Column::Named("chain"),
     Column::Named("loglik"),
     Column::Named("se"),
+    Column::Named("replicate_ess"),
+    Column::Named("n_collapsed"),
+    Column::Named("n_failed"),
     Column::Named("ess_mean"),
     Column::Named("ess_min"),
     Column::Named("ess_min_step"),
@@ -89,21 +92,6 @@ const CHAIN_RESULTS: [Column; 5] =
     [Column::Named("chain"), Column::Named("loglik"), Column::Named("status"), Column::Named("n_evals"), ESTIMATED];
 const OPT_TRACE: [Column; 5] =
     [Column::Named("chain"), Column::Named("eval"), Column::Named("loglik"), Column::Named("best_loglik"), ESTIMATED];
-const LOGLIKS: [Column; 2] = [Column::Named("replicate"), Column::Named("loglik")];
-const PREQUENTIAL_JOINT: [Column; 3] = [Column::Named("t"), Column::Named("log_score"), Column::Named("ess")];
-const PREQUENTIAL_STREAMS: [Column; 11] = [
-    Column::Named("t"),
-    Column::Named("stream"),
-    Column::Named("y_obs"),
-    Column::Named("y_pred_q05"),
-    Column::Named("y_pred_q25"),
-    Column::Named("y_pred_q50"),
-    Column::Named("y_pred_q75"),
-    Column::Named("y_pred_q95"),
-    Column::Named("log_score"),
-    Column::Named("crps"),
-    Column::Named("pit"),
-];
 
 // ── Every method ─────────────────────────────────────────────────────────────
 
@@ -527,58 +515,6 @@ impl ResultFile for NloptFile {
     }
 }
 
-// ── The pfilter method ───────────────────────────────────────────────────────
-
-/// The files of the pfilter method.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PfilterMethodFile {
-    Logliks,
-    PrequentialJoint,
-    PrequentialStreams,
-    PrequentialRecord,
-}
-
-impl ResultFile for PfilterMethodFile {
-    fn logical(&self) -> String {
-        match self {
-            PfilterMethodFile::Logliks => "logliks".into(),
-            PfilterMethodFile::PrequentialJoint => "prequential_joint".into(),
-            PfilterMethodFile::PrequentialStreams => "prequential_streams".into(),
-            PfilterMethodFile::PrequentialRecord => "prequential_record".into(),
-        }
-    }
-    fn stored(&self) -> String {
-        match self {
-            PfilterMethodFile::Logliks => "logliks.tsv".into(),
-            PfilterMethodFile::PrequentialJoint => "prequential.tsv".into(),
-            PfilterMethodFile::PrequentialStreams => "prequential.streams.tsv".into(),
-            PfilterMethodFile::PrequentialRecord => "prequential.json".into(),
-        }
-    }
-    fn format(&self) -> Format {
-        match self {
-            PfilterMethodFile::PrequentialRecord => Format::Json,
-            _ => Format::Tsv,
-        }
-    }
-    fn columns(&self) -> &'static [Column] {
-        match self {
-            PfilterMethodFile::Logliks => &LOGLIKS,
-            PfilterMethodFile::PrequentialJoint => &PREQUENTIAL_JOINT,
-            PfilterMethodFile::PrequentialStreams => &PREQUENTIAL_STREAMS,
-            PfilterMethodFile::PrequentialRecord => &[],
-        }
-    }
-    fn about(&self) -> &'static str {
-        match self {
-            PfilterMethodFile::Logliks => "Each replicate filter's log-likelihood.",
-            PfilterMethodFile::PrequentialJoint => "At each observation time, the joint one-step-ahead log score and the ESS.",
-            PfilterMethodFile::PrequentialStreams => "At each observation time and stream, the predictive quantiles and the scores.",
-            PfilterMethodFile::PrequentialRecord => "The prequential record: the scores and each stream's predictive samples.",
-        }
-    }
-}
-
 // ── The methods ──────────────────────────────────────────────────────────────
 
 /// A file of a run of a method whose own files are `O`.
@@ -642,7 +578,6 @@ pub(crate) enum FitRunFile {
     Pgas(PgasFile),
     If2(If2File),
     Nlopt(NloptFile),
-    Pfilter(PfilterMethodFile),
 }
 
 impl FitRunFile {
@@ -653,7 +588,6 @@ impl FitRunFile {
             FitRunFile::Pgas(f) => f,
             FitRunFile::If2(f) => f,
             FitRunFile::Nlopt(f) => f,
-            FitRunFile::Pfilter(f) => f,
         }
     }
 }
@@ -684,7 +618,7 @@ impl ResultFile for FitRunFile {
 
 impl super::Files for FitRun {
     type File = FitRunFile;
-    const CONTRACT: u16 = 1;
+    const CONTRACT: u16 = 2;
 }
 
 impl super::ParseFile for FitRunFile {
@@ -729,10 +663,6 @@ impl super::ParseFile for FitRunFile {
             FitRunFile::If2(If2File::IterationDiagnostics),
             FitRunFile::Nlopt(NloptFile::ChainResults),
             FitRunFile::Nlopt(NloptFile::OptTrace),
-            FitRunFile::Pfilter(PfilterMethodFile::Logliks),
-            FitRunFile::Pfilter(PfilterMethodFile::PrequentialJoint),
-            FitRunFile::Pfilter(PfilterMethodFile::PrequentialStreams),
-            FitRunFile::Pfilter(PfilterMethodFile::PrequentialRecord),
         ];
         super::find(candidates, stored)
     }
@@ -762,12 +692,6 @@ impl From<If2File> for FitRunFile {
 impl From<NloptFile> for FitRunFile {
     fn from(f: NloptFile) -> Self {
         FitRunFile::Nlopt(f)
-    }
-}
-
-impl From<PfilterMethodFile> for FitRunFile {
-    fn from(f: PfilterMethodFile) -> Self {
-        FitRunFile::Pfilter(f)
     }
 }
 
@@ -954,10 +878,6 @@ pub(crate) struct Pgas {
 pub(crate) struct If2;
 /// `nl-sbplx`, `nl-bobyqa` or `nl-lbfgs`.
 pub(crate) struct Nlopt;
-/// `pfilter` as a fit method, with whether it records its prequential scores.
-pub(crate) struct PfilterMethod {
-    pub record_prequential: bool,
-}
 
 impl FitMethod for Mh {
     type Own = McmcFile;
@@ -1088,23 +1008,6 @@ impl MethodFiles for Nlopt {
     }
 }
 
-impl FitMethod for PfilterMethod {
-    type Own = PfilterMethodFile;
-}
-
-impl MethodFiles for PfilterMethod {
-    fn files(&self, _n_chains: u32) -> Vec<MethodFileRef<PfilterMethodFile>> {
-        let mut v = common();
-        v.push(MethodFileRef::Own(PfilterMethodFile::Logliks));
-        if self.record_prequential {
-            for f in [PfilterMethodFile::PrequentialJoint, PfilterMethodFile::PrequentialStreams, PfilterMethodFile::PrequentialRecord] {
-                v.push(MethodFileRef::Own(f));
-            }
-        }
-        v
-    }
-}
-
 /// A fit run's method, chosen by its `algorithm`, with the settings that
 /// change which files it stores.
 pub(crate) enum PlannedMethod {
@@ -1113,7 +1016,6 @@ pub(crate) enum PlannedMethod {
     Pgas(Pgas),
     If2(If2),
     Nlopt(Nlopt),
-    Pfilter(PfilterMethod),
 }
 
 impl PlannedMethod {
@@ -1125,9 +1027,6 @@ impl PlannedMethod {
             Algorithm::IF2 { .. } => PlannedMethod::If2(If2),
             Algorithm::NlSbplx(_) | Algorithm::NlBobyqa(_) | Algorithm::NlLbfgs(_) => {
                 PlannedMethod::Nlopt(Nlopt)
-            }
-            Algorithm::PFilter { record_prequential, .. } => {
-                PlannedMethod::Pfilter(PfilterMethod { record_prequential: *record_prequential })
             }
         }
     }
@@ -1146,7 +1045,6 @@ impl PlannedMethod {
             PlannedMethod::Pgas(m) => of(m, n_chains),
             PlannedMethod::If2(m) => of(m, n_chains),
             PlannedMethod::Nlopt(m) => of(m, n_chains),
-            PlannedMethod::Pfilter(m) => of(m, n_chains),
         };
         if let Some(ext) = starts {
             v.push(FitRunFile::Common(CommonFile::StartsInput(ext.to_string())));
@@ -1167,7 +1065,6 @@ impl PlannedMethod {
             PlannedMethod::Pgas(m) => of(m, n_chains, outcome),
             PlannedMethod::If2(m) => of(m, n_chains, outcome),
             PlannedMethod::Nlopt(m) => of(m, n_chains, outcome),
-            PlannedMethod::Pfilter(m) => of(m, n_chains, outcome),
         }
     }
 
@@ -1185,7 +1082,6 @@ impl PlannedMethod {
             PlannedMethod::Pgas(m) => of(m, n_chains, outcome),
             PlannedMethod::If2(m) => of(m, n_chains, outcome),
             PlannedMethod::Nlopt(m) => of(m, n_chains, outcome),
-            PlannedMethod::Pfilter(m) => of(m, n_chains, outcome),
         });
         v
     }

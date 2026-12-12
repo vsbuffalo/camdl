@@ -275,9 +275,7 @@ simulate {
 const SIR_DATA: &str =
     "time\tweekly_cases\n7\t16\n14\t166\n21\t626\n28\t1303\n35\t1260\n42\t1023\n49\t327\n56\t91\n";
 
-/// A single PFilter method — no estimation. `start` values plus `[fixed]` fully
-/// determine `FitRunConfig::base_params`, which is the θ the method filters at,
-/// so `SIR_THETA` below reproduces it verbatim for the manual `camdl pfilter`.
+/// Problem-only fit.toml for `camdl pfilter --fit --save-prequential`.
 const SIR_FIT_TOML: &str = r#"store = "store"
 
 [model]
@@ -298,29 +296,9 @@ N0  = 10000
 I0  = 10
 rho = 0.5
 k   = 10.0
-
-[method]
-algorithm = "pfilter"
-backend = "chain_binomial"
-particles = 300
 "#;
 
 const SIR_THETA: &str = "beta = 0.4\ngamma = 0.15\nN0 = 10000\nI0 = 10\nrho = 0.5\nk = 10.0\n";
-
-/// The lone `prequential.json` under a run store.
-fn find_prequential_json(dir: &Path) -> Option<PathBuf> {
-    for e in std::fs::read_dir(dir).ok()?.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            if let Some(found) = find_prequential_json(&p) {
-                return Some(found);
-            }
-        } else if p.file_name().and_then(|n| n.to_str()) == Some("prequential.json") {
-            return Some(p);
-        }
-    }
-    None
-}
 
 fn read_trace(path: &Path) -> PrequentialTrace {
     let text = std::fs::read_to_string(path)
@@ -329,20 +307,11 @@ fn read_trace(path: &Path) -> PrequentialTrace {
         .unwrap_or_else(|e| panic!("{} is not a PrequentialTrace: {e}", path.display()))
 }
 
-/// gh#648: `fit run`'s PFilter method and `camdl pfilter --save-prequential`
-/// must produce the same prequential trace at the same model / data / θ /
-/// particles / seed. They call the same `bootstrap_filter` and the same
-/// `build_trace`; the defect is in the `y_obs` they score against, `fit run`
-/// reading the union time axis's placeholder value (always 0.0) instead of
-/// `obs_model.joint_observed()`.
-///
-/// Under the defect CRPS reads the forecast level rather than the forecast
-/// error, and PIT is pinned at 0, so a calibrated model reads as
-/// miscalibrated. `elpd` agrees between the two, because `elpd` never reads
-/// `y_obs`, so one file carries a correct elpd beside a wrong CRPS with
-/// nothing to signal that they disagree.
+/// `camdl pfilter --fit fit.toml --save-prequential` and
+/// `camdl pfilter --data … --params … --save-prequential` must produce
+/// byte-identical prequential traces at the same model / data / θ / particles / seed.
 #[test]
-fn fit_run_prequential_equals_pfilter_prequential() {
+fn pfilter_via_fit_prequential_equals_direct_pfilter_prequential() {
     let bin = skip_if_missing_binary();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -361,10 +330,27 @@ fn fit_run_prequential_equals_pfilter_prequential() {
             .expect("spawn camdl")
     };
 
-    let out = run(&["fit", "run", "fit.toml", "--seed", "1"]);
+    let out = run(&[
+        "pfilter",
+        "model.camdl",
+        "--fit",
+        "fit.toml",
+        "--param",
+        "beta=0.4",
+        "--param",
+        "gamma=0.15",
+        "--particles",
+        "300",
+        "--dt",
+        "1",
+        "--seed",
+        "1",
+        "--save-prequential",
+        "via_fit",
+    ]);
     assert!(
         out.status.success(),
-        "fit run with a pfilter method failed:\nstdout={}\nstderr={}",
+        "pfilter --fit --save-prequential failed:\nstdout={}\nstderr={}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
@@ -392,8 +378,7 @@ fn fit_run_prequential_equals_pfilter_prequential() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let fit_json = find_prequential_json(&dir.join("store"))
-        .expect("the pfilter method wrote a prequential.json in the run store");
+    let fit_json = dir.join("via_fit.json");
     let from_fit = read_trace(&fit_json);
     let from_pfilter = read_trace(&dir.join("manual.json"));
 

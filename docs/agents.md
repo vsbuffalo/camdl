@@ -672,9 +672,9 @@ also enables overdispersed competing exits out of `via erlang` compartments
 
 The full, verified schema — `[model]`, `[data.observations]`, `[estimate]`
 (bounds, start, prior), `[fixed]`, and one `[method]` with
-`algorithm = if2|pgas|pmmh|pfilter|mh|nl-sbplx|nl-bobyqa|nl-lbfgs`, its `starts`
-rule and its step table — is `camdl docs fit-toml`. Two load-bearing rules:
-every estimated parameter needs an explicit prior for a Bayesian method (in the
+`algorithm = if2|pgas|pmmh|mh|nl-sbplx|nl-bobyqa|nl-lbfgs`, its `starts` rule
+and its step table — is `camdl docs fit-toml`. Two load-bearing rules: every
+estimated parameter needs an explicit prior for a Bayesian method (in the
 model's `~` declaration or `[estimate].prior`; PGAS refuses _silent_ flat), and
 the stochastic-process methods run the `chain_binomial` backend.
 

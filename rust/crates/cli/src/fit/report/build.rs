@@ -315,9 +315,6 @@ pub(crate) fn build_method_report(facts: MethodFacts, cal: &CalendarContext) -> 
             &facts.name, &facts.method, r.n_chains, Some(r.best_loglik), &facts.result,
             r.theta_hat.iter().filter_map(|(k, v)| cal.date_for(k, *v).map(|d| (k.clone(), d))).collect(),
         ),
-        MethodResult::Pfilter(r) => point_method_report(
-            &facts.name, &facts.method, 0, Some(r.ll_mean), &facts.result, BTreeMap::new(),
-        ),
     };
     report.verdict = crate::fit::report::verdict(&facts.result);
     report.checks = facts.checks;

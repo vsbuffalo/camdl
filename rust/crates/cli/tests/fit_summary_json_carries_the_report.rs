@@ -110,10 +110,4 @@ fn every_method_has_a_report_with_its_verdict_checks_warmup_and_findings() {
     assert_eq!(m["method"], "nl-sbplx");
     assert_eq!(m["verdict"]["kind"], "not_applicable");
     assert!(m["best_loglik"].is_number());
-
-    run(&["fit", "run", "pfilter.toml", "--seed", "1", "--progress", "none"]);
-    let m = summary("pfilter");
-    assert_eq!(m["method"], "pfilter");
-    assert_eq!(m["method_result"]["n_replicates"], 3);
-    assert_eq!(m["best_loglik"], m["method_result"]["ll_mean"]);
 }

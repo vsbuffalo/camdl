@@ -223,9 +223,7 @@ pub fn build_row_of(
     now_unix: i64,
 ) -> Result<TableRow, TableRowError> {
     let fit_dir = view.segment.as_path();
-    // The one completed run with a result. A `pfilter` run has no
-    // `MethodResult` shape and is not a candidate.
-    let terminal = match view.methods.iter().find(|m| m.completed() && MethodResult::is_fitted(m.method)) {
+    let terminal = match view.methods.iter().find(|m| m.completed()) {
         Some(m) => m,
         None => return Err(TableRowError::NoMethods { fit_dir: fit_dir.to_path_buf() }),
     };
@@ -300,25 +298,6 @@ impl MethodView {
             MethodResult::Pgas(pgas) => Self::from_pgas(pgas),
             MethodResult::Pmmh(pmmh) => Self::from_pmmh(pmmh),
             MethodResult::Nlopt(nl) => Self::from_nlopt(nl),
-            MethodResult::Pfilter(pf) => Self::from_pfilter(pf),
-        }
-    }
-
-    /// A likelihood at fixed parameters: no convergence to judge, no
-    /// parameters estimated.
-    fn from_pfilter(r: &super::method_result::PfilterRun) -> Self {
-        Self {
-            converged: false,
-            gate_verdict: "n/a".into(),
-            best_loglik: Some(r.ll_mean),
-            max_chain_agreement: None,
-            max_rhat: None,
-            acceptance_rate: None,
-            ess_at_mle: None,
-            ess_posterior: None,
-            ess_per_iter: None,
-            ess_per_sec: None,
-            params: BTreeMap::new(),
         }
     }
 

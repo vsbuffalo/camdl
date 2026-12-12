@@ -176,7 +176,6 @@ impl From<FitAlgorithm> for LoglikType {
             FitAlgorithm::If2 => LoglikType::If2,
             FitAlgorithm::Pgas => LoglikType::CompleteData,
             FitAlgorithm::Pmmh => LoglikType::Marginal,
-            FitAlgorithm::Pfilter => LoglikType::Marginal,
             // Deterministic ODE-skeleton marginals.
             FitAlgorithm::Mh
             | FitAlgorithm::NlSbplx
@@ -195,8 +194,6 @@ impl From<&MethodResult> for LoglikType {
             MethodResult::Pgas(_) => LoglikType::CompleteData,
             MethodResult::Pmmh(r) => r.loglik_type,
             MethodResult::Nlopt(_) => LoglikType::OdeMarginal,
-            // A bootstrap filter's estimate of the marginal likelihood.
-            MethodResult::Pfilter(_) => LoglikType::Marginal,
         }
     }
 }
@@ -306,7 +303,6 @@ mod tests {
         assert_eq!(LoglikType::from(If2), LoglikType::If2);
         assert_eq!(LoglikType::from(Pgas), LoglikType::CompleteData);
         assert_eq!(LoglikType::from(Pmmh), LoglikType::Marginal);
-        assert_eq!(LoglikType::from(Pfilter), LoglikType::Marginal);
         assert_eq!(LoglikType::from(Mh), LoglikType::OdeMarginal);
         assert_eq!(LoglikType::from(NlSbplx), LoglikType::OdeMarginal);
         assert_eq!(LoglikType::from(NlBobyqa), LoglikType::OdeMarginal);

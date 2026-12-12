@@ -173,7 +173,7 @@ fn every_recorded_fact_is_shown() {
     };
 
     // In order: the resumed run reads the converged run's leaf, `compare`
-    // and `pfilter` read the IF2 and converged fits. Each fit's `fit summary`
+    // `pfilter` read the IF2 and converged fits. Each fit's `fit summary`
     // follows its run.
     let mut runs: Vec<(&str, Output)> = Vec::new();
     let stuck = run(&fit("pmmh_stuck.toml", "8", &[]));
@@ -205,9 +205,6 @@ fn every_recorded_fact_is_shown() {
     let fail_fit = leaf(&work, "fail.toml");
     runs.push(("fail", with_events(failed, &fail_fit)));
     runs.push(("fail.summary", run(&a(&["fit", "summary", fail_fit.to_str().unwrap()]))));
-    runs.push(("pfilter_fit", run(&fit("pfilter.toml", "1", &[]))));
-    let pfilter_fit = leaf(&work, "pfilter.toml");
-    runs.push(("pfilter_fit.summary", run(&a(&["fit", "summary", pfilter_fit.to_str().unwrap()]))));
     runs.push(("compare", run(&a(&["compare", "@if2", "@converged", "--draws", "1", "--particles", "1000", "--replicates", "5", "--allow-mixed-provenance"]))));
     let mle = leaf(&work, "if2.toml").join("mle_params.toml");
     runs.push(("pfilter", run(&a(&[
@@ -340,7 +337,7 @@ fn run_equals_loader(work: &Path, run: impl Fn(&[&str]) -> Output) {
     let mut methods: Vec<String> = from_runs.iter()
         .map(|(_, r)| r["method"].as_str().unwrap().to_string()).collect();
     methods.sort();
-    assert_eq!(methods, ["if2", "nl-sbplx", "pfilter", "pgas", "pmmh", "pmmh", "pmmh"],
+    assert_eq!(methods, ["if2", "nl-sbplx", "pgas", "pmmh", "pmmh", "pmmh"],
         "every fixture method's run recorded its report");
     assert_eq!(failed, 1, "the failed fit's log ends in its failure");
 

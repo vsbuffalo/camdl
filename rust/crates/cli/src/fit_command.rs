@@ -81,8 +81,6 @@ pub(crate) fn cmd_fit_run(inv: crate::args::FitRunInvocation) {
         no_ancestor_sampling,
         no_adapt,
         adapt_start,
-        record_ancestry,
-        record_prequential,
     ) = method.into_parts();
     let crate::args::FitRunInvocationExecution { args: run_execution, no_ir_cache } = &execution;
     let compile = crate::util::CompileSettings::resolve(no_licm, *no_ir_cache);
@@ -116,8 +114,6 @@ pub(crate) fn cmd_fit_run(inv: crate::args::FitRunInvocation) {
             no_ancestor_sampling,
             no_adapt,
             adapt_start,
-            record_ancestry,
-            record_prequential,
         },
         allow_nonconverged_source: run_execution.allow_nonconverged_source,
         parallel: run_execution.parallel,
@@ -264,7 +260,7 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
         problem_ir,
         nuts_tuning_flags,
         fixed_via,
-        starts: crate::fit::run_config::StartsPlan { resolution: starts_resolution, allow_nonconverged_source, origin: starts_origin },
+        starts: crate::fit::run_config::StartsPlan { resolution: starts_resolution, allow_nonconverged_source },
     } = resolved;
     let method: config_v2::Method = config.inference.method.clone().expect("resolved with a method");
     let method_name = method.algorithm.method_name();
@@ -453,16 +449,6 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
             Some(id) => out.say(format_args!("  starts source: run {} ({})", &id[..12],
                 src.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())),
             None => out.say(format_args!("  starts source: {}", src.file.display())),
-        }
-    }
-    // A pfilter scores one θ, so a point source must name every estimated
-    // parameter.
-    if matches!(method.algorithm, Algorithm::PFilter { .. }) {
-        if let Some(src) = &resolved_starts.source {
-            let estimated: Vec<&str> = config.problem.estimate.keys().map(|k| k.as_str()).collect();
-            if let Err(e) = crate::fit::refuse_pfilter_point_source_missing(&resolved_starts.rule, &src.file, &estimated) {
-                out.fail(format!("error: {starts_origin}: {e}"));
-            }
         }
     }
     let start_input = resolved_starts.source.as_ref().map(|s| s.input.clone()).unwrap_or(StartInput::None);
@@ -1009,7 +995,6 @@ fn compute_run(out: &mut Out, rc: RunCompute<'_>) -> Result<(), String> {
         heartbeat: &heartbeat,
         collector: &collector,
         input_hash,
-        forcing,
     });
     if let Err(e) = out.events_result() {
         let _ = out.close_events();
@@ -1031,7 +1016,7 @@ fn compute_run(out: &mut Out, rc: RunCompute<'_>) -> Result<(), String> {
         "n_chains": method.algorithm.chains(),
         "algorithm": crate::fit::algorithm_record(&method.algorithm),
         "binomial": match &method.algorithm {
-            Algorithm::IF2 { .. } | Algorithm::PGAS { .. } | Algorithm::PMMH { .. } | Algorithm::PFilter { .. } =>
+            Algorithm::IF2 { .. } | Algorithm::PGAS { .. } | Algorithm::PMMH { .. } =>
                 serde_json::to_value(method.algorithm.binomial()).unwrap_or(serde_json::Value::Null),
             _ => serde_json::Value::Null,
         },

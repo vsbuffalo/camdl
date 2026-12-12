@@ -67,9 +67,12 @@ beta = { bounds = [0.1, 3.0], start = 0.8 }
 gamma = 1.5
 
 [method]
-algorithm = "pfilter"
+algorithm = "if2"
 backend = "chain_binomial"
+chains = 1
 particles = 200
+iterations = 2
+cooling = 0.9
 "#;
 
 /// Three design points, none of which collapses.

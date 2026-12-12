@@ -2341,7 +2341,7 @@ first `.`: `model`, `quantities` and `table`.
 
 One fit run of a problem. Its files depend on its method and on how each chain
 ended, as `chain_starts.tsv` records it: `accepted` (ran to the end), `skipped`
-(ran and was dropped, IF2) or `refused` (never ran). Contract version 1.
+(ran and was dropped, IF2) or `refused` (never ran). Contract version 2.
 
 - `method`: `method.toml`, TOML (every method). The run's `[method]` table as
   merged, with its resolved step tables.
@@ -2370,10 +2370,10 @@ ended, as `chain_starts.tsv` records it: `accepted` (ran to the end), `skipped`
   starting point, and every start a chain tried and was refused. Header after
   `#` comment lines: `chain_id`, `attempt`, `status`, `source`, each estimated
   parameter, `ess`, `reason`.
-- `diagnostics`: `diagnostics.json`, JSON (every method but pfilter). An array
-  of findings, each with `kind`, `severity`, `message` and `method`.
-- `fit_state`: `fit_state.toml`, TOML (every method but pfilter). The run's
-  state: its method, chains and verdict.
+- `diagnostics`: `diagnostics.json`, JSON (every method). An array of findings,
+  each with `kind`, `severity`, `message` and `method`.
+- `fit_state`: `fit_state.toml`, TOML (every method). The run's state: its
+  method, chains and verdict.
 - `chain_N/trajectories`: `chain_N/trajectories.tsv`, TSV (pgas, each chain that
   ran to the end and saved paths (`n_trajectories` above zero,
   `trajectories.n_saved` above zero in the summary)). One chain's saved
@@ -2408,27 +2408,15 @@ ended, as `chain_starts.tsv` records it: `accepted` (ran to the end), `skipped`
   read by `--params`.
 - `chain_evaluations`: `chain_evaluations.tsv`, TSV (if2). Each chain's final
   estimate, evaluated by a fresh filter, with its standard error and ESS. Header
-  after `#` comment lines: `chain`, `loglik`, `se`, `ess_mean`, `ess_min`,
-  `ess_min_step`, `n_neg_inf_incr`, each estimated parameter.
+  after `#` comment lines: `chain`, `loglik`, `se`, `replicate_ess`,
+  `n_collapsed`, `n_failed`, `ess_mean`, `ess_min`, `ess_min_step`,
+  `n_neg_inf_incr`, each estimated parameter.
 - `iteration_diagnostics`: `diagnostics.tsv`, TSV (if2). Each chain's
   log-likelihoods at every iteration. Header after `#` comment lines: `chain`,
   `iteration`, `loglik`, `if2_perturbed_loglik`.
 - `chain_results`: `chain_results.tsv`, TSV (nl-sbplx, nl-bobyqa, nl-lbfgs).
   Each search's end: its log-likelihood, status, evaluations and estimate.
   Header: `chain`, `loglik`, `status`, `n_evals`, each estimated parameter.
-- `logliks`: `logliks.tsv`, TSV (pfilter). Each replicate filter's
-  log-likelihood. Header: `replicate`, `loglik`.
-- `prequential_joint`: `prequential.tsv`, TSV (pfilter, when
-  `record_prequential` is on). At each observation time, the joint
-  one-step-ahead log score and the ESS. Header: `t`, `log_score`, `ess`.
-- `prequential_streams`: `prequential.streams.tsv`, TSV (pfilter, when
-  `record_prequential` is on). At each observation time and stream, the
-  predictive quantiles and the scores. Header: `t`, `stream`, `y_obs`,
-  `y_pred_q05`, `y_pred_q25`, `y_pred_q50`, `y_pred_q75`, `y_pred_q95`,
-  `log_score`, `crps`, `pit`.
-- `prequential_record`: `prequential.json`, JSON (pfilter, when
-  `record_prequential` is on). The prequential record: the scores and each
-  stream's predictive samples.
 - `fit_config`: `fit.toml`, TOML, provenance (every method). The fit
   configuration file as given.
 - `run_inputs`: `run_inputs.json`, JSON, provenance (every method). What the run
@@ -5515,17 +5503,6 @@ deterministic ODE evaluation, so it carries no `particles`.
 | `dt_check`    | table   | Post-fit dt-convergence audit at the MAP point on the deterministic ODE likelihood. `enabled = true`, `n_halvings = 2` and `threshold_nats` (default 0.5) as under `if2`; each rung is one ODE evaluation. |
 | `prior_only`  | `warn`  | As under `pgas`.                                                                                                                                                                                           |
 
-**`pfilter`** — `particles` required. No `chains` (it is always one); `starts`
-names the one point it scores — the base point, or the point a sourced rule such
-as `{ from_mle = "@scout" }` names.
-
-| key                  | default | meaning                                                                     |
-| -------------------- | ------- | --------------------------------------------------------------------------- |
-| `replicates`         | none    | Independent filter passes; the run reports loglik mean ± SD across them.    |
-| `record_ancestry`    | `false` | Record per-step ancestor indices for smoothing-path reconstruction.         |
-| `record_prequential` | `true`  | Record per-step predictive samples and log-likelihoods for `camdl compare`. |
-| `binomial`           | `btpe`  | As under `pgas`.                                                            |
-
 **`nl-sbplx` / `nl-bobyqa` / `nl-lbfgs`** — `backend`, `chains` required
 (`NloptConfig`, `config_v2.rs`). All three read the same keys.
 
@@ -5885,8 +5862,8 @@ method executes.
   against the set the parsed method serializes back to, plus `starts`
   (`validate_method_keys`, `config_v2.rs`):
 
-  > ``unknown key `chains` in [method] (algorithm = "pfilter").``
-  > `allowed keys: algorithm, backend, particles, record_ancestry, record_prequential, replicates, starts`
+  > ``unknown key `sweeps` in [method] (algorithm = "pmmh").``
+  > `allowed keys: adapt, adapt_start, algorithm, backend, binomial, burn_in, chains, iterations, particles, prior_only, proposal, starts, thin`
 
   The keys the split retired name their replacement instead of "unknown": `init`
   → `` `init` is now `starts`: write `starts = "lhs"`. ``, `init_mle` →
@@ -6199,11 +6176,9 @@ and the methods that read it.
 | `--diagonal-mass`         | `dense_mass = false`                | pgas                                   |
 | `--no-nuts`               | `use_nuts = false`                  | pgas                                   |
 | `--no-ancestor-sampling`  | `ancestor_sampling = false`         | pgas                                   |
-| `--binomial <SAMPLER>`    | `binomial`                          | pgas, pmmh, if2, pfilter               |
+| `--binomial <SAMPLER>`    | `binomial`                          | pgas, pmmh, if2                        |
 | `--no-adapt`              | `adapt = false`                     | pmmh, mh                               |
 | `--adapt-start <N>`       | `adapt_start`                       | pmmh, mh                               |
-| `--record-ancestry`       | `record_ancestry = true`            | pfilter                                |
-| `--record-prequential`    | `record_prequential = true`         | pfilter                                |
 
 The boolean overrides are one-way: they can switch a setting off, and switching
 it back means editing the TOML.
@@ -6562,20 +6537,10 @@ burn_in = 50
 starts = { from_mle = "@scout" }
 ```
 
-```toml
-# fits/02_evaluate.toml — [method] only
-[method]
-algorithm = "pfilter"
-backend = "chain_binomial"
-particles = 500
-replicates = 5
-starts = { from_mle = "@scout" }
-```
-
 ```
 $ camdl fit run fits/02_scout.toml --seed 1 --label scout
 $ camdl fit run fits/02_posterior.toml --seed 1
-$ camdl fit run fits/02_evaluate.toml --seed 1
+$ camdl pfilter models/sir.camdl --fit @scout --particles 500 --replicates 5 --seed 1
 ```
 
 TOML ordering bites here: `store` is a top-level key, so it must appear _before_

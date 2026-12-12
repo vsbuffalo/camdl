@@ -330,7 +330,6 @@ pub fn resolve_steps(
             Ok(ResolvedSteps::Proposal(resolved))
         }
         Algorithm::PGAS { .. }
-        | Algorithm::PFilter { .. }
         | Algorithm::NlSbplx(_)
         | Algorithm::NlBobyqa(_)
         | Algorithm::NlLbfgs(_) => Ok(ResolvedSteps::None),

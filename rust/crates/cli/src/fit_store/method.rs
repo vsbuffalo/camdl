@@ -25,7 +25,6 @@ pub(crate) enum MethodIdentity {
     Pgas(PgasIdentity),
     Pmmh(PmmhIdentity),
     Mh(MhIdentity),
-    Pfilter(PfilterMethodIdentity),
     NlSbplx(NloptIdentity),
     NlBobyqa(NloptIdentity),
     NlLbfgs(NloptIdentity),
@@ -212,20 +211,6 @@ pub(crate) struct MhIdentity {
     pub proposal: BTreeMap<String, Finite>,
 }
 
-/// A `pfilter` method: the filter run at one θ.
-#[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "fit_method_pfilter", version = 1)]
-pub(crate) struct PfilterMethodIdentity {
-    pub backend: Backend,
-    pub particles: u64,
-    pub replicates: Option<u64>,
-    /// Whether the run stores the per-step ancestor indices.
-    pub record_ancestry: bool,
-    /// Whether the run stores the prequential trace.
-    pub record_prequential: bool,
-    pub binomial: Binomial,
-}
-
 /// One of the three NLopt methods; the [`MethodIdentity`] variant says which.
 #[derive(store::Identity, Clone, Debug)]
 #[identity(tag = "fit_method_nlopt", version = 1)]
@@ -351,17 +336,6 @@ impl MethodIdentity {
                 };
                 (MethodIdentity::Mh(id), count(*iterations))
             }
-            A::PFilter { backend, particles, replicates, record_ancestry, record_prequential, binomial } => {
-                let id = PfilterMethodIdentity {
-                    backend: (*backend).into(),
-                    particles: count(*particles),
-                    replicates: replicates.map(count),
-                    record_ancestry: *record_ancestry,
-                    record_prequential: *record_prequential,
-                    binomial: (*binomial).into(),
-                };
-                (MethodIdentity::Pfilter(id), 0)
-            }
             A::NlSbplx(c) => (MethodIdentity::NlSbplx(NloptIdentity::of(c)?), 0),
             A::NlBobyqa(c) => (MethodIdentity::NlBobyqa(NloptIdentity::of(c)?), 0),
             A::NlLbfgs(c) => (MethodIdentity::NlLbfgs(NloptIdentity::of(c)?), 0),
@@ -416,7 +390,6 @@ impl MethodIdentityRecord {
             MethodIdentityRecord::Pgas(_) => F::Pgas,
             MethodIdentityRecord::Pmmh(_) => F::Pmmh,
             MethodIdentityRecord::Mh(_) => F::Mh,
-            MethodIdentityRecord::Pfilter(_) => F::Pfilter,
             MethodIdentityRecord::NlSbplx(_) => F::NlSbplx,
             MethodIdentityRecord::NlBobyqa(_) => F::NlBobyqa,
             MethodIdentityRecord::NlLbfgs(_) => F::NlLbfgs,

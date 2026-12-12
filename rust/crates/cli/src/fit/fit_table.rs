@@ -92,9 +92,7 @@ pub fn cmd_fit_table(args: &FitTableArgs) {
         // has not completed, or whose method has no tabulated result
         // (pfilter), has no row.
         for method in &entry.view.methods {
-            if !method.completed()
-                || !crate::fit::method_result::MethodResult::is_fitted(method.method)
-            {
+            if !method.completed() {
                 continue;
             }
             match table_row::build_row_of(&entry.view, diff.clone(), 0.0, now_unix) {

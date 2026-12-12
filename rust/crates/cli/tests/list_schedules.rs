@@ -242,11 +242,32 @@ fn london_4x15_inference_equivalence_pfilter_if2_pmmh_pgas() {
         )
     };
 
+    // Standalone `camdl pfilter` equivalence between family and external list table.
+    let pf_fam = h.camdl(
+        "st_fam_pfilter",
+        &[
+            "pfilter", "family.camdl", "--data", "cases.tsv",
+            "--param", "beta=0.35", "--param", "gamma=0.1", "--param", "cov=0.4", "--param", "rho=0.5",
+            "--particles", "20", "--replicates", "1", "--seed", "17", "--progress", "none",
+        ],
+    );
+    let pf_ext = h.camdl(
+        "st_ext_pfilter",
+        &[
+            "pfilter", "list_ext.camdl", "--data", "cases.tsv", "--table", "campaigns=campaigns.tsv",
+            "--param", "beta=0.35", "--param", "gamma=0.1", "--param", "cov=0.4", "--param", "rho=0.5",
+            "--particles", "20", "--replicates", "1", "--seed", "17", "--progress", "none",
+        ],
+    );
+    assert!(pf_fam.status.success(), "[pfilter family] failed:\n{}", String::from_utf8_lossy(&pf_fam.stderr));
+    assert!(pf_ext.status.success(), "[pfilter list_ext] failed:\n{}", String::from_utf8_lossy(&pf_ext.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&pf_fam.stdout),
+        String::from_utf8_lossy(&pf_ext.stdout),
+        "[pfilter] family vs list_ext loglik diverged",
+    );
+
     let methods = [
-        (
-            "pfilter",
-            "[method]\nalgorithm = \"pfilter\"\nbackend = \"chain_binomial\"\nparticles = 20\nreplicates = 1\n",
-        ),
         (
             "if2",
             "[method]\nalgorithm = \"if2\"\nbackend = \"chain_binomial\"\nparticles = 20\niterations = 2\nchains = 1\ncooling = 0.8\n",
@@ -302,7 +323,6 @@ fn london_4x15_inference_equivalence_pfilter_if2_pmmh_pgas() {
             panic!("no {name} under {store}");
         };
         let target_file = match tag {
-            "pfilter" => "logliks.tsv",
             "if2" => "chain_evaluations.tsv",
             _ => "draws.tsv",
         };

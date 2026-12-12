@@ -208,7 +208,7 @@ pub fn verdict(result: &crate::fit::method_result::MethodResult) -> Verdict {
     let diag = match result {
         MethodResult::Pgas(r) => &r.diagnostics,
         MethodResult::Pmmh(r) => &r.diagnostics,
-        MethodResult::If2(_) | MethodResult::Nlopt(_) | MethodResult::Pfilter(_) => {
+        MethodResult::If2(_) | MethodResult::Nlopt(_) => {
             return Verdict::NotApplicable;
         }
     };

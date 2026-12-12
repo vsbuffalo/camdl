@@ -1438,19 +1438,13 @@ mod tests {
 
     #[test]
     fn extract_nlopt_config_rejects_non_nlopt_method() {
-        // PFilter is the simplest non-nlopt variant to construct.
-        let method = Algorithm::PFilter {
-            backend: InferenceBackend::ChainBinomial,
-            particles: 100,
-            replicates: None,
-            record_ancestry: false,
-            record_prequential: false,
-            binomial: sim::rng::BinomialAlgorithm::Btpe,
-        };
+        let method: Algorithm = toml::from_str(
+            "algorithm = \"if2\"\nbackend = \"chain_binomial\"\nchains = 2\nparticles = 50\niterations = 2\ncooling = 0.9\n"
+        ).expect("if2 parses");
         let err = extract_nlopt_config(&method).expect_err("must reject");
         assert!(err.contains("expected nl-sbplx, nl-bobyqa or nl-lbfgs"),
             "error must name the expected variants; got: {err}");
-        assert!(err.contains("pfilter"),
+        assert!(err.contains("if2"),
             "error must name the actual variant; got: {err}");
     }
 

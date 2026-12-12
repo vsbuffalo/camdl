@@ -805,7 +805,6 @@ pub fn refuse_for_method(
     let reads_prior = match algorithm {
         Algorithm::PMMH { .. } | Algorithm::Mh { .. } | Algorithm::PGAS { .. } => true,
         Algorithm::IF2 { .. } | Algorithm::NlSbplx(_) | Algorithm::NlBobyqa(_) | Algorithm::NlLbfgs(_) => false,
-        Algorithm::PFilter { .. } => return finish(refused, warnings),
     };
     let refuse_prior_only = algorithm.prior_only() == Some(PriorOnlyPolicy::Refuse);
     const NOWHERE: &str = "it enters no initial condition, rate, intervention or observation";

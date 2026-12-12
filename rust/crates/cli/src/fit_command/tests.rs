@@ -65,10 +65,6 @@ const METHODS: &[(&str, &str)] = &[
     ("pgas", "algorithm = \"pgas\"\nbackend = \"chain_binomial\"\nchains = 2\nparticles = 20\nsweeps = 6\nburn_in = 2\n"),
     ("pmmh", "algorithm = \"pmmh\"\nbackend = \"chain_binomial\"\nchains = 2\nparticles = 20\niterations = 20\nburn_in = 5\n"),
     ("pmmh_long", "algorithm = \"pmmh\"\nbackend = \"chain_binomial\"\nchains = 2\nparticles = 20\niterations = 40\nburn_in = 5\n"),
-    ("pfilter", "algorithm = \"pfilter\"\nbackend = \"chain_binomial\"\nparticles = 30\nreplicates = 2\n"),
-    // `record_prequential` defaults on; off here so `--record-prequential`
-    // turns it on.
-    ("pfilter_quiet", "algorithm = \"pfilter\"\nbackend = \"chain_binomial\"\nparticles = 30\nreplicates = 1\nrecord_prequential = false\n"),
     ("mh", "algorithm = \"mh\"\nbackend = \"ode\"\nchains = 2\niterations = 60\nburn_in = 20\n"),
     ("sbplx", "algorithm = \"nl-sbplx\"\nbackend = \"ode\"\nchains = 2\n"),
     ("bobyqa", "algorithm = \"nl-bobyqa\"\nbackend = \"ode\"\nchains = 2\n"),
@@ -232,8 +228,6 @@ fn argv(inv: &FitRunInvocation) -> Vec<String> {
                 no_ancestor_sampling,
                 no_adapt,
                 adapt_start,
-                record_ancestry,
-                record_prequential,
             },
         allow_nonconverged_source,
         parallel,
@@ -299,8 +293,6 @@ fn argv(inv: &FitRunInvocation) -> Vec<String> {
     flag(*no_nuts, "--no-nuts");
     flag(*no_ancestor_sampling, "--no-ancestor-sampling");
     flag(*no_adapt, "--no-adapt");
-    flag(*record_ancestry, "--record-ancestry");
-    flag(*record_prequential, "--record-prequential");
     flag(*allow_nonconverged_source, "--allow-nonconverged-source");
     flag(*force, "--force");
     flag(*no_licm, "--no-licm");
@@ -420,7 +412,6 @@ impl Harness {
             "max_tree_depth" | "trajectory_warmup" | "csmc_sweeps_per_nuts" | "n_trajectories" | "diagonal_mass"
             | "no_nuts" | "no_ancestor_sampling" => fit_from(&["fit_pgas.toml"]),
             "no_adapt" | "adapt_start" => fit_from(&["fit_pmmh.toml"]),
-            "record_ancestry" | "record_prequential" => fit_from(&["fit_pfilter_quiet.toml"]),
             "emit_every" => fit_from(&["fit_synthetic.toml"]),
             // The subset is judged by its own R̂, which a fixture this short
             // need not pass: the verdict is lifted on both sides.
@@ -787,7 +778,7 @@ fn each_method_computes_what_it_computed_before_the_move() {
     };
     let cwd = workdir();
     let mut got = BTreeMap::new();
-    for m in ["if2", "pgas", "pmmh", "pfilter", "mh", "sbplx", "bobyqa", "lbfgs"] {
+    for m in ["if2", "pgas", "pmmh", "mh", "sbplx", "bobyqa", "lbfgs"] {
         let store = cwd.path().join(format!("store-{m}"));
         let args: Vec<String> = ["fit", "run", &format!("fit_{m}.toml"), "--seed", "7", "--progress", "none"].map(String::from).into();
         let out = camdl(cwd.path(), &store, &args, &[]);
@@ -811,7 +802,7 @@ fn every_method_declares_its_files() {
     use crate::result_files::fit_run::{ChainEnd, FitOutcome, PlannedMethod};
     use crate::result_files::{header_matches, ResultFile, Role};
     let cwd = workdir();
-    for m in ["if2", "pgas", "pmmh", "pfilter", "pfilter_quiet", "mh", "sbplx", "bobyqa", "lbfgs"] {
+    for m in ["if2", "pgas", "pmmh", "mh", "sbplx", "bobyqa", "lbfgs"] {
         let path = cwd.path().join(format!("fit_{m}.toml"));
         let text = std::fs::read_to_string(&path).unwrap();
         let config = crate::fit::config_v2::FitConfig::parse_anchored_at(&text, &path, &path).unwrap();
@@ -882,18 +873,18 @@ const PINS: &[((&str, &str), Pins)] = &[
 /// macOS arm64.
 const MACOS_AARCH64: Pins = &[
     ("if2", &[
-        ("chain_0/final_params.toml", "b97b9ff5f353bf92"),
+        ("chain_0/final_params.toml", "5dd6eaf8eadddd8f"),
         ("chain_0/parameter_traces.tsv", "cb84c128fdcbc9a3"),
-        ("chain_1/final_params.toml", "35f27452398c553f"),
+        ("chain_1/final_params.toml", "bca2c05e417391be"),
         ("chain_1/parameter_traces.tsv", "5e73e9296f17cebb"),
-        ("chain_evaluations.tsv", "2923ff37b508ffb3"),
+        ("chain_evaluations.tsv", "eac0c850295cb665"),
         ("chain_starts.tsv", "292f106ae1b81126"),
         ("diagnostics.json", "5cd12af2ed706bbe"),
         ("diagnostics.tsv", "f71d947e76c79190"),
-        ("final_params.toml", "a0dab3f9637a3c9a"),
-        ("fit_state.toml", "c195fc395def1390"),
-        ("mle_params.toml", "73e526922980c918"),
-        ("summary.json", "f4e782705cc13d16"),
+        ("final_params.toml", "f7f2b024e2c01f17"),
+        ("fit_state.toml", "e6f95f40aee4d5db"),
+        ("mle_params.toml", "e8900645198977a7"),
+        ("summary.json", "02e641f1932b155e"),
     ]),
     ("pgas", &[
         ("chain_0/restart_states.tsv", "daa180432ce8529a"),
@@ -909,7 +900,7 @@ const MACOS_AARCH64: Pins = &[
         ("diagnostics.json", "04729676dd7c5f4f"),
         ("draws.tsv", "79b665a9f1d748eb"),
         ("filter_ess.tsv", "554688ea3f8badab"),
-        ("fit_state.toml", "68850cc1f8ddfb4a"),
+        ("fit_state.toml", "30cea92db11e6ae1"),
         ("pgas_summary.json", "a5399ca5be3a8b63"),
         ("summary.json", "885c5627560de3b1"),
     ]),
@@ -919,16 +910,9 @@ const MACOS_AARCH64: Pins = &[
         ("chain_starts.tsv", "292f106ae1b81126"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
         ("draws.tsv", "5994b706bd37af2b"),
-        ("fit_state.toml", "14259bbbd35148c4"),
+        ("fit_state.toml", "785123c3595e13a5"),
         ("pmmh_summary.json", "2be2a76600467f11"),
         ("summary.json", "20008983b19f8f99"),
-    ]),
-    ("pfilter", &[
-        ("logliks.tsv", "a6ad8f50f8dc90c0"),
-        ("prequential.json", "5e41e81e467a7023"),
-        ("prequential.streams.tsv", "ef3604651959eab8"),
-        ("prequential.tsv", "c7945ecb9f5cc355"),
-        ("summary.json", "b50e036ada4e5c04"),
     ]),
     ("mh", &[
         ("chain_0/trace.tsv", "eca3a76177c94127"),
@@ -936,28 +920,28 @@ const MACOS_AARCH64: Pins = &[
         ("chain_starts.tsv", "292f106ae1b81126"),
         ("diagnostics.json", "e06e1a6aedf33167"),
         ("draws.tsv", "fa9f7eec64e9b83d"),
-        ("fit_state.toml", "34b172c60dc0f605"),
+        ("fit_state.toml", "27b4881d5e1573cd"),
         ("mh_summary.json", "bdb43fe6dbca8d80"),
         ("summary.json", "58346db0a9b9898a"),
     ]),
     ("sbplx", &[
         ("chain_results.tsv", "dbdead979318df7d"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
-        ("fit_state.toml", "e7c0f14d4a1383b6"),
+        ("fit_state.toml", "d1c234e27c1f7f88"),
         ("mle_params.toml", "7f5a3480f4b3eb8b"),
         ("summary.json", "3721196ec2e37eff"),
     ]),
     ("bobyqa", &[
         ("chain_results.tsv", "fffd90043409d23a"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
-        ("fit_state.toml", "b17e0c765d080602"),
+        ("fit_state.toml", "c66570763616d308"),
         ("mle_params.toml", "0899337e6d6f7949"),
         ("summary.json", "45c327f014a7ee26"),
     ]),
     ("lbfgs", &[
         ("chain_results.tsv", "4db4a4b639626dc1"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
-        ("fit_state.toml", "bdeafb6db3711c8a"),
+        ("fit_state.toml", "0bdfacfd5beeb62c"),
         ("mle_params.toml", "697bcdcd8b6fa78c"),
         ("summary.json", "f09adf3ef96ac626"),
     ]),
@@ -966,17 +950,17 @@ const MACOS_AARCH64: Pins = &[
 /// Linux (glibc), arm64 and x86-64 alike.
 const LINUX: Pins = &[
     ("if2", &[
-        ("chain_0/final_params.toml", "b97b9ff5f353bf92"),
+        ("chain_0/final_params.toml", "5dd6eaf8eadddd8f"),
         ("chain_0/parameter_traces.tsv", "323f55f46a4e7f40"),
-        ("chain_1/final_params.toml", "35f27452398c553f"),
+        ("chain_1/final_params.toml", "bca2c05e417391be"),
         ("chain_1/parameter_traces.tsv", "1c9eca97a3bf59f4"),
         ("chain_evaluations.tsv", "3db3458c992b13bf"),
         ("chain_starts.tsv", "292f106ae1b81126"),
         ("diagnostics.json", "5cd12af2ed706bbe"),
         ("diagnostics.tsv", "f71d947e76c79190"),
-        ("final_params.toml", "a0dab3f9637a3c9a"),
+        ("final_params.toml", "f7f2b024e2c01f17"),
         ("fit_state.toml", "6d11bc03a4fabd9c"),
-        ("mle_params.toml", "73e526922980c918"),
+        ("mle_params.toml", "e8900645198977a7"),
         ("summary.json", "0d29df6e4d02e087"),
     ]),
     ("pgas", &[
@@ -993,7 +977,7 @@ const LINUX: Pins = &[
         ("diagnostics.json", "04729676dd7c5f4f"),
         ("draws.tsv", "79b665a9f1d748eb"),
         ("filter_ess.tsv", "554688ea3f8badab"),
-        ("fit_state.toml", "68850cc1f8ddfb4a"),
+        ("fit_state.toml", "30cea92db11e6ae1"),
         ("pgas_summary.json", "a5399ca5be3a8b63"),
         ("summary.json", "885c5627560de3b1"),
     ]),
@@ -1003,16 +987,9 @@ const LINUX: Pins = &[
         ("chain_starts.tsv", "292f106ae1b81126"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
         ("draws.tsv", "5994b706bd37af2b"),
-        ("fit_state.toml", "14259bbbd35148c4"),
+        ("fit_state.toml", "785123c3595e13a5"),
         ("pmmh_summary.json", "2be2a76600467f11"),
         ("summary.json", "20008983b19f8f99"),
-    ]),
-    ("pfilter", &[
-        ("logliks.tsv", "a6ad8f50f8dc90c0"),
-        ("prequential.json", "5e41e81e467a7023"),
-        ("prequential.streams.tsv", "ef3604651959eab8"),
-        ("prequential.tsv", "c7945ecb9f5cc355"),
-        ("summary.json", "b50e036ada4e5c04"),
     ]),
     ("mh", &[
         ("chain_0/trace.tsv", "eca3a76177c94127"),
@@ -1020,14 +997,14 @@ const LINUX: Pins = &[
         ("chain_starts.tsv", "292f106ae1b81126"),
         ("diagnostics.json", "e06e1a6aedf33167"),
         ("draws.tsv", "fa9f7eec64e9b83d"),
-        ("fit_state.toml", "34b172c60dc0f605"),
+        ("fit_state.toml", "27b4881d5e1573cd"),
         ("mh_summary.json", "bdb43fe6dbca8d80"),
         ("summary.json", "58346db0a9b9898a"),
     ]),
     ("sbplx", &[
         ("chain_results.tsv", "dbdead979318df7d"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
-        ("fit_state.toml", "e7c0f14d4a1383b6"),
+        ("fit_state.toml", "d1c234e27c1f7f88"),
         ("mle_params.toml", "7f5a3480f4b3eb8b"),
         ("summary.json", "3721196ec2e37eff"),
     ]),
@@ -1041,7 +1018,7 @@ const LINUX: Pins = &[
     ("lbfgs", &[
         ("chain_results.tsv", "4db4a4b639626dc1"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
-        ("fit_state.toml", "bdeafb6db3711c8a"),
+        ("fit_state.toml", "0bdfacfd5beeb62c"),
         ("mle_params.toml", "697bcdcd8b6fa78c"),
         ("summary.json", "f09adf3ef96ac626"),
     ]),

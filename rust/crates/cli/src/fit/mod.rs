@@ -194,40 +194,6 @@ fn starts_origin(a: &crate::args::FitRunArgs, fit_path: &str) -> String {
     }
 }
 
-/// A `from_mle` / `from_params` point that does not name every estimated
-/// parameter leaves the missing ones to a bounds-uniform draw. Under a
-/// `pfilter`, which scores exactly one θ, that is a random θ: refused, naming
-/// the parameters. (`from_posterior` already refuses a missing column.)
-pub(crate) fn refuse_pfilter_point_source_missing(
-    rule: &starts::ChainStarts,
-    file: &std::path::Path,
-    estimated: &[&str],
-) -> Result<(), String> {
-    use starts::{ChainStarts, Point};
-    let names: std::collections::HashSet<String> = match rule {
-        ChainStarts::Point(Point::FromMle { .. }) => {
-            let dir = file.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-            state::FitState::load_input(&dir)?.start_values.into_keys().collect()
-        }
-        ChainStarts::Point(Point::FromParams { .. }) => {
-            crate::util::load_params_toml(&file.to_string_lossy())?.into_keys().collect()
-        }
-        _ => return Ok(()),
-    };
-    let missing: Vec<&str> = estimated.iter().copied().filter(|n| !names.contains(*n)).collect();
-    if missing.is_empty() {
-        return Ok(());
-    }
-    Err(format!(
-        "a `pfilter` method scores the log-likelihood at one θ, and `starts = {}` ({}) \
-         gives no value for {}, which would be drawn at random within the bounds. Add {} \
-         to the source, or give {} a `start` and use `starts = \"single\"`.",
-        rule.spelled(), file.display(), missing.join(", "),
-        if missing.len() == 1 { "it" } else { "them" },
-        if missing.len() == 1 { "it" } else { "each" },
-    ))
-}
-
 /// gh#191: the model-capability gate must run on the fit-run path, against
 /// the method's declared simulation backend. Returns the offending message
 /// prefixed with the method's name so the user knows where to look.
@@ -350,7 +316,6 @@ pub(crate) fn method_heartbeat(
             held(io::Heartbeat::optimizing(dir, *iterations as u64, HEARTBEAT_INTERVAL)),
         A::NlSbplx(c) | A::NlBobyqa(c) | A::NlLbfgs(c) =>
             held(io::Heartbeat::optimizing(dir, c.max_evals as u64, HEARTBEAT_INTERVAL)),
-        A::PFilter { .. } => io::HeartbeatGuard::inert(),
     }
 }
 
@@ -455,7 +420,6 @@ pub(crate) struct MethodContext<'a> {
     /// The problem's run id, which `mle_params.toml` records as the fit it
     /// came from.
     pub input_hash: &'a str,
-    pub forcing: &'a crate::forcing_extrapolation::ForcingPolicy,
 }
 
 /// What a method's run hands back to the command.
@@ -479,7 +443,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
         resume_base, resume_guard, heartbeat, collector, .. } = cx;
     let method_name = method.algorithm.method_name();
     let method_best_loglik: Option<f64>;
-    let mut method_best_chain: Option<score::convergence::ChainIndex> = None;
+    let method_best_chain: Option<score::convergence::ChainIndex>;
     let mut method_warmup: Vec<report::ChainWarmup> = Vec::new();
     let mut resume_boundary: Vec<usize> = Vec::new();
     let mut stored_hint: Option<String> = None;
@@ -885,168 +849,6 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 );
             }
         }
-        Algorithm::PFilter { particles, replicates, record_ancestry, record_prequential, .. } => {
-            let n_reps = replicates.unwrap_or(1);
-            // record_ancestry: CLI flag is a one-way override to true
-            // (TOML default false); no flag means use TOML.
-            // record_prequential: TOML default true (per the
-            // 2026-04-20 prequential proposal); explicit
-            // `record_prequential = false` in [method] opts out,
-            // and the CLI flag can re-enable it on a per-invocation
-            // basis without editing the TOML.
-            let record_ancestry = *record_ancestry;
-            let want_prequential = *record_prequential;
-
-            // Build run config (reuse IF2 builder with 1 chain, N particles).
-            // cooling_target_iters=1 here is harmless: PFilter doesn't
-            // cool, so the IF2-shaped config field is never read.
-            let run_config = runner::FitRunConfig::build(
-                sweep_config,
-                Some(&method.algorithm), steps,
-                1, *particles, 1, 1.0, 1, seed, false,
-            ).unwrap_or_else(|e| {
-                abandon_method(out, format!("error building pfilter config: {e}"))
-            });
-
-            // The point the filter scores: the base point, or the point a
-            // sourced `starts` rule names (`from_mle = "@fit"` scores at
-            // that fit's estimate). A pfilter runs replicates of one point,
-            // so one draw of the rule is the point.
-            let drawn = runner::draw_chain_starts_for(
-                &run_config, &sweep_config.estimate, resolved_starts, 1, seed,
-            ).unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
-            let mle_params: Vec<f64> = drawn
-                .to_param_vecs(&run_config.estimated_params, &run_config.base_params)
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| run_config.base_params.clone());
-            let t0 = std::time::Instant::now();
-
-            let mut logliks = Vec::new();
-            // Prequential: record on the first replicate only; scoring
-            // is a property of the point estimate, not a per-rep
-            // quantity. Subsequent reps just build the loglik SD.
-            let mut preq_trace: Option<score::trace::PrequentialTrace> = None;
-            for r in 0..n_reps {
-                let pf_seed = seed ^ ((r as u64).wrapping_mul(0x7f4a7c15_u64));
-                let process = run_config.build_process();
-                let obs_model = run_config.build_obs_model();
-                // Prequential / ancestry recording: gated by the
-                // user-facing flags from Algorithm::PFilter. Prequential
-                // is per-method scoring (point-estimate property),
-                // so we only record it on the first replicate;
-                // subsequent reps just build the loglik SD.
-                let record_preq = want_prequential && r == 0;
-                let smc_config = sim::inference::traits::SMCConfig {
-                    record_prequential: record_preq,
-                    record_ancestry, path_recording: Default::default(),
-                    ..run_config.smc_config()
-                };
-                let result = sim::inference::bootstrap_filter(
-                    &process, &obs_model, &mle_params, &smc_config, pf_seed,
-                ).unwrap_or_else(|e| {
-                    abandon_method(out, format!("pfilter error: {}", crate::util::sim_error_text(&e)))
-                });
-                if record_preq {
-                    if let Some(ref recorded) = result.prequential {
-                        // gh#268/gh#648/gh#269: score each stream against
-                        // its real observed values, the same seam `camdl
-                        // pfilter --save-prequential` uses. NOT
-                        // `run_config.observations[i].value` — that is the
-                        // canonical union TIME axis, whose `value` is a
-                        // never-scored 0.0 placeholder (`runner.rs`), so it
-                        // scored every forecast against a vector of zeros.
-                        let per_stream_obs = obs_model.per_stream_observed();
-                        // gh#833: what each value was accumulated over,
-                        // for `compare`'s window gate.
-                        let per_stream_cov = obs_model.per_stream_coverage();
-                        let mut trace = sim::inference::prequential::build_trace(
-                            recorded, &per_stream_obs, &per_stream_cov,
-                            &result.ess_trace, 0,
-                            pf_seed,
-                            obs_model.first_observation_opens_after_run_start(smc_config.t_start),
-                            None);
-                        // The forcings the fit's policy held outside their
-                        // ranges, as `camdl pfilter --save-prequential`
-                        // records them, so `compare` reading this trace
-                        // reports them on its row. The policy is the
-                        // command's: every sweep point and seed of this fit
-                        // shares it, as do the steps before its one
-                        // `[method]` runs (the capability scan, the
-                        // training-partition build, the `[synthetic]`
-                        // generator). So the list can name a forcing held
-                        // by one of those and not by this trace's pass, an
-                        // over-report; it never misses one this pass held.
-                        trace.warnings.extend(cx.forcing.trace_warnings());
-                        // Schema 5: how this trace was computed, recorded
-                        // as `camdl pfilter --save-prequential` records
-                        // it — one pass (replicate 0) at the point this
-                        // method evaluates, under the fit's intervention
-                        // selection.
-                        let base = crate::util::FitBase::of(sweep_config)
-                            .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
-                        let (enabled, disabled) = if base.is_empty() {
-                            (Vec::new(), Vec::new())
-                        } else {
-                            base.lists(&run_config.model_declared).unwrap_or_else(|e| {
-                                abandon_method(out, format!("error: {e}"))
-                            })
-                        };
-                        trace.derivation = Some(
-                            score::trace::Derivation::single_pass(
-                                &trace, *particles, smc_config.dt, pf_seed,
-                                score::trace::ThetaSource::Supplied,
-                                enabled, disabled));
-                        preq_trace = Some(trace);
-                    }
-                }
-                logliks.push(result.log_likelihood);
-                if n_reps <= 10 || r % (n_reps / 10) == 0 {
-                    out.say(format_args!("  pfilter rep {}/{}: loglik={:.1}", r + 1, n_reps, result.log_likelihood));
-                }
-            }
-            let elapsed = t0.elapsed();
-
-            let result = crate::fit::method_result::PfilterRun::from_run(&logliks, *particles);
-            out.say(format_args!("\n  loglik = {:.1} ± {:.1} ({} reps, {} particles, {:.1}s)",
-                result.ll_mean, result.ll_sd, n_reps, particles, elapsed.as_secs_f64()));
-
-            // Write logliks.tsv
-            {
-                use std::io::Write;
-                let mut f: Vec<u8> = Vec::new();
-                writeln!(f, "replicate\tloglik").unwrap();
-                for (i, ll) in logliks.iter().enumerate() {
-                    writeln!(f, "{}\t{}", i + 1, crate::fit::method_result::loglik_tsv_cell(*ll)).unwrap();
-                }
-                files.put("logliks.tsv", &f).unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
-            }
-
-            // Write prequential trace (plug-in predictive at MLE).
-            // Scoring is a point-estimate property — rep 0 only.
-            // Routed through the shared writer so the fit-method TSV
-            // carries the same tidy/long schema as `camdl pfilter
-            // --save-prequential` (gh#650).
-            if let Some(ref trace) = preq_trace {
-                let calendar = ir::caltime::CalendarAxis::from_model(&run_config.model)
-                    .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
-                let written = crate::prequential_out::prequential_files(trace, &calendar)
-                    .map_err(|e| e.to_string())
-                    .and_then(|p| {
-                        files.put("prequential.streams.tsv", &p.streams)?;
-                        files.put("prequential.tsv", &p.joint)?;
-                        files.put("prequential.json", &p.json)
-                    });
-                written.unwrap_or_else(|e| {
-                    abandon_method(out, format!("error writing prequential: {e}"),
-                    )
-                });
-                out.say(format_args!("  prequential: {}",
-                    crate::prequential_out::summary_line(trace)));
-                out.say_raw(format_args!("{}", crate::prequential_out::surprise_table(trace, &calendar)));
-            }
-            method_best_loglik = Some(result.ll_mean);
-        }
     }
     MethodRan {
         best_loglik: method_best_loglik,
@@ -1156,8 +958,6 @@ pub(crate) fn algorithm_record(algorithm: &config_v2::Algorithm) -> serde_json::
             serde_json::json!({ "algorithm": algo_tag, "backend": backend_tag, "chains": chains, "particles": particles, "iterations": iterations }),
         Algorithm::Mh { chains, iterations, .. } =>
             serde_json::json!({ "algorithm": algo_tag, "backend": backend_tag, "chains": chains, "iterations": iterations }),
-        Algorithm::PFilter { particles, replicates, .. } =>
-            serde_json::json!({ "algorithm": algo_tag, "backend": backend_tag, "particles": particles, "replicates": replicates }),
         Algorithm::NlSbplx(c) | Algorithm::NlBobyqa(c) | Algorithm::NlLbfgs(c) =>
             serde_json::json!({ "algorithm": algo_tag, "backend": backend_tag, "chains": c.chains, "tolerance": c.tolerance, "max_evals": c.max_evals }),
     }
@@ -1233,7 +1033,7 @@ pub(crate) fn completed_outcome(
             fit_summary::forkability(&leaf.to_string_lossy(), method_name, None),
         )),
         MethodResult::If2(_) => Some(report::ChainDetail::default()),
-        MethodResult::Nlopt(_) | MethodResult::Pfilter(_) => None,
+        MethodResult::Nlopt(_) => None,
     };
     let facts = report::MethodFacts {
         name: method_name.to_string(),
@@ -1711,26 +1511,6 @@ mod tests {
         assert!(msg.starts_with("all chains refused\n"), "{msg}");
         assert!(msg.contains("its findings were not recorded: cannot write"), "{msg}");
         assert_eq!(write_diagnostics_then_fail(&collector, &output::DirWriter::new(dir.path()), "x".into()), "x");
-    }
-
-    /// The `from_mle` branch of the pfilter point refusal: a stored fit (here
-    /// an nl-* leaf, whose fit_state.toml holds the estimated values) that
-    /// lacks one of this fit's estimated parameters is refused; one that
-    /// names them all is accepted.
-    #[test]
-    fn a_pfilter_from_mle_source_missing_a_parameter_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join("fit_state.toml");
-        std::fs::write(&state, "schema = \"camdl.fit-state/2\"\nmethod = \"nl-sbplx\"\nseed = 1\ntimestamp = \"t\"\n\
-            best_loglik = -1.0\ninitial_loglik = -2.0\nbest_chain = 0\nn_chains = 1\n\
-            [start_values]\nbeta = 0.4\n").unwrap();
-        let rule = starts::ChainStarts::Point(starts::Point::FromMle {
-            source: starts::Handle("@nl".into()),
-        });
-        let err = refuse_pfilter_point_source_missing(&rule, &state, &["beta", "gamma"])
-            .expect_err("gamma is missing from the source");
-        assert!(err.contains("gives no value for gamma") && err.contains("from_mle"), "{err}");
-        refuse_pfilter_point_source_missing(&rule, &state, &["beta"]).unwrap();
     }
 
     // ── gh#191: per-method capability gate on `fit run` ─────────────

@@ -20,8 +20,7 @@
 # value. The fixtures are deliberately small runs, not the tutorial's fits:
 # pmmh_stuck leaves two of four chains at the proposal-scale floor, where
 # they take no step after burn-in (gh#1032), fail has
-# every chain refused at its start, pfilter.toml is a fit whose method is a
-# particle filter at fixed parameters. cases.tsv is
+# every chain refused at its start. cases.tsv is
 # `camdl simulate sir.camdl --params truth.toml --seed 3 --obs-only cases.tsv`.
 #
 # Fixed seeds make the draws reproducible on one platform, not bit-identical
@@ -329,10 +328,6 @@ nlopt.summary	stdout	block	θ̂ (2 estimated params):	gamma          = 0.0524306
 fail.summary	stderr	line	names a fit run that did not complete and is not read:	/runs/pmmh-
 fail.summary	stderr	line	names a fit run that did not complete and is not read:	failed while pmmh: error running pmmh
 fail.summary	stderr	line	names a fit run that did not complete and is not read:	all 2 chains failed init-eval with PFDegenerate
-pfilter_fit	stderr	line	── method:	pfilter
-pfilter_fit	stderr	line	loglik =	-64.5 ± 0.5 (3 reps, 200 particles
-pfilter_fit.summary	stdout	line	pfilter	pfilter
-pfilter_fit.summary	stdout	line	loglik =	-64.5 ± 0.5 (3 reps, 200 particles)
 pfilter.replicates	stdout	line	seed	status
 pfilter.replicates	stdout	line	-43.9979	ok
 pfilter.replicates	stderr	line	pfilter:	3 replicates × 100 particles

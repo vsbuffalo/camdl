@@ -113,8 +113,6 @@ fn fit_run_with(fit: &Path, extra: &[&str]) -> (bool, String) {
 const IF2: &str = "algorithm = \"if2\"\nbackend = \"chain_binomial\"\nchains = 2\n\
     particles = 50\niterations = 2\ncooling = 0.7\nstarts = \"single\"\n\
     [method.dt_check]\nenabled = false\n";
-const PFILTER: &str = "algorithm = \"pfilter\"\nbackend = \"chain_binomial\"\nparticles = 50\n\
-    starts = \"single\"\n";
 
 const PGAS: &str = "algorithm = \"pgas\"\nbackend = \"chain_binomial\"\nchains = 1\n\
     particles = 50\nsweeps = 6\nburn_in = 2\nstarts = \"single\"\n";
@@ -165,7 +163,7 @@ fn a_chain_binomial_fit_runs_at_the_models_dt() {
 /// chain-binomial method as for the ODE ones; an agreeing one runs.
 #[test]
 fn a_differing_config_dt_is_refused_and_an_agreeing_one_runs() {
-    for method in [IF2, PFILTER] {
+    for method in [IF2, PGAS] {
         let tmp = tempdir("cfg_dt");
         let ir = write_model(&tmp.0, Some(0.5));
         let (ok, err) = fit_run(&write_fit(&tmp.0, &ir, "[config]\ndt = 0.25\n", method));

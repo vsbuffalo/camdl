@@ -28,6 +28,13 @@ their own heading. Pre-1.0: a MINOR bump may include breaking changes.
   the combined estimate. `replicates.tsv`, `pfilter` stdout under
   `--replicates`, and `--replicates-out` now include a `status` column (`ok`,
   `collapsed`, `failed`).
+- _(fit)_ **Removed `[method] algorithm = "pfilter"` (and
+  `fit run --record-ancestry` / `--record-prequential`).** Particle filtering at
+  a fixed parameter point is not a fitting algorithm; use standalone
+  `camdl pfilter MODEL --fit fit.toml --params ... --particles N --replicates M`
+  (with `--save-prequential` or `--sweep-file`). Any `fit.toml` writing
+  `algorithm = "pfilter"` is refused at load with a direct pointer to
+  `camdl pfilter`.
 - _(fit,score)_ **Inconclusive diagnostics under undefined or excessive MC SE.**
   Switching `numerics::logmeanexp_with_se` from the delta-method SE (which was
   algebraically bounded above by `1.0`) to jackknife SE removes the ceiling;

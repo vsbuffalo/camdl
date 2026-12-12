@@ -81,7 +81,6 @@ fn f1_rows() -> Vec<(f64, u32)> {
 fn method_block(algorithm: &str) -> &'static str {
     match algorithm {
         "if2" => "chains = 1\nparticles = 60\niterations = 2\ncooling = 0.7\n",
-        "pfilter" => "particles = 60\nreplicates = 1\nrecord_prequential = false\n",
         "pmmh" => "chains = 1\nparticles = 30\niterations = 6\nburn_in = 2\nthin = 1\n",
         "pgas" => "chains = 1\nparticles = 20\nsweeps = 4\nburn_in = 1\nthin = 1\n",
         other => panic!("no method block for {other}"),
@@ -121,11 +120,11 @@ fn fit_run(toml: &Path) -> std::process::Output {
         .output().expect("spawn camdl")
 }
 
-/// if2, pfilter and pmmh step exactly to every period boundary, so F1 fits
-/// under each of them as it is.
+/// if2 and pmmh step exactly to every period boundary, so F1 fits under each
+/// of them as it is.
 #[test]
 fn f1_off_grid_periods_fit_under_every_exact_stepping_method() {
-    for algorithm in ["if2", "pfilter", "pmmh"] {
+    for algorithm in ["if2", "pmmh"] {
         let tmp = tempdir(algorithm);
         let ir = write_model(tmp.path(), 0.0, 2.5, 1.0);
         let data = write_data(tmp.path(), &f1_rows());

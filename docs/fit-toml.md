@@ -246,8 +246,8 @@ R_0 = 0.05
 
 **`[method]`** — the one inference method. `algorithm` picks the method and
 `backend` the simulator it fits against: `chain_binomial` for the
-stochastic-process methods (`if2`, `pgas`, `pmmh`, `pfilter` — the ones that
-need chain-binomial process noise and `balance`), or `ode` for the
+stochastic-process methods (`if2`, `pgas`, `pmmh` — the ones that need
+chain-binomial process noise and `balance`), or `ode` for the
 deterministic-likelihood methods (`nl-sbplx` / `nl-bobyqa` / `nl-lbfgs` MLE and
 the Bayesian `mh`). Each algorithm is valid on exactly one backend —
 `camdl fit methods` lists the pairs, and an invalid pair is rejected at load.
@@ -302,12 +302,11 @@ change it (pass `--particles`, or `--force` to compute the run again). Each
 prediction records the count it used and where it came from in its manifest
 (`particles`, `{"n", "source"}`).
 
-Observation times need not lie on the grid `t_start + k·dt`. `if2`, `pfilter`
-and `pmmh` step exactly to every observed period's start and end; `pgas` steps
-only on its grid and refuses a run in which any period starts or ends off it,
-naming the row and the two grid times either side — choose a `dt` that puts
-every boundary on the grid, or fit with `if2` or `pmmh`. There is no setting for
-this.
+Observation times need not lie on the grid `t_start + k·dt`. `if2` and `pmmh`
+step exactly to every observed period's start and end; `pgas` steps only on its
+grid and refuses a run in which any period starts or ends off it, naming the row
+and the two grid times either side — choose a `dt` that puts every boundary on
+the grid, or fit with `if2` or `pmmh`. There is no setting for this.
 
 ## Step sizes
 
@@ -347,8 +346,8 @@ A `[method.perturbation]` entry is a bare SD, or a table with `sd` and
 `initial_state`; `I0 = { initial_state = true }` takes the default SD. A
 `[method.proposal]` entry is a bare SD. Each table may name only estimated
 parameters, and only its own method reads it: `[method.proposal]` under `if2`,
-or `[method.perturbation]` under any other method, is refused at load. `pgas`,
-`pfilter` and the `nl-*` optimizers take no per-parameter step.
+or `[method.perturbation]` under any other method, is refused at load. `pgas`
+and the `nl-*` optimizers take no per-parameter step.
 
 A parameter the table leaves out takes a default chosen from its map. Under IF2
 the default is 1/20 in z on an `Interval` or `LogInterval` map and 1/5 on a
@@ -640,12 +639,6 @@ subset is part of the run's identity, so two subsets of one source are two runs.
 Compare the modes' log-posterior densities before choosing: dropping chains from
 a mode the posterior genuinely weights would remove part of the posterior.
 
-**A `pfilter` method scores one θ**, so the file must determine it: a `start`
-for every estimated parameter (then `starts` defaults to `single`), a sourced
-rule (`from_mle`, `from_params`, `from_posterior`), or `starts = "from_prior"`
-asked for by name for one prior draw. Anything else — including priors alone, or
-a bounds-based spread rule — is refused rather than scored at a random draw.
-
 **The default.** When the file does not say, `starts` is `from_prior` if every
 estimated parameter has a prior the chains can be drawn from, and
 `uniform_unconstrained` otherwise; `fit run` prints which, and why. A
@@ -773,7 +766,6 @@ the default `starts` from `from_prior` to `uniform_unconstrained`.
 | `if2`                    | `chain_binomial` | iterated filtering → MLE                          | `chains`, `particles`, `iterations`, `cooling` (+ `cooling_target_iters`, default 50, `[method.perturbation]`) |
 | `pgas`                   | `chain_binomial` | particle Gibbs + NUTS → posterior                 | `chains`, `particles`, `sweeps` (+ `burn_in`, `thin`, `max_tree_depth`)                                        |
 | `pmmh`                   | `chain_binomial` | particle marginal MH → posterior                  | `chains`, `particles`, `iterations` (+ `adapt`, `adapt_start`, `[method.proposal]`)                            |
-| `pfilter`                | `chain_binomial` | particle filter at fixed θ → log-likelihood + ESS | `particles`, `replicates`                                                                                      |
 | `nl-sbplx` / `nl-bobyqa` | `ode`            | NLopt deterministic optimizer → MLE               | `chains` (LHS starts) (+ `max_evals`, `tolerance`)                                                             |
 | `mh`                     | `ode`            | MH on the deterministic ODE marginal → posterior  | `chains`, `iterations` (+ `burn_in`, `thin`, `adapt`, `adapt_start`, `burnin_dt`, `[method.proposal]`)         |
 | `nl-lbfgs`               | `ode`            | NLopt L-BFGS (forward-sensitivity gradient) → MLE | `chains` (LHS starts) (+ `max_evals`, `tolerance`)                                                             |

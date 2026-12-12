@@ -147,13 +147,9 @@ cooling = 0.9
 }
 
 /// Write a PFilter-method fit.toml at fixed params (start = the truth so the
-/// PF runs at the same params the standalone `camdl pfilter` is given). One
-/// replicate, prequential off (a holed series + prequential is rejected;
-/// here we just want the bare filter loglik).
-fn write_pfilter_toml(dir: &Path, ir: &Path, data: &Path, tag: &str) -> (PathBuf, PathBuf) {
-    let out_root = dir.join(format!("results_pf_{tag}"));
+/// Problem-only fit.toml for `camdl pfilter --fit` (no `[method]` needed).
+fn write_fit_problem_toml(dir: &Path, ir: &Path, data: &Path, tag: &str) -> PathBuf {
     let toml = format!(r#"
-store = "{out}"
 [model]
 camdl = "{ir}"
 [data.observations]
@@ -165,17 +161,11 @@ beta  = {{ bounds = [0.01, 5.0], start = 0.3 }}
 gamma = {{ bounds = [0.01, 1.0], start = 0.1 }}
 [fixed]
 N0 = 1000
-[method]
-algorithm = "pfilter"
-backend = "chain_binomial"
-particles = 200
-replicates = 1
-record_prequential = false
 "#,
-        out = out_root.display(), ir = ir.display(), data = data.display());
+        ir = ir.display(), data = data.display());
     let p = dir.join(format!("fit_pf_{tag}.toml"));
     std::fs::write(&p, toml).unwrap();
-    (p, out_root)
+    p
 }
 
 fn run_fit(bin: &Path, fit_toml: &Path, seed: &str) -> std::process::Output {
@@ -186,24 +176,25 @@ fn run_fit(bin: &Path, fit_toml: &Path, seed: &str) -> std::process::Output {
         .expect("camdl fit must invoke")
 }
 
-/// Read the single replicate's loglik from the PFilter method's `logliks.tsv`.
-fn read_pfilter_method_loglik(out_root: &Path) -> f64 {
-    // The first `logliks.tsv` found under the store.
-    let mut found = None;
-    for entry in walk(out_root) {
-        if entry.file_name().is_some_and(|n| n == "logliks.tsv") {
-            found = Some(entry);
-            break;
-        }
-    }
-    let path = found.unwrap_or_else(|| panic!("no logliks.tsv under {}", out_root.display()));
-    let body = std::fs::read_to_string(&path).unwrap();
-    // header `replicate\tloglik`, then `1\t<ll>`
-    let line = body.lines().nth(1)
-        .unwrap_or_else(|| panic!("logliks.tsv has no data row:\n{body}"));
-    line.split('\t').nth(1)
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .unwrap_or_else(|| panic!("cannot parse loglik from '{line}'"))
+/// Run `camdl pfilter --fit fit.toml` at the fixed truth params and return its
+/// stdout loglik.
+fn run_pfilter_via_fit(bin: &Path, ir: &Path, fit_toml: &Path, seed: &str) -> f64 {
+    let out = Command::new(bin).env_remove("CLICOLOR_FORCE").env("CAMDL_STORE", isolated_store())
+        .env("CAMDL_SKIP_VERSION_CHECK", "1")
+        .args([
+            "pfilter", ir.to_str().unwrap(),
+            "--fit", fit_toml.to_str().unwrap(),
+            "--particles", "200", "--dt", "1", "--seed", seed,
+            "--param", "beta=0.3", "--param", "gamma=0.1",
+        ])
+        .output()
+        .expect("camdl pfilter --fit must invoke");
+    assert!(out.status.success(),
+        "pfilter --fit failed: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    stdout.lines()
+        .find_map(|l| l.trim().parse::<f64>().ok())
+        .unwrap_or_else(|| panic!("no loglik in pfilter --fit stdout:\n{stdout}"))
 }
 
 /// Run `camdl pfilter` standalone at the fixed truth params and return its
@@ -225,20 +216,6 @@ fn run_standalone_pfilter(bin: &Path, ir: &Path, data: &Path, seed: &str) -> f64
     stdout.lines()
         .find_map(|l| l.trim().parse::<f64>().ok())
         .unwrap_or_else(|| panic!("no loglik in pfilter stdout:\n{stdout}"))
-}
-
-fn walk(root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        if let Ok(rd) = std::fs::read_dir(&d) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_dir() { stack.push(p); } else { out.push(p); }
-            }
-        }
-    }
-    out
 }
 
 #[test]
@@ -280,55 +257,37 @@ fn fit_if2_on_holed_series_runs_and_is_finite() {
 }
 
 #[test]
-fn fit_pfilter_method_loglik_matches_standalone_pfilter_on_holes() {
+fn pfilter_via_fit_toml_matches_standalone_pfilter_on_holes() {
     let camdl = camdl_bin();
     let tmp = tempdir("pfmatch");
     let ir = write_model(tmp.path());
     let data = write_holed_data(tmp.path());
-    let (toml, out_root) = write_pfilter_toml(tmp.path(), &ir, &data, "holed");
+    let toml = write_fit_problem_toml(tmp.path(), &ir, &data, "holed");
 
-    // Same seed both sides: the PFilter method's replicate-0 PF seed is
-    // `seed ^ 0 = seed`, the same seed standalone pfilter uses; same
-    // params/particles/dt → the bootstrap filter is identical → exact match.
     let seed = "7";
-    let out = run_fit(&camdl, &toml, seed);
-    assert!(out.status.success(),
-        "fit PFilter method on holed series must run:\n{}",
-        String::from_utf8_lossy(&out.stderr));
-
-    let fit_ll = read_pfilter_method_loglik(&out_root);
+    let fit_ll = run_pfilter_via_fit(&camdl, &ir, &toml, seed);
     let standalone_ll = run_standalone_pfilter(&camdl, &ir, &data, seed);
 
     assert!(fit_ll.is_finite() && standalone_ll.is_finite(),
         "both logliks must be finite: fit={fit_ll}, standalone={standalone_ll}");
-    // Same machinery, same seed → identical to numerical write precision.
     assert!((fit_ll - standalone_ll).abs() < 1e-3,
-        "fit PFilter-method loglik on holed data ({fit_ll}) must match standalone \
-         pfilter ({standalone_ll}) — both route holes through the same \
-         hole-correct scoring seam. diff = {}", (fit_ll - standalone_ll).abs());
+        "pfilter --fit loglik on holed data ({fit_ll}) must match standalone \
+         pfilter ({standalone_ll}). diff = {}", (fit_ll - standalone_ll).abs());
 }
 
 #[test]
-fn dense_fit_pfilter_method_matches_standalone_pfilter() {
-    // Dense parity: a no-hole series scores identically through the fit path
-    // (the cell loader emits all-`Some`) and standalone pfilter — so the cell
-    // loader does not perturb the no-hole result.
+fn dense_pfilter_via_fit_toml_matches_standalone_pfilter() {
     let camdl = camdl_bin();
     let tmp = tempdir("densepar");
     let ir = write_model(tmp.path());
     let data = write_dense_data(tmp.path());
-    let (toml, out_root) = write_pfilter_toml(tmp.path(), &ir, &data, "dense");
+    let toml = write_fit_problem_toml(tmp.path(), &ir, &data, "dense");
 
     let seed = "7";
-    let out = run_fit(&camdl, &toml, seed);
-    assert!(out.status.success(),
-        "dense fit PFilter method must run:\n{}",
-        String::from_utf8_lossy(&out.stderr));
-
-    let fit_ll = read_pfilter_method_loglik(&out_root);
+    let fit_ll = run_pfilter_via_fit(&camdl, &ir, &toml, seed);
     let standalone_ll = run_standalone_pfilter(&camdl, &ir, &data, seed);
     assert!((fit_ll - standalone_ll).abs() < 1e-3,
-        "dense parity: fit PFilter-method loglik ({fit_ll}) must equal standalone \
+        "dense parity: pfilter --fit loglik ({fit_ll}) must equal standalone \
          pfilter ({standalone_ll}). diff = {}", (fit_ll - standalone_ll).abs());
 }
 

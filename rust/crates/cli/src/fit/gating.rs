@@ -876,8 +876,6 @@ pub fn source_verdict(leaf: &Path, handle: &str) -> Result<Option<String>, Strin
             Some(FitAlgorithm::Pgas | FitAlgorithm::Pmmh | FitAlgorithm::Mh)
         ) => sampler_source_verdict(leaf)
             .map_err(|e| format!("starts source {handle}: {e}"))?,
-        // A pfilter leaf ran no search: there is nothing to converge.
-        state if parse_algorithm_is(&state.method, FitAlgorithm::Pfilter) => None,
         state => return Err(format!(
             "starts source {handle}: its fit_state.toml names method `{}`, which this \
              camdl cannot judge, so its convergence cannot be checked",

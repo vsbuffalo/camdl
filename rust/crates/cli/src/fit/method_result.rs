@@ -44,9 +44,6 @@ pub enum MethodResult {
     /// `nl-sbplx`, `nl-bobyqa` or `nl-lbfgs`; [`NloptRun::algorithm`] says
     /// which.
     Nlopt(NloptRun),
-    /// `algorithm = "pfilter"` as a fit method: the log-likelihood at fixed
-    /// parameters, over replicate filters.
-    Pfilter(PfilterRun),
 }
 
 impl MethodResult {
@@ -57,7 +54,6 @@ impl MethodResult {
             MethodResult::Pgas(_) => "pgas",
             MethodResult::Pmmh(r) => r.algorithm.as_str(),
             MethodResult::Nlopt(r) => &r.algorithm,
-            MethodResult::Pfilter(_) => "pfilter",
         }
     }
 }
@@ -76,66 +72,7 @@ impl Serialize for MethodResult {
             MethodResult::Pgas(run) => Tagged { method, run }.serialize(serializer),
             MethodResult::Pmmh(run) => Tagged { method, run }.serialize(serializer),
             MethodResult::Nlopt(run) => Tagged { method, run }.serialize(serializer),
-            MethodResult::Pfilter(run) => Tagged { method, run }.serialize(serializer),
         }
-    }
-}
-
-/// One replicate's log-likelihood as `logliks.tsv` stores it: four decimals.
-pub fn loglik_tsv_cell(loglik: f64) -> String {
-    format!("{loglik:.4}")
-}
-
-/// A pfilter fit method's result: the log-likelihood mean and standard
-/// deviation over its replicate filters, from `logliks.tsv`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PfilterRun {
-    #[serde(with = "score::num::json_f64")]
-    pub ll_mean: f64,
-    #[serde(with = "score::num::json_f64")]
-    pub ll_sd: f64,
-    pub n_replicates: usize,
-    pub n_particles: usize,
-}
-
-impl PfilterRun {
-    /// The result the run prints at its end, from the replicate
-    /// log-likelihoods it holds in memory. Each passes through
-    /// `logliks.tsv`'s own cell first, so the run computes from the values
-    /// `fit summary` reads back and the two cannot differ in a printed digit.
-    pub fn from_run(logliks: &[f64], n_particles: usize) -> Self {
-        let stored: Vec<f64> = logliks.iter()
-            .map(|&l| loglik_tsv_cell(l).parse().expect("a formatted f64 parses back"))
-            .collect();
-        Self::from_logliks(&stored, n_particles)
-    }
-
-    /// The mean and the sample standard deviation (`n − 1`) of the replicate
-    /// log-likelihoods.
-    pub fn from_logliks(logliks: &[f64], n_particles: usize) -> Self {
-        let n = logliks.len();
-        let ll_mean = logliks.iter().sum::<f64>() / n.max(1) as f64;
-        let ll_sd = if n > 1 {
-            (logliks.iter().map(|l| (l - ll_mean).powi(2)).sum::<f64>() / (n - 1) as f64).sqrt()
-        } else {
-            0.0
-        };
-        PfilterRun { ll_mean, ll_sd, n_replicates: n, n_particles }
-    }
-
-    #[expect(clippy::disallowed_methods, reason = "reads a pfilter run's `logliks.tsv` from its method directory: the folder of the run this process's `fit run` is writing, read back, or a `fit_store::RunFiles` copy of a stored run read out through the store")]
-    pub fn load(method_dir: &Path) -> Result<Self, MethodResultError> {
-        let inputs = read_method_inputs(method_dir)?;
-        let n_particles = inputs.get("algorithm").and_then(|a| a.get("particles"))
-            .and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-        let path = method_dir.join("logliks.tsv");
-        let io = |message: String| MethodResultError::Io { method_dir: method_dir.to_owned(), message };
-        let text = std::fs::read_to_string(&path).map_err(|e| io(format!("logliks.tsv: {e}")))?;
-        let logliks = text.lines().skip(1).filter(|l| !l.trim().is_empty())
-            .map(|l| l.split('\t').nth(1).and_then(|v| v.parse::<f64>().ok())
-                .ok_or_else(|| io(format!("logliks.tsv: unreadable row `{l}`"))))
-            .collect::<Result<Vec<f64>, _>>()?;
-        Ok(PfilterRun::from_logliks(&logliks, n_particles))
     }
 }
 
@@ -644,19 +581,6 @@ impl std::fmt::Display for MethodResultError {
 impl std::error::Error for MethodResultError {}
 
 impl MethodResult {
-    /// Whether the algorithm fits parameters, so a leaf of it is one a
-    /// `fit table` row may summarize. `pfilter` does not: it evaluates a
-    /// likelihood at fixed θ. A caller choosing *which* leaf of a segment to
-    /// summarize skips such a leaf, so its presence does not displace the
-    /// fit's estimate from `fit table`.
-    pub fn is_fitted(algo: crate::run_meta::FitAlgorithm) -> bool {
-        use crate::run_meta::FitAlgorithm as A;
-        match algo {
-            A::If2 | A::Pgas | A::Pmmh | A::Mh | A::NlSbplx | A::NlBobyqa | A::NlLbfgs => true,
-            A::Pfilter => false,
-        }
-    }
-
     /// Dispatch on `method` and load the matching variant. Errors on
     /// unknown methods rather than silently producing a generic shape.
     pub fn load_from(method_dir: &Path, method: &str) -> Result<Self, MethodResultError> {
@@ -679,7 +603,6 @@ impl MethodResult {
             "nl-sbplx" | "nl-bobyqa" | "nl-lbfgs" => Ok(MethodResult::Nlopt(
                 NloptRun::load(method_dir, method)?,
             )),
-            "pfilter" => Ok(MethodResult::Pfilter(PfilterRun::load(method_dir)?)),
             unknown => Err(MethodResultError::UnknownMethod {
                 method: unknown.to_string(),
                 method_dir: method_dir.to_owned(),
@@ -1449,24 +1372,6 @@ pub(crate) fn posterior_summaries(
 
 #[cfg(test)]
 mod tests {
-
-    /// pfilter's run line and `fit summary`'s pfilter block show one
-    /// `loglik = mean ± sd`. The summary reads `logliks.tsv`, which stores
-    /// each replicate to four decimals, so a run that computes from full
-    /// precision can disagree in the printed digit: −1.04996 prints −1.0
-    /// while its stored −1.0500 prints −1.1.
-    #[test]
-    fn the_pfilter_run_line_and_the_summary_show_the_same_loglik() {
-        let logliks = [-1.04996_f64];
-        let stored: Vec<f64> = logliks.iter().map(|&l| loglik_tsv_cell(l).parse().unwrap()).collect();
-        let run = PfilterRun::from_run(&logliks, 10);
-        let summary = PfilterRun::from_logliks(&stored, 10);
-        assert_eq!(
-            format!("{:.1} ± {:.1}", run.ll_mean, run.ll_sd),
-            format!("{:.1} ± {:.1}", summary.ll_mean, summary.ll_sd),
-        );
-    }
-
     use super::*;
     use crate::fit::config_v2::{LoglikEvalConfig, GateConfig};
     use score::convergence::RHAT_CONVERGED_THRESHOLD;
@@ -2074,7 +1979,7 @@ mod tests {
     fn every_algorithm_has_a_load_from_arm() {
         use crate::run_meta::FitAlgorithm as A;
         let tmp = tempdir("every_arm");
-        for algo in [A::If2, A::Pgas, A::Pmmh, A::Mh, A::Pfilter,
+        for algo in [A::If2, A::Pgas, A::Pmmh, A::Mh,
                      A::NlSbplx, A::NlBobyqa, A::NlLbfgs] {
             assert!(!matches!(
                 MethodResult::load_from(tmp.path(), algo.as_str()),

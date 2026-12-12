@@ -325,8 +325,10 @@ simulate { from = 0 'days  to = 20 'days }
 const CALENDAR_A: &str = "t\tin_term\n0\t1\n7\t0.6\n14\t1\n20\t1\n";
 const CALENDAR_B: &str = "t\tin_term\n0\t1\n3\t0.6\n10\t1\n20\t1\n";
 
-const PFILTER_METHOD: &str =
-    "[method]\nalgorithm = \"pfilter\"\nbackend = \"chain_binomial\"\nparticles = 30\nreplicates = 1\n";
+const FAST_METHOD: &str =
+    "[method]\nalgorithm = \"if2\"\nbackend = \"chain_binomial\"\nchains = 1\nparticles = 20\n\
+     iterations = 2\ncooling = 0.8\n[method.loglik_eval]\nn_particles = 30\nn_replicates = 1\n\
+     [method.dt_check]\nenabled = false\n";
 const PMMH_METHOD: &str = "[method]\nalgorithm = \"pmmh\"\nbackend = \"chain_binomial\"\nparticles = 20\n\
                            chains = 2\niterations = 20\nburn_in = 5\n";
 
@@ -390,10 +392,13 @@ fn run_json(fx: &Fixture, leaf: &str) -> serde_json::Value {
     serde_json::from_str(&std::fs::read_to_string(fx.dir.join(leaf).join("identity.json")).unwrap()).unwrap()
 }
 
-/// The single log-likelihood a `pfilter` leaf recorded.
+/// The single log-likelihood an IF2 leaf recorded in `chain_evaluations.tsv`.
 fn leaf_loglik(fx: &Fixture, leaf: &str) -> f64 {
-    let text = std::fs::read_to_string(fx.dir.join(leaf).join("logliks.tsv")).unwrap();
-    text.lines().nth(1).and_then(|l| l.split('\t').nth(1)).unwrap().parse().unwrap()
+    let text = std::fs::read_to_string(fx.dir.join(leaf).join("chain_evaluations.tsv")).unwrap();
+    let mut lines = text.lines().filter(|l| !l.starts_with('#'));
+    let header = lines.next().unwrap();
+    let col = header.split('\t').position(|h| h == "loglik").unwrap();
+    lines.next().and_then(|l| l.split('\t').nth(col)).unwrap().parse().unwrap()
 }
 
 /// The number line `camdl pfilter` prints: its log-likelihood.
@@ -412,8 +417,8 @@ fn sha256_hex(path: &Path) -> String {
 #[test]
 fn fit_under_two_tables_gives_two_fits_and_two_logliks() {
     let fx = Fixture::with_fit_files();
-    fx.write("a.toml", &fit_config("school = \"cal/a.tsv\"", PFILTER_METHOD));
-    fx.write("b.toml", &fit_config("school = \"cal/b.tsv\"", PFILTER_METHOD));
+    fx.write("a.toml", &fit_config("school = \"cal/a.tsv\"", FAST_METHOD));
+    fx.write("b.toml", &fit_config("school = \"cal/b.tsv\"", FAST_METHOD));
     let a = stored_leaf(&ok(&fx.camdl(&["fit", "run", "a.toml"])));
     let b = stored_leaf(&ok(&fx.camdl(&["fit", "run", "b.toml"])));
     assert_ne!(run_json(&fx, &a)["run_id"], run_json(&fx, &b)["run_id"], "two calendars are two fits");
@@ -440,9 +445,9 @@ fn same_table_bytes_under_two_paths_is_one_fit() {
     let fx = Fixture::with_fit_files();
     fx.write("copy/school.tsv", CALENDAR_A);
     fx.write("edited/school.tsv", &format!("{CALENDAR_A}# one more line\n"));
-    fx.write("a.toml", &fit_config("school = \"cal/a.tsv\"", PFILTER_METHOD));
-    fx.write("a_copy.toml", &fit_config("school = \"copy/school.tsv\"", PFILTER_METHOD));
-    fx.write("a_edited.toml", &fit_config("school = \"edited/school.tsv\"", PFILTER_METHOD));
+    fx.write("a.toml", &fit_config("school = \"cal/a.tsv\"", FAST_METHOD));
+    fx.write("a_copy.toml", &fit_config("school = \"copy/school.tsv\"", FAST_METHOD));
+    fx.write("a_edited.toml", &fit_config("school = \"edited/school.tsv\"", FAST_METHOD));
     let id = |config: &str| {
         let leaf = stored_leaf(&ok(&fx.camdl(&["fit", "run", config])));
         run_json(&fx, &leaf)["run_id"].as_str().unwrap().to_string()
@@ -507,9 +512,9 @@ fn files_under(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
 fn fit_refuses_an_unbound_undeclared_or_mismatched_table() {
     let fx = Fixture::with_fit_files();
     fx.write("cal/bad.tsv", "t\topen\n0\t1\n20\t1\n");
-    fx.write("unbound.toml", &fit_config("", PFILTER_METHOD));
-    fx.write("undeclared.toml", &fit_config("school = \"cal/a.tsv\"\nschol = \"cal/b.tsv\"", PFILTER_METHOD));
-    fx.write("mismatch.toml", &fit_config("school = \"cal/bad.tsv\"", PFILTER_METHOD));
+    fx.write("unbound.toml", &fit_config("", FAST_METHOD));
+    fx.write("undeclared.toml", &fit_config("school = \"cal/a.tsv\"\nschol = \"cal/b.tsv\"", FAST_METHOD));
+    fx.write("mismatch.toml", &fit_config("school = \"cal/bad.tsv\"", FAST_METHOD));
 
     let err = refused(&fx.camdl(&["fit", "run", "unbound.toml"]));
     assert!(err.contains("external input 'school' has no file") && err.contains("forcing 'school'"), "{err}");
@@ -526,8 +531,8 @@ fn fit_refuses_an_unbound_undeclared_or_mismatched_table() {
 #[test]
 fn pfilter_and_profile_bind_the_config_table_under_table_flag() {
     let fx = Fixture::with_fit_files();
-    fx.write("a.toml", &fit_config("school = \"cal/a.tsv\"", PFILTER_METHOD));
-    fx.write("b.toml", &fit_config("school = \"cal/b.tsv\"", PFILTER_METHOD));
+    fx.write("a.toml", &fit_config("school = \"cal/a.tsv\"", FAST_METHOD));
+    fx.write("b.toml", &fit_config("school = \"cal/b.tsv\"", FAST_METHOD));
     let pf = |fit: &str, extra: &[&str]| {
         let mut args = vec!["pfilter", "fit.camdl", "--fit", fit, "--param", "beta=0.4", "--param", "gamma=0.2",
                             "--param", "rho=0.5", "--particles", "50", "--seed", "1"];
@@ -563,7 +568,7 @@ fn pfilter_and_profile_bind_the_config_table_under_table_flag() {
 fn a_stored_fits_reader_binds_the_tables_it_ran_under() {
     let fx = Fixture::with_fit_files();
     fx.write("school.tsv", CALENDAR_A);
-    fx.write("a.toml", &fit_config("school = \"school.tsv\"", PFILTER_METHOD));
+    fx.write("a.toml", &fit_config("school = \"school.tsv\"", FAST_METHOD));
     let leaf = stored_leaf(&ok(&fx.camdl(&["fit", "run", "a.toml"])));
     let folder = fit_store_support::problem_of(&fx.dir.join(&leaf));
     let resolved = std::fs::read_to_string(folder.join("problem.toml")).unwrap();

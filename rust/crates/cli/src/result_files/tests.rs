@@ -122,7 +122,7 @@ fn a_content_artifact_names_its_one_file_by_its_stem() {
 fn every_contract_version_is_pinned_to_its_files() {
     use sha2::Digest;
     const PINS: &[(&str, u16, &str)] = &[
-        ("fit_run", 1, "dd2bd91bcb57e9e3"),
+        ("fit_run", 2, "39275d2ecdb40239"),
         ("model_source", 1, "5e161da1b9744beb"),
         ("fit", 1, "25b195434f1880a2"),
         ("prediction", 4, "79b6c351a6914ed0"),

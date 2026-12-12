@@ -699,9 +699,7 @@ fn run_pfilter(
                 } else {
                     crate::fit::methods::InitLaw::Absent
                 };
-                if let Err(msg) = crate::fit::methods::validate_ic_free(
-                    crate::run_meta::FitAlgorithm::Pfilter, init_law,
-                ) {
+                if let Err(msg) = crate::fit::methods::validate_pfilter_ic_free(init_law) {
                     out.fail(format!("error: the --fit config sets ic_free = true. {msg}"));
                 }
                 if announce {

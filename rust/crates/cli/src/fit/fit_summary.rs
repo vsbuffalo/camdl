@@ -154,7 +154,7 @@ pub(crate) fn recorded_chain_logliks(
     match result {
         MethodResult::Pgas(r) => r.diagnostics.chain_logliks.clone(),
         MethodResult::Pmmh(r) => r.diagnostics.chain_logliks.clone(),
-        MethodResult::If2(_) | MethodResult::Nlopt(_) | MethodResult::Pfilter(_) => None,
+        MethodResult::If2(_) | MethodResult::Nlopt(_) => None,
     }
 }
 
@@ -671,7 +671,7 @@ fn format_text(
                 forkability(dir, &resolved.name, selection),
             )),
             MethodResult::If2(_) => Some(ChainDetail::default()),
-            MethodResult::Nlopt(_) | MethodResult::Pfilter(_) => None,
+            MethodResult::Nlopt(_) => None,
         };
         let report = match load_method_facts(resolved, typed, model, chain_detail) {
             Ok(facts) => build_method_report(facts, &cal),
@@ -863,12 +863,8 @@ pub(crate) fn run_entry(dir: &Path, model: &ir::Model) -> Result<(serde_json::Va
     let typed = MethodResult::load_from(dir, &resolved.method).map_err(|e| e.to_string())?;
     let facts = load_method_facts(&resolved, typed, Some(model), None)?;
     let report = build_method_report(facts, &CalendarContext::of_model(model));
-    let row = if MethodResult::is_fitted(resolved.algorithm) {
-        let fit_hash = FitView::read(dir).map(|v| v.fit_hash).unwrap_or_default();
-        Some(stored_row(dir, ConfigDiff::identity(&fit_hash), 0).map_err(|e| e.to_string())?)
-    } else {
-        None
-    };
+    let fit_hash = FitView::read(dir).map(|v| v.fit_hash).unwrap_or_default();
+    let row = Some(stored_row(dir, ConfigDiff::identity(&fit_hash), 0).map_err(|e| e.to_string())?);
     use crate::fit::report::exact::exact_json;
     let report = exact_json(&report).map_err(|e| e.to_string())?;
     let row = row.as_ref().map(exact_json).transpose().map_err(|e| e.to_string())?;
@@ -993,18 +989,15 @@ fn build_summary_doc(
                 continue;
             }
         }
-        // The run's `fit table` row, built from the leaf alone. A run with no
-        // tabulated result (pfilter) has no row, as in `fit table`.
+        // The run's `fit table` row, built from the leaf alone.
         let mut row = None;
-        if MethodResult::is_fitted(resolved.algorithm) {
-            match stored_row(&resolved.method_dir, ConfigDiff::identity(&fit_hash), now_unix) {
-                Ok(r) => {
-                    row = Some(table_rows.len());
-                    table_rows.push(r);
-                }
-                Err(e) => out.say(format_args!(
-                    "warning: cannot build the table row for {}: {}", method_dir_str, e)),
+        match stored_row(&resolved.method_dir, ConfigDiff::identity(&fit_hash), now_unix) {
+            Ok(r) => {
+                row = Some(table_rows.len());
+                table_rows.push(r);
             }
+            Err(e) => out.say(format_args!(
+                "warning: cannot build the table row for {}: {}", method_dir_str, e)),
         }
         // The run's stored summary, which the JSON is written from. Under
         // `--exclude-chains` the figures are recomputed over the kept chains,

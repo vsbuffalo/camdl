@@ -117,9 +117,12 @@ fn from_params_starts_from_an_if2_fits_own_mle_params_toml() {
     assert!(text.contains("[provenance]"),
         "fixture precondition: the file the fit wrote carries a [provenance] table:\n{text}");
 
-    // A pfilter run scores one θ, so it is the cheapest consumer of a point.
+    // A short IF2 run consumes `from_params=<mle_params.toml>` as its start.
     fit_toml(dir, "score",
-        "algorithm = \"pfilter\"\nbackend = \"chain_binomial\"\nparticles = 100\n");
+        "algorithm = \"if2\"\nbackend = \"chain_binomial\"\nchains = 1\n\
+         particles = 20\niterations = 2\ncooling = 0.7\n\
+         [method.loglik_eval]\nn_particles = 20\nn_replicates = 1\n\
+         [method.dt_check]\nenabled = false\n");
     let flag = format!("from_params={}", mle.display());
     let out = camdl(dir, &["fit", "run", "score.toml", "--starts", &flag, "--progress", "none"]);
     let err = String::from_utf8_lossy(&out.stderr);

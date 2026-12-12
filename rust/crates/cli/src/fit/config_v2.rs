@@ -278,7 +278,7 @@ impl FitConfig {
              run. It is a complete problem for `simulate --fit`, `pfilter --fit` \
              and `profile --fit`; to fit it, add\n  \
              [method]\n  \
-             algorithm = \"pgas\"          # if2 | pgas | pmmh | mh | pfilter | nl-sbplx | nl-bobyqa | nl-lbfgs\n  \
+             algorithm = \"pgas\"          # if2 | pgas | pmmh | mh | nl-sbplx | nl-bobyqa | nl-lbfgs\n  \
              backend   = \"chain_binomial\"\n  \
              ...\n  \
              See `camdl docs fit-toml`."
@@ -1253,33 +1253,6 @@ pub enum Algorithm {
         prior_only: PriorOnlyPolicy,
     },
 
-    #[serde(rename = "pfilter")]
-    PFilter {
-        backend: crate::run_meta::InferenceBackend,
-        particles: usize,
-        #[serde(default)]
-        replicates: Option<usize>,
-
-        /// Record per-step ancestor indices for smoothing-path
-        /// reconstruction. Off by default (extra memory + copy cost).
-        /// See `sim::inference::ancestor_trace`.
-        #[serde(default)]
-        record_ancestry: bool,
-        /// Record per-step predictive samples and log-likelihoods for
-        /// `camdl compare`'s prequential scoring (log score, CRPS, PIT).
-        /// Roughly N × T f64 per step, cheap relative to the filter itself.
-        /// On by default (`default_record_prequential`); set `false` to
-        /// skip the trace write, as when running PFilter only for a
-        /// log-likelihood SD.
-        #[serde(default = "default_record_prequential")]
-        record_prequential: bool,
-        /// Which binomial sampler the chain-binomial draws use, `btpe`
-        /// (default) or `btrs`. Part of the method's identity and serialised
-        /// only when `btrs`, for the reasons on `Algorithm::PGAS.binomial`.
-        #[serde(default, skip_serializing_if = "is_btpe")]
-        binomial: sim::rng::BinomialAlgorithm,
-    },
-
     /// NLopt Sbplx (subspace-searching simplex): derivative-free
     /// deterministic MLE on the ODE-skeleton likelihood, robust to
     /// non-smoothness at the parameter bounds.
@@ -1388,18 +1361,11 @@ impl Method {
     /// filter cannot score: a fixed relative error in a rate is a
     /// standardised residual that grows with the square root of the
     /// population, and wide bounds carry no scale. A prior does.
-    ///
-    /// A `pfilter` method is the exception: it scores one θ, so it takes
-    /// `Method::resolve_pfilter_point`'s rule instead and never defaults to
-    /// a draw.
     pub fn resolve_starts(
         &mut self,
         problem: &Problem,
         model: &ir::Model,
     ) -> Result<StartsResolution, String> {
-        if matches!(self.algorithm, Algorithm::PFilter { .. }) {
-            return self.resolve_pfilter_point(problem);
-        }
         if let Some(declared) = &self.starts {
             return Ok(StartsResolution::Declared(declared.clone()));
         }
@@ -1407,49 +1373,6 @@ impl Method {
         let resolved = default_starts(&names, &problem.estimate, model);
         self.starts = Some(resolved.rule());
         Ok(resolved)
-    }
-
-    /// The θ a `pfilter` method scores must be determined by the file, not
-    /// drawn behind the user's back: a `start` for every estimated parameter
-    /// (the `single` rule, which is the default here when they are all
-    /// given), a sourced rule (`from_mle`, `from_params`, `from_posterior`),
-    /// or `from_prior` asked for by name. The bounds-based spread rules
-    /// (`uniform_unconstrained`, `lhs`, `uniform`) draw a spread of chain
-    /// starts a one-θ filter has no use for, and are refused.
-    fn resolve_pfilter_point(&mut self, problem: &Problem) -> Result<StartsResolution, String> {
-        let without_start: Vec<&str> = problem.estimate.iter()
-            .filter(|(_, spec)| spec.start.is_none())
-            .map(|(name, _)| name.as_str())
-            .collect();
-        let remedy = "Give every estimated parameter a `start` in [estimate], name a point \
-                      with `starts = { from_mle = \"@fit\" }` or `{ from_params = \
-                      \"theta.toml\" }`, or ask for one prior draw with `starts = \"from_prior\"`.";
-        let missing = || format!(
-            "a `pfilter` method scores the log-likelihood at one θ, and this file does not \
-             determine it: {} {} no `start` in [estimate]. {remedy}",
-            without_start.join(", "),
-            if without_start.len() == 1 { "has" } else { "have" });
-        match &self.starts {
-            Some(rule @ (ChainStarts::Point(Point::FromMle { .. } | Point::FromParams { .. })
-                | ChainStarts::Spread(Spread::FromPosterior { .. } | Spread::FromPrior))) => {
-                Ok(StartsResolution::Declared(rule.clone()))
-            }
-            Some(rule @ ChainStarts::Point(Point::Declared)) if without_start.is_empty() => {
-                Ok(StartsResolution::Declared(rule.clone()))
-            }
-            Some(ChainStarts::Point(Point::Declared)) => Err(missing()),
-            Some(rule @ ChainStarts::Spread(
-                Spread::UniformUnconstrained | Spread::Lhs | Spread::Uniform,
-            )) => Err(format!(
-                "`starts = \"{}\"` draws a spread of chain starts within the bounds, and a \
-                 `pfilter` method scores the log-likelihood at one θ. {remedy}",
-                rule.tag())),
-            None if without_start.is_empty() => {
-                self.starts = Some(ChainStarts::Point(Point::Declared));
-                Ok(StartsResolution::DefaultDeclaredPoint)
-            }
-            None => Err(missing()),
-        }
     }
 
 }
@@ -1496,9 +1419,6 @@ pub enum StartsResolution {
     DefaultFromPrior,
     /// Absent, and these parameters have no sampleable prior.
     DefaultUniformUnconstrained { without_prior: Vec<String> },
-    /// Absent on a `pfilter` method, and every estimated parameter declares
-    /// a `start`: the filter scores that point.
-    DefaultDeclaredPoint,
 }
 
 impl StartsResolution {
@@ -1509,7 +1429,6 @@ impl StartsResolution {
             StartsResolution::DefaultUniformUnconstrained { .. } => {
                 ChainStarts::uniform_unconstrained()
             }
-            StartsResolution::DefaultDeclaredPoint => ChainStarts::Point(Point::Declared),
         }
     }
 
@@ -1520,10 +1439,6 @@ impl StartsResolution {
             StartsResolution::DefaultFromPrior => format!(
                 "{} — default: every estimated parameter declares a prior",
                 ChainStarts::from_prior().describe()
-            ),
-            StartsResolution::DefaultDeclaredPoint => format!(
-                "{} — default for pfilter: every estimated parameter declares a start",
-                ChainStarts::Point(Point::Declared).describe()
             ),
             StartsResolution::DefaultUniformUnconstrained { without_prior } => format!(
                 "{} — default: no sampleable prior on {}",
@@ -1543,8 +1458,7 @@ impl Algorithm {
         match self {
             Algorithm::IF2 { binomial, .. }
             | Algorithm::PGAS { binomial, .. }
-            | Algorithm::PMMH { binomial, .. }
-            | Algorithm::PFilter { binomial, .. } => *binomial,
+            | Algorithm::PMMH { binomial, .. } => *binomial,
             Algorithm::Mh { .. }
             | Algorithm::NlSbplx(_) | Algorithm::NlBobyqa(_) | Algorithm::NlLbfgs(_) => {
                 sim::rng::BinomialAlgorithm::Btpe
@@ -1563,7 +1477,6 @@ impl Algorithm {
             Algorithm::PGAS     { .. } => FitAlgorithm::Pgas,
             Algorithm::PMMH     { .. } => FitAlgorithm::Pmmh,
             Algorithm::Mh       { .. } => FitAlgorithm::Mh,
-            Algorithm::PFilter  { .. } => FitAlgorithm::Pfilter,
             Algorithm::NlSbplx  { .. } => FitAlgorithm::NlSbplx,
             Algorithm::NlBobyqa { .. } => FitAlgorithm::NlBobyqa,
             Algorithm::NlLbfgs  { .. } => FitAlgorithm::NlLbfgs,
@@ -1579,8 +1492,7 @@ impl Algorithm {
             Algorithm::IF2      { backend, .. }
             | Algorithm::PGAS    { backend, .. }
             | Algorithm::PMMH    { backend, .. }
-            | Algorithm::Mh      { backend, .. }
-            | Algorithm::PFilter { backend, .. } => *backend,
+            | Algorithm::Mh      { backend, .. } => *backend,
             Algorithm::NlSbplx(c) | Algorithm::NlBobyqa(c) | Algorithm::NlLbfgs(c) => c.backend,
         }
     }
@@ -1596,7 +1508,7 @@ impl Algorithm {
             Algorithm::PGAS { prior_only, .. } | Algorithm::PMMH { prior_only, .. } | Algorithm::Mh { prior_only, .. } => {
                 Some(*prior_only)
             }
-            Algorithm::IF2 { .. } | Algorithm::PFilter { .. } | Algorithm::NlSbplx(_) | Algorithm::NlBobyqa(_)
+            Algorithm::IF2 { .. } | Algorithm::NlSbplx(_) | Algorithm::NlBobyqa(_)
             | Algorithm::NlLbfgs(_) => None,
         }
     }
@@ -1607,7 +1519,6 @@ impl Algorithm {
             Algorithm::PGAS { chains, .. } => *chains,
             Algorithm::PMMH { chains, .. } => *chains,
             Algorithm::Mh { chains, .. } => *chains,
-            Algorithm::PFilter { .. } => 1,
             Algorithm::NlSbplx(c) | Algorithm::NlBobyqa(c) | Algorithm::NlLbfgs(c) => c.chains,
         }
     }
@@ -1686,13 +1597,6 @@ impl Algorithm {
                 if cli.no_dt_check { dt_check.enabled = false; }
                 if let Some(n) = cli.dt_check_halvings { dt_check.n_halvings = n; }
                 resolve_dt_check_strict(dt_check, *backend, cli.dt_check_strict)?;
-            }
-            Algorithm::PFilter { record_ancestry, record_prequential, binomial, .. } => {
-                if let Some(b) = cli.binomial { *binomial = b; }
-                // One-way overrides to true: the toml can opt out
-                // (`record_prequential = false`), the flag opts back in.
-                if cli.record_ancestry { *record_ancestry = true; }
-                if cli.record_prequential { *record_prequential = true; }
             }
             Algorithm::NlSbplx(cfg) | Algorithm::NlBobyqa(cfg) | Algorithm::NlLbfgs(cfg) => {
                 if let Some(db) = cli.decibans_thresh { cfg.gate.decibans_thresh = db; }
@@ -1790,14 +1694,12 @@ pub enum OverrideFlag {
     DtCheckHalvings,
     DtCheckStrict,
     Binomial,
-    RecordAncestry,
-    RecordPrequential,
 }
 
 impl OverrideFlag {
     /// Every flag; the table test walks it.
     #[cfg(test)]
-    pub const ALL: [OverrideFlag; 17] = [
+    pub const ALL: [OverrideFlag; 15] = [
         OverrideFlag::MaxTreeDepth, OverrideFlag::TrajectoryWarmup,
         OverrideFlag::CsmcSweepsPerNuts, OverrideFlag::NTrajectories,
         OverrideFlag::DiagonalMass, OverrideFlag::NoNuts,
@@ -1805,8 +1707,7 @@ impl OverrideFlag {
         OverrideFlag::AdaptStart, OverrideFlag::CoolingTargetIters,
         OverrideFlag::DecibansThresh, OverrideFlag::NoDtCheck,
         OverrideFlag::DtCheckHalvings, OverrideFlag::DtCheckStrict,
-        OverrideFlag::Binomial, OverrideFlag::RecordAncestry,
-        OverrideFlag::RecordPrequential,
+        OverrideFlag::Binomial,
     ];
 
     /// The flag as typed on the command line.
@@ -1827,8 +1728,6 @@ impl OverrideFlag {
             OverrideFlag::DtCheckHalvings => "--dt-check-halvings",
             OverrideFlag::DtCheckStrict => "--dt-check-strict",
             OverrideFlag::Binomial => "--binomial",
-            OverrideFlag::RecordAncestry => "--record-ancestry",
-            OverrideFlag::RecordPrequential => "--record-prequential",
         }
     }
 
@@ -1843,14 +1742,13 @@ impl OverrideFlag {
             | OverrideFlag::DiagonalMass
             | OverrideFlag::NoNuts
             | OverrideFlag::NoAncestorSampling => &[Pgas],
-            OverrideFlag::Binomial => &[Pgas, Pmmh, If2, Pfilter],
+            OverrideFlag::Binomial => &[Pgas, Pmmh, If2],
             OverrideFlag::NoAdapt | OverrideFlag::AdaptStart => &[Pmmh, Mh],
             OverrideFlag::CoolingTargetIters => &[If2],
             OverrideFlag::DecibansThresh => &[If2, NlSbplx, NlBobyqa, NlLbfgs],
             OverrideFlag::NoDtCheck
             | OverrideFlag::DtCheckHalvings
             | OverrideFlag::DtCheckStrict => &[If2, Mh, NlSbplx, NlBobyqa, NlLbfgs],
-            OverrideFlag::RecordAncestry | OverrideFlag::RecordPrequential => &[Pfilter],
         }
     }
 
@@ -1919,12 +1817,6 @@ pub struct CliMethodOverrides {
     /// `--binomial`. `None` leaves the method's own value (or its
     /// `serde(default)`) untouched.
     pub binomial: Option<sim::rng::BinomialAlgorithm>,
-    /// `--record-ancestry` (PFilter): one-way override to true; adds the
-    /// ancestor trace to the stored leaf.
-    pub record_ancestry: bool,
-    /// `--record-prequential` (PFilter): one-way override to true; adds the
-    /// prequential trace to the stored leaf.
-    pub record_prequential: bool,
 }
 
 /// Resolve `--dt-check-strict` into a concrete stored threshold.
@@ -1968,7 +1860,7 @@ impl CliMethodOverrides {
             max_tree_depth, trajectory_warmup, csmc_sweeps_per_nuts, n_trajectories,
             diagonal_mass, no_nuts, no_ancestor_sampling, no_adapt, adapt_start,
             cooling_target_iters, decibans_thresh, no_dt_check, dt_check_halvings,
-            dt_check_strict, binomial, record_ancestry, record_prequential,
+            dt_check_strict, binomial,
         } = self;
         [
             (max_tree_depth.is_some(), OverrideFlag::MaxTreeDepth),
@@ -1986,8 +1878,6 @@ impl CliMethodOverrides {
             (dt_check_halvings.is_some(), OverrideFlag::DtCheckHalvings),
             (*dt_check_strict, OverrideFlag::DtCheckStrict),
             (binomial.is_some(), OverrideFlag::Binomial),
-            (*record_ancestry, OverrideFlag::RecordAncestry),
-            (*record_prequential, OverrideFlag::RecordPrequential),
         ]
         .into_iter()
         .filter_map(|(given, flag)| given.then_some(flag))
@@ -2113,16 +2003,6 @@ pub fn validate_burnin_dt(
 fn default_pmmh_adapt() -> bool { true }
 fn default_pmmh_adapt_start() -> usize { 300 }
 
-// PFilter defaults
-/// Default to recording the prequential trace under a `pfilter` method:
-/// `camdl compare` reads the per-step log-score, CRPS and PIT samples the
-/// trace holds. The cost is one extra per-particle observation draw per
-/// observation, on the first replicate only; the trace is written to
-/// `prequential.{tsv,json}` in the method directory. `record_prequential =
-/// false` in `[method]` turns it off, as when running PFilter only for a
-/// log-likelihood SD.
-fn default_record_prequential() -> bool { true }
-
 impl Default for LoglikEvalConfig {
     fn default() -> Self {
         Self {
@@ -2241,10 +2121,10 @@ pub struct FitProvenance {
 
 // ─── Loading + Validation ───────────────────────────────────────────────────
 
-/// Refuse `algorithm = "nuts"` under `[method]` before the strict parse, so the
-/// user gets the same steer as the `--algorithm` boundary
-/// ([`super::methods::NUTS_STEER`]) instead of serde's bare "unknown variant".
-fn detect_nuts_algorithm(contents: &str) -> Result<(), String> {
+/// Refuse removed or non-fit algorithm names (`"nuts"`, `"pfilter"`) under
+/// `[method]` before the strict parse, so the user gets the same steer as the
+/// `--algorithm` boundary instead of serde's bare "unknown variant".
+fn detect_removed_algorithm(contents: &str) -> Result<(), String> {
     let value: toml::Value = match toml::from_str(contents) {
         Ok(v) => v,
         // Malformed TOML surfaces from the strict parse with its own message.
@@ -2254,13 +2134,17 @@ fn detect_nuts_algorithm(contents: &str) -> Result<(), String> {
         .get("method")
         .and_then(|m| m.get("algorithm"))
         .and_then(toml::Value::as_str);
-    if algorithm == Some("nuts") {
-        return Err(format!(
+    match algorithm {
+        Some("nuts") => Err(format!(
             "[method]: unknown algorithm \"nuts\".\n  {}\n  See `camdl docs fit-toml`.",
             super::methods::NUTS_STEER.replace('\n', "\n  ")
-        ));
+        )),
+        Some("pfilter") => Err(format!(
+            "[method]: unknown algorithm \"pfilter\".\n  {}\n  See `camdl docs fit-toml`.",
+            super::methods::PFILTER_STEER.replace('\n', "\n  ")
+        )),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// One `[estimate]` entry that writes a step key: the step is a setting of
@@ -2720,14 +2604,14 @@ fn detect_misplaced_step_table(contents: &str) -> Result<(), String> {
         return Err(format!(
             "`[method.proposal]` is the initial proposal SD of `pmmh` and `mh`, and this \
              file's method is `{algorithm}`. IF2's per-parameter setting is \
-             `[method.perturbation]`; `pgas`, `pfilter` and the `nl-*` optimizers have none. \
+             `[method.perturbation]`; `pgas` and the `nl-*` optimizers have none. \
              See `camdl docs fit-toml`."));
     }
     if has("perturbation") && algorithm != "if2" {
         return Err(format!(
             "`[method.perturbation]` is IF2's random-walk perturbation, and this file's \
              method is `{algorithm}`. The initial proposal SD of `pmmh` and `mh` is \
-             `[method.proposal]`; `pgas`, `pfilter` and the `nl-*` optimizers have none. \
+             `[method.proposal]`; `pgas` and the `nl-*` optimizers have none. \
              See `camdl docs fit-toml`."));
     }
     Ok(())
@@ -2883,7 +2767,7 @@ fn validate_method_keys(contents: &str, method: &Method) -> Result<(), String> {
     // Serialized only off their default; still legitimate keys.
     if matches!(
         method.algorithm,
-        Algorithm::IF2 { .. } | Algorithm::PGAS { .. } | Algorithm::PMMH { .. } | Algorithm::PFilter { .. }
+        Algorithm::IF2 { .. } | Algorithm::PGAS { .. } | Algorithm::PMMH { .. }
     ) {
         known.insert("binomial".into());
     }
@@ -3101,7 +2985,7 @@ impl FitConfig {
         detect_legacy_stages(contents, file_name)?;
         detect_legacy_step_keys_in(contents)?;
         detect_misplaced_step_table(contents)?;
-        detect_nuts_algorithm(contents)?;
+        detect_removed_algorithm(contents)?;
         let wire: FitConfigWire = toml::from_str(contents)
             .map_err(|e| format!("parse error: {}", e))?;
         // Unknown optional keys under `[method]`, which the typed parse
@@ -4287,7 +4171,6 @@ mod tests {
             ("if2", "chains = 2\nparticles = 10\niterations = 5\ncooling = 0.7\n"),
             ("pgas", "chains = 2\nparticles = 10\nsweeps = 5\n"),
             ("pmmh", "chains = 1\nparticles = 10\niterations = 5\n"),
-            ("pfilter", "particles = 10\n"),
         ];
         for (algorithm, body) in bodies {
             let toml = format!(
@@ -4427,29 +4310,6 @@ iterations = 10
         method(&cfg)
     }
 
-    /// A `pfilter` method, for the record-flag overrides. Both record fields
-    /// are declared false so the one-way CLI override to true is observable.
-    fn pfilter_method() -> Method {
-        let cfg = parse(r#"
-[model]
-camdl = "m.camdl"
-
-[estimate]
-beta = { bounds = [0.01, 2.0] }
-
-[fixed]
-N0 = 1000000
-
-[method]
-algorithm = "pfilter"
-backend   = "chain_binomial"
-particles = 100
-record_ancestry     = false
-record_prequential  = false
-"#).unwrap();
-        method(&cfg)
-    }
-
     /// An `mh` method, for the dt-check overrides (gh#726): Mh stores the
     /// dt-check result in the leaf, and its `dt_check` field is what lets
     /// the CLI flags reach its identity.
@@ -4585,10 +4445,6 @@ starts     = "{starts}"
              CliMethodOverrides { no_dt_check: true, ..Default::default() }),
             ("--dt-check-halvings", scout_method("single"),
              CliMethodOverrides { dt_check_halvings: Some(3), ..Default::default() }),
-            ("--record-ancestry", pfilter_method(),
-             CliMethodOverrides { record_ancestry: true, ..Default::default() }),
-            ("--record-prequential", pfilter_method(),
-             CliMethodOverrides { record_prequential: true, ..Default::default() }),
             // gh#726: mh and nl-* store the dt-check result in the leaf;
             // their dt_check TOML field exists precisely so these flags
             // can reach the identity.
@@ -4786,14 +4642,6 @@ starts     = "{starts}"
                     v.extend(dt_check_cases(field!(Algorithm::Mh, dt_check)));
                     v
                 }
-                F::Pfilter => vec![
-                    case!("backend", field!(Algorithm::PFilter, backend), other_backend),
-                    case!("particles", field!(Algorithm::PFilter, particles), bump),
-                    case!("replicates", field!(Algorithm::PFilter, replicates), bump_opt),
-                    case!("record_ancestry", field!(Algorithm::PFilter, record_ancestry), not),
-                    case!("record_prequential", field!(Algorithm::PFilter, record_prequential), not),
-                    case!("binomial", field!(Algorithm::PFilter, binomial), other_binomial),
-                ],
                 F::NlSbplx | F::NlBobyqa | F::NlLbfgs => {
                     let mut v = vec![
                         case!("backend", nlopt, |c: &mut NloptConfig| other_backend(&mut c.backend)),
@@ -4818,7 +4666,7 @@ starts     = "{starts}"
             }
         }
         let key = |m: &Method| MethodIdentity::of(m, &no_steps(&m.algorithm)).expect("a finite method keys").0.key();
-        for algo in [F::If2, F::Pgas, F::Pmmh, F::Mh, F::Pfilter, F::NlSbplx, F::NlBobyqa, F::NlLbfgs] {
+        for algo in [F::If2, F::Pgas, F::Pmmh, F::Mh, F::NlSbplx, F::NlBobyqa, F::NlLbfgs] {
             let base = base_method_for(algo);
             let (identity, _) = MethodIdentity::of(&base, &no_steps(&base.algorithm)).unwrap();
             let record = serde_json::to_value(identity.record()).unwrap();
@@ -4960,7 +4808,6 @@ starts     = "{starts}"
             A::Pgas => pgas_method(),
             A::Pmmh => pmmh_method(),
             A::Mh => mh_method(),
-            A::Pfilter => pfilter_method(),
             A::NlSbplx => nl_sbplx_method(),
             A::NlBobyqa => nl(Algorithm::NlBobyqa),
             A::NlLbfgs => nl(Algorithm::NlLbfgs),
@@ -4987,8 +4834,6 @@ starts     = "{starts}"
             OverrideFlag::DtCheckStrict => CliMethodOverrides { dt_check_strict: true, ..d },
             OverrideFlag::Binomial => CliMethodOverrides {
                 binomial: Some(sim::rng::BinomialAlgorithm::Btrs), ..d },
-            OverrideFlag::RecordAncestry => CliMethodOverrides { record_ancestry: true, ..d },
-            OverrideFlag::RecordPrequential => CliMethodOverrides { record_prequential: true, ..d },
         }
     }
 
@@ -5012,7 +4857,7 @@ starts     = "{starts}"
                 max_tree_depth, trajectory_warmup, csmc_sweeps_per_nuts, n_trajectories,
                 diagonal_mass, no_nuts, no_ancestor_sampling, no_adapt, adapt_start,
                 cooling_target_iters, decibans_thresh, no_dt_check, dt_check_halvings,
-                dt_check_strict, binomial, record_ancestry, record_prequential,
+                dt_check_strict, binomial,
             } = one;
             all.max_tree_depth = all.max_tree_depth.or(max_tree_depth);
             all.trajectory_warmup = all.trajectory_warmup.or(trajectory_warmup);
@@ -5029,13 +4874,11 @@ starts     = "{starts}"
             all.dt_check_halvings = all.dt_check_halvings.or(dt_check_halvings);
             all.dt_check_strict |= dt_check_strict;
             all.binomial = all.binomial.or(binomial);
-            all.record_ancestry |= record_ancestry;
-            all.record_prequential |= record_prequential;
         }
         assert_eq!(all.passed(), OverrideFlag::ALL.to_vec(),
             "OverrideFlag::ALL must name every CliMethodOverrides field");
 
-        let methods = [A::If2, A::Pgas, A::Pmmh, A::Mh, A::Pfilter,
+        let methods = [A::If2, A::Pgas, A::Pmmh, A::Mh,
                        A::NlSbplx, A::NlBobyqa, A::NlLbfgs];
         for flag in OverrideFlag::ALL {
             for algo in methods {
@@ -7399,17 +7242,11 @@ cooling = 0.70
         assert!(err.contains("resolve_starts"), "{err}");
     }
 
-    /// A `pfilter` method scores the log-likelihood at one θ, so the file must
-    /// determine it: a `start` for every estimated parameter, a sourced point
-    /// or cloud, or an explicitly requested `from_prior` draw. With none of
-    /// those it is refused, where the default rule (one random prior draw,
-    /// when every parameter has a prior) would report that draw's score as
-    /// the filter's log-likelihood.
+    /// `algorithm = "pfilter"` is refused at parse time with a steer to
+    /// standalone `camdl pfilter`.
     #[test]
-    fn pfilter_needs_a_determined_theta() {
-        let model = model_with_scenario("baseline", &[]);
-        let cfg_with = |estimate: &str, starts: &str| -> FitConfig {
-            parse(&format!(r#"
+    fn pfilter_fit_method_is_refused_with_steer_to_standalone_pfilter() {
+        let err = parse(r#"
 [model]
 camdl = "models/sir.camdl"
 
@@ -7417,7 +7254,7 @@ camdl = "models/sir.camdl"
 weekly_cases = "data/cases.tsv"
 
 [estimate]
-{estimate}
+beta = { bounds = [0.01, 2.0], start = 0.4 }
 
 [fixed]
 N0 = 1000000
@@ -7426,43 +7263,9 @@ N0 = 1000000
 algorithm = "pfilter"
 backend = "chain_binomial"
 particles = 100
-{starts}
-"#)).unwrap()
-        };
-        let with_prior = "beta = { bounds = [0.01, 2.0], prior = { log_normal = { mu = 0.0, sigma = 1.0 } } }";
-        let with_start = "beta = { bounds = [0.01, 2.0], start = 0.4, prior = { log_normal = { mu = 0.0, sigma = 1.0 } } }";
-
-        // Priors and nothing else: refused, not a random prior draw.
-        let cfg = cfg_with(with_prior, "");
-        let mut m = method(&cfg);
-        let err = m.resolve_starts(&cfg.problem, &model)
-            .expect_err("pfilter with no determined θ is refused");
-        assert!(err.contains("beta") && err.contains("from_prior") && err.contains("start"), "{err}");
-        // A spread rule does not determine θ either.
-        for rule in ["lhs", "uniform", "uniform_unconstrained", "single"] {
-            let cfg = cfg_with(with_prior, &format!("starts = \"{rule}\""));
-            let mut m = method(&cfg);
-            assert!(m.resolve_starts(&cfg.problem, &model).is_err(), "{rule} is refused");
-        }
-        // Every parameter has a start: that point, under `single`.
-        let cfg = cfg_with(with_start, "");
-        let mut m = method(&cfg);
-        m.resolve_starts(&cfg.problem, &model).unwrap();
-        assert_eq!(m.starts, Some(ChainStarts::Point(Point::Declared)));
-        // `single` with every start declared, an explicit from_prior, and a
-        // sourced point are accepted as written.
-        for (estimate, starts) in [
-            (with_start, "starts = \"single\""),
-            (with_prior, "starts = \"from_prior\""),
-            (with_prior, "starts = { from_params = \"theta.toml\" }"),
-            (with_prior, "starts = { from_mle = \"@fit\" }"),
-            (with_prior, "starts = { from_posterior = \"@fit\" }"),
-        ] {
-            let cfg = cfg_with(estimate, starts);
-            let mut m = method(&cfg);
-            m.resolve_starts(&cfg.problem, &model)
-                .unwrap_or_else(|e| panic!("`{starts}` determines θ: {e}"));
-        }
+"#).expect_err("algorithm = pfilter in fit.toml must be refused");
+        assert!(err.contains("unknown algorithm \"pfilter\""), "{err}");
+        assert!(err.contains("camdl pfilter"), "{err}");
     }
 
     /// The default (`docs/camdl-run-spec.md` §6.6): `from_prior` when every
@@ -8159,16 +7962,17 @@ iterations = 100
         assert!(err.contains("if2"), "error must name the algorithm that works: {err}");
     }
 
-    /// gh#732, same cell, other algorithm: `pfilter` runs through the same arm
-    /// and the same bootstrap PF.
+    /// gh#732, the admitted cell, at the config seam: PMMH validates against
+    /// a model whose `init { }` declares a law.
     #[test]
-    fn ic_free_with_pfilter_method_is_rejected() {
-        let src = r#"ic_free = true
+    fn ic_free_with_bootstrap_pf_methods_validates_when_the_model_draws_x0() {
+        let src = "\
+ic_free = true
 [model]
-camdl = "models/sir.camdl"
+camdl = \"models/sir.camdl\"
 
 [data.observations]
-cases = "data/cases.tsv"
+cases = \"data/cases.tsv\"
 
 [estimate]
 beta = { bounds = [0.01, 2.0] }
@@ -8179,53 +7983,22 @@ I0 = 5
 gamma = 0.1
 
 [method]
-algorithm = "pfilter"
-backend = "chain_binomial"
+algorithm = \"pmmh\"
+backend = \"chain_binomial\"
+chains = 1
 particles = 500
-"#;
+iterations = 100
+burn_in = 10
+";
         let config = parse(src).unwrap();
-        let err = config
+        config
+            .validate(&ic_free_model_params(), InitLaw::Declared)
+            .unwrap_or_else(|e| panic!(
+                "pmmh + a declared init law must validate — the bootstrap PF \
+                 draws x₀ per particle, so the swarm has spread at t=0: {e}"));
+        config
             .validate(&ic_free_model_params(), InitLaw::Absent)
-            .expect_err("ic_free=true on a pfilter method must be rejected (gh#732)");
-        assert!(err.contains("ic_free"), "error must name ic_free: {err}");
-        assert!(err.contains("pfilter"), "error must name the offending algorithm: {err}");
-        assert!(err.contains("no spread at t=0"),
-            "error must say why the spread is absent: {err}");
-    }
-
-    /// gh#732, the admitted cell, at the config seam: the same two configs
-    /// that are refused above validate against a model whose `init { }`
-    /// declares a law. Only the model fact differs, so the refusal is a
-    /// property of (algorithm × model), not of the algorithm.
-    #[test]
-    fn ic_free_with_bootstrap_pf_methods_validates_when_the_model_draws_x0() {
-        for (who, method) in [
-            ("pmmh", "[method]\nalgorithm = \"pmmh\"\nbackend = \"chain_binomial\"\n\
-                      chains = 1\nparticles = 500\niterations = 100\nburn_in = 10\n"),
-            ("pfilter", "[method]\nalgorithm = \"pfilter\"\n\
-                         backend = \"chain_binomial\"\nparticles = 500\n"),
-        ] {
-            let src = format!(
-                "ic_free = true\n\
-                 [model]\ncamdl = \"models/sir.camdl\"\n\n\
-                 [data.observations]\ncases = \"data/cases.tsv\"\n\n\
-                 [estimate]\nbeta = {{ bounds = [0.01, 2.0] }}\n\n\
-                 [fixed]\nN0 = 1000\nI0 = 5\ngamma = 0.1\n\n{method}"
-            );
-            let config = parse(&src).unwrap();
-            config
-                .validate(&ic_free_model_params(), InitLaw::Declared)
-                .unwrap_or_else(|e| panic!(
-                    "{who} + a declared init law must validate — the bootstrap PF \
-                     draws x₀ per particle, so the swarm has spread at t=0: {e}"));
-            // Non-vacuity: the same config with the same algorithm IS refused
-            // when the model's init is deterministic, so the accept above is
-            // the model fact doing the work and not a config that would pass
-            // either way.
-            config
-                .validate(&ic_free_model_params(), InitLaw::Absent)
-                .expect_err(&format!("{who} + a deterministic init must still be refused"));
-        }
+            .expect_err("pmmh + a deterministic init must still be refused");
     }
 
     // ── initial_state ──────────────────────────────────────────────────────
@@ -8403,7 +8176,7 @@ I0    = {{ bounds = [1, 100], start = 10, rw_sd = 2.0, perturb_only_at_t0 = true
     /// message says to delete them and converts nothing.
     #[test]
     fn a_method_without_a_step_is_told_to_delete_the_keys() {
-        for algorithm in ["pgas", "pfilter", "nl-sbplx", "nl-bobyqa", "nl-lbfgs"] {
+        for algorithm in ["pgas", "nl-sbplx", "nl-bobyqa", "nl-lbfgs"] {
             let err = converted_refusal(&section_10(Some(algorithm)), &sir_model());
             assert!(err.contains(&format!("`{algorithm}` reads neither key: it takes no per-parameter step")), "{err}");
             assert!(!err.contains("[method.perturbation]") && !err.contains("[method.proposal]")
@@ -8551,73 +8324,6 @@ I0    = {{ bounds = [1, 100], start = 10, rw_sd = 2.0, perturb_only_at_t0 = true
             parse(&t0_fit(algo, body, false)).unwrap()
                 .validate(&ic_free_model_params(), InitLaw::Absent)
                 .unwrap_or_else(|e| panic!("{algo} without the flag must validate: {e}"));
-        }
-    }
-
-    #[test]
-    fn pfilter_record_prequential_defaults_to_true() {
-        // A PFilter method records a PrequentialTrace by default: omitting
-        // the field in TOML must produce `true`, not `false`.
-        let cfg = parse(r#"
-[model]
-camdl = "models/sir.camdl"
-
-[data.observations]
-weekly_cases = "data/cases.tsv"
-
-[estimate]
-beta = { bounds = [0.01, 2.0] }
-
-[fixed]
-N0 = 1000
-
-[method]
-algorithm = "pfilter"
-backend = "chain_binomial"
-particles = 1000
-        "#).unwrap();
-
-        match &algo(&cfg) {
-            Algorithm::PFilter { record_prequential, record_ancestry, .. } => {
-                assert!(*record_prequential,
-                    "record_prequential must default to true");
-                assert!(!*record_ancestry,
-                    "record_ancestry stays opt-in (false default)");
-            }
-            _ => panic!("expected PFilter method"),
-        }
-    }
-
-    #[test]
-    fn pfilter_record_prequential_can_be_disabled() {
-        // Explicit `record_prequential = false` opts out — used when
-        // running PFilter purely for a loglik SD without the trace
-        // write.
-        let cfg = parse(r#"
-[model]
-camdl = "models/sir.camdl"
-
-[data.observations]
-weekly_cases = "data/cases.tsv"
-
-[estimate]
-beta = { bounds = [0.01, 2.0] }
-
-[fixed]
-N0 = 1000
-
-[method]
-algorithm = "pfilter"
-backend = "chain_binomial"
-particles = 1000
-record_prequential = false
-        "#).unwrap();
-
-        match &algo(&cfg) {
-            Algorithm::PFilter { record_prequential, .. } =>
-                assert!(!*record_prequential,
-                    "explicit record_prequential = false must override the default"),
-            _ => panic!("expected PFilter method"),
         }
     }
 
@@ -8959,7 +8665,6 @@ decibans_thresh = 100.0
              particles = 100\niterations = 10\n",
             "algorithm = \"if2\"\nbackend = \"chain_binomial\"\nchains = 2\n\
              particles = 100\niterations = 10\ncooling = 0.7\n",
-            "algorithm = \"pfilter\"\nbackend = \"chain_binomial\"\nparticles = 100\n",
         ];
         for head in heads {
             let parse = |extra: &str| -> Method {
@@ -9229,7 +8934,6 @@ cooling = 0.7
             "algorithm = \"nl-sbplx\"\nbackend = \"ode\"\nchains = 4\n",
             "algorithm = \"nl-bobyqa\"\nbackend = \"ode\"\nchains = 4\n",
             "algorithm = \"nl-lbfgs\"\nbackend = \"ode\"\nchains = 4\n",
-            "algorithm = \"pfilter\"\nbackend = \"chain_binomial\"\nparticles = 100\n",
         ] {
             let cfg = parse(&format!("{base}[method]\n{body}starts = \"single\"\n"))
                 .unwrap_or_else(|e| panic!("{body}: {e}"));

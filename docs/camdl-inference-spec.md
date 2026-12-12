@@ -450,8 +450,10 @@ case. Two things supply that spread, and either is enough:
   I0 = { initial_state = true }
   ```
 
-The method's algorithm must be `if2`, `pfilter` or `pmmh`; `pgas` and the ODE
-algorithms accumulate every observation unconditionally and are rejected
+The method's algorithm must be `if2` or `pmmh` (and standalone
+`camdl pfilter
+--fit` honors it under a declared `init { }` law); `pgas` and the
+ODE algorithms accumulate every observation unconditionally and are rejected
 outright.
 
 `profile --fit` and `pfilter --fit` score the objective the fit config sets, so
@@ -462,7 +464,7 @@ records the objective in its `run.json` as `inputs.likelihood_objective` —
 part of the run identity, so the two never share a stored result. A profile with
 an `nl-*` algorithm scores the deterministic ODE skeleton, which cannot leave
 `y₁` out, so it is refused under `ic_free = true`. `pfilter --fit` of an
-`ic_free` fit applies the same model check as a `pfilter` fit — a deterministic
+`ic_free` fit applies the same bootstrap-filter check — a deterministic
 `init { }` is refused — and prints which objective it scored; without `--fit`,
 `pfilter` scores the full likelihood.
 
@@ -845,7 +847,8 @@ scout runs a loglik-evaluation pass:
    the SE is the leave-one-out jackknife SE on the log scale via
    `numerics::logmeanexp_with_se` (matching `pomp::logmeanexp(x, se = TRUE)`).
    Defaults: `n_particles = 4000`, `n_replicates = 8`, `combine = LogMeanExp`.
-   Override per method with `--loglik-eval-particles N` / `--loglik-eval-reps M`.
+   Override per method with `--loglik-eval-particles N` /
+   `--loglik-eval-reps M`.
 3. **Cross-chain selection.** The maximum across per-chain clean logliks names
    the overall winner (the chain whose θ̂ is reported as the MLE). NaN chains are
    explicitly skipped; an all-NaN cohort errors rather than silently picking

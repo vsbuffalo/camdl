@@ -921,9 +921,12 @@ I0  = 10
 rho = 0.6
 k   = 12.0
 [method]
-algorithm = "pfilter"
+algorithm = "if2"
 backend = "chain_binomial"
+chains = 1
 particles = 50
+iterations = 1
+cooling = 0.9
 "#).unwrap();
     let stderr = ok(&camdl_fit(dir, &["fit", "run", "fit.toml"]), "fit run");
     assert_eq!(override_lines(&stderr), Vec::<String>::new());

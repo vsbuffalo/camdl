@@ -9,7 +9,7 @@
 
 use super::fit::{PredictionFile, PredictionPart, ProblemFile, ScoreFile};
 use super::fit_run::{
-    CommonFile, FitRunFile, If2File, McmcFile, NloptFile, PfilterMethodFile, PgasFile, Sampler,
+    CommonFile, FitRunFile, If2File, McmcFile, NloptFile, PgasFile, Sampler,
 };
 use super::model_source::SourceFile;
 use super::pfilter::{
@@ -110,8 +110,8 @@ pub(super) fn kinds() -> Vec<(&'static str, &'static str, Vec<Row>)> {
                 row(FitRunFile::Mcmc(McmcFile::ResumeState(0)), "mh, pmmh, pgas, each chain that ran"),
                 row(FitRunFile::Mcmc(McmcFile::SamplerSummary(Sampler::Mh)), "mh; pmmh and pgas as `pmmh_summary.json` and `pgas_summary.json`"),
                 row(FitRunFile::Mcmc(McmcFile::ChainStarts), "if2, mh, pmmh, pgas"),
-                row(FitRunFile::Mcmc(McmcFile::Diagnostics), "every method but pfilter"),
-                row(FitRunFile::Mcmc(McmcFile::FitState), "every method but pfilter"),
+                row(FitRunFile::Mcmc(McmcFile::Diagnostics), every),
+                row(FitRunFile::Mcmc(McmcFile::FitState), every),
                 row(FitRunFile::Pgas(PgasFile::Trajectories(0)), "pgas, each chain that ran to the end and saved paths (`n_trajectories` above zero, `trajectories.n_saved` above zero in the summary)"),
                 row(FitRunFile::Pgas(PgasFile::TrajectoriesMeta(0)), "as `chain_N/trajectories`"),
                 row(FitRunFile::Pgas(PgasFile::CrossChainCompat), "pgas, when two or more chains ran to the end"),
@@ -124,10 +124,6 @@ pub(super) fn kinds() -> Vec<(&'static str, &'static str, Vec<Row>)> {
                 row(FitRunFile::If2(If2File::ChainEvaluations), "if2"),
                 row(FitRunFile::If2(If2File::IterationDiagnostics), "if2"),
                 row(FitRunFile::Nlopt(NloptFile::ChainResults), "nl-sbplx, nl-bobyqa, nl-lbfgs"),
-                row(FitRunFile::Pfilter(PfilterMethodFile::Logliks), "pfilter"),
-                row(FitRunFile::Pfilter(PfilterMethodFile::PrequentialJoint), "pfilter, when `record_prequential` is on"),
-                row(FitRunFile::Pfilter(PfilterMethodFile::PrequentialStreams), "pfilter, when `record_prequential` is on"),
-                row(FitRunFile::Pfilter(PfilterMethodFile::PrequentialRecord), "pfilter, when `record_prequential` is on"),
                 row(FitRunFile::Common(C::FitConfig), every),
                 row(FitRunFile::Common(C::RunInputs), every),
                 row(FitRunFile::Common(C::FitMeta), every),
