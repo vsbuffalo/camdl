@@ -133,6 +133,50 @@ pub struct FilterCollapse {
     pub attempts: Vec<super::obs_attempt::StreamAttempt>,
 }
 
+impl FilterCollapse {
+    /// Whether every stream collapse at this observation was a genuine zero
+    /// observation probability (`p(y | x, θ) = 0`) on live particles, rather
+    /// than dead particles, NaN projections, out-of-domain arguments, or
+    /// unclassified underflow.
+    pub fn is_genuine_zero_likelihood(&self) -> bool {
+        let mut saw_zero_weight = false;
+        for attempt in &self.attempts {
+            if attempt.n_live == 0 || attempt.n_projected_nan > 0 {
+                return false;
+            }
+            if attempt.n_neg_inf > 0 {
+                if attempt.neg_inf_causes.is_empty() {
+                    return false;
+                }
+                for (cause, _) in &attempt.neg_inf_causes {
+                    if !cause.is_genuine_zero_weight() {
+                        return false;
+                    }
+                    saw_zero_weight = true;
+                }
+            }
+        }
+        saw_zero_weight
+    }
+}
+
+impl PFilterResult {
+    /// Classify this completed filter pass as a replicate outcome: finite
+    /// `Ok(ll)`, genuine zero-likelihood `Collapsed` (`L̂ = 0`), or
+    /// computational `Failed` (non-finite / NaN / underflow / domain violation).
+    pub fn replicate_outcome(&self) -> numerics::ReplicateOutcome {
+        if self.log_likelihood.is_finite() {
+            numerics::ReplicateOutcome::Ok(self.log_likelihood)
+        } else if self.log_likelihood == f64::NEG_INFINITY
+            && self.collapse.as_ref().is_some_and(FilterCollapse::is_genuine_zero_likelihood)
+        {
+            numerics::ReplicateOutcome::Collapsed
+        } else {
+            numerics::ReplicateOutcome::Failed
+        }
+    }
+}
+
 impl std::fmt::Display for FilterCollapse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "every live particle scored -inf at observation {}", self.obs_index)?;

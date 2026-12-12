@@ -13,9 +13,9 @@
 
 use crate::out::paint::Style;
 use crate::fit::config_v2::{CombineMode, DtCheckConfig};
-use crate::fit::loglik_eval::combine_with_se;
+use crate::fit::loglik_eval::combine_outcomes_with_se;
 use crate::fit::runner::{
-    run_quick_pfilter_with_dt, ruled_out_or_surface, FitRunConfig,
+    run_quick_pfilter_outcome_with_dt, FitRunConfig,
 };
 use sim::inference::compute_ode_loglik;
 use crate::run_meta::InferenceBackend;
@@ -44,6 +44,10 @@ pub enum DtCheckVerdict {
     /// Leg 1 is at or above `τ`, or leg 2 is at or above `2τ`. Hard
     /// warning; user should re-fit at finer dt before interpreting θ̂.
     Fail,
+    /// Monte Carlo precision was undefined (`NaN`/`inf` SE, or a failed
+    /// replicate) or too noisy (`4 · σ_max > threshold_nats`) to resolve a
+    /// `threshold_nats`-sized dt drift. Neither a pass nor a confirmed drift.
+    Inconclusive,
     /// Check disabled (via `[method.dt_check]` `enabled = false`,
     /// or `--no-dt-check` on the CLI). No ladder is run.
     Skipped,
@@ -52,10 +56,11 @@ pub enum DtCheckVerdict {
 impl std::fmt::Display for DtCheckVerdict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            DtCheckVerdict::Pass     => "pass",
-            DtCheckVerdict::Marginal => "marginal",
-            DtCheckVerdict::Fail     => "fail",
-            DtCheckVerdict::Skipped  => "skipped",
+            DtCheckVerdict::Pass         => "pass",
+            DtCheckVerdict::Marginal     => "marginal",
+            DtCheckVerdict::Fail         => "fail",
+            DtCheckVerdict::Inconclusive => "inconclusive",
+            DtCheckVerdict::Skipped      => "skipped",
         })
     }
 }
@@ -157,8 +162,20 @@ pub fn compute_verdict(
         };
     }
 
-    let sigma_max = ladder.iter().map(|r| r.se).fold(0.0_f64, f64::max);
-    let tau = se_aware_threshold(threshold_nats, sigma_max);
+    let any_collapsed = ladder.iter().any(|r| r.loglik == f64::NEG_INFINITY);
+    let any_bad_ll = ladder.iter().any(|r| !r.loglik.is_finite() && r.loglik != f64::NEG_INFINITY);
+    let any_bad_se = ladder.iter().any(|r| !r.se.is_finite() || r.se < 0.0);
+
+    let sigma_max = if any_bad_se {
+        f64::NAN
+    } else {
+        ladder.iter().map(|r| r.se).fold(0.0_f64, f64::max)
+    };
+    let tau = if sigma_max.is_finite() {
+        se_aware_threshold(threshold_nats, sigma_max)
+    } else {
+        f64::NAN
+    };
 
     let ll_fit = ladder[0].loglik;
     let leg1 = if ladder.len() >= 2 {
@@ -169,19 +186,28 @@ pub fn compute_verdict(
     let ll_min = ladder.last().unwrap().loglik;
     let leg2 = ll_fit - ll_min;
 
-    let leg1_passes = leg1.abs() < tau;
-    let leg2_passes = leg2.abs() < tau;
-    let leg2_marginal = leg2.abs() >= tau && leg2.abs() < 2.0 * tau;
-
-    let verdict = match (leg1_passes, leg2_passes, leg2_marginal) {
-        (true, true, _) => DtCheckVerdict::Pass,
-        // halving-stability OK, plateau width borderline (within 2τ)
-        (true, false, true) => DtCheckVerdict::Marginal,
-        _ => DtCheckVerdict::Fail,
+    let verdict = if any_collapsed {
+        DtCheckVerdict::Fail
+    } else if any_bad_ll || any_bad_se || ladder.len() < 2 {
+        DtCheckVerdict::Inconclusive
+    } else {
+        let leg1_passes = leg1.abs() < tau;
+        let leg2_passes = leg2.abs() < tau;
+        let leg2_marginal = leg2.abs() >= tau && leg2.abs() < 2.0 * tau;
+        match (leg1_passes, leg2_passes, leg2_marginal) {
+            // Even when observed drift is below 4·σ_max, if 4·σ_max itself
+            // exceeded the configured threshold, MC noise could hide a
+            // threshold-sized dt bias: report Inconclusive, never Pass.
+            (true, true, _) if 4.0 * sigma_max > threshold_nats => DtCheckVerdict::Inconclusive,
+            (true, true, _) => DtCheckVerdict::Pass,
+            // halving-stability OK, plateau width borderline (within 2τ)
+            (true, false, true) => DtCheckVerdict::Marginal,
+            _ => DtCheckVerdict::Fail,
+        }
     };
 
     let pf_se_inflation = pf_se_inflation_fires(ladder);
-    let notes = build_notes(verdict, leg1, leg2, tau, pf_se_inflation);
+    let notes = build_notes(verdict, leg1, leg2, threshold_nats, tau, sigma_max, pf_se_inflation);
 
     DtCheckResult {
         verdict,
@@ -296,7 +322,7 @@ pub fn run_richardson_ladder(
     let combine      = config.combine.unwrap_or(inherits.combine);
 
     run_ladder(run_config.if2_config.dt, config.n_halvings, threshold_floor, |dt, rung_i| {
-        let mut per_rep: Vec<f64> = Vec::with_capacity(n_replicates);
+        let mut per_rep: Vec<numerics::ReplicateOutcome> = Vec::with_capacity(n_replicates);
         for k in 0..n_replicates {
             // Seed scheme: (seed, rung_i, k) → distinct PF seed.
             // 1_000_003 is a small prime spacing the rung block —
@@ -306,17 +332,19 @@ pub fn run_richardson_ladder(
             let pf_seed = seed
                 .wrapping_add((rung_i as u64).wrapping_mul(1_000_003))
                 .wrapping_add(k as u64);
-            // A failed evaluation that is not structural scores −∞; a
-            // structural error aborts the dt-check rather than entering the
-            // ladder as a number.
-            let (ll, _stats) = ruled_out_or_surface(run_quick_pfilter_with_dt(
-                run_config, theta_hat, n_particles, Some(dt), pf_seed))
+            // Classify each replicate consistently with pfilter / loglik_eval:
+            // genuine zero weights → Collapsed (valid L̂ = 0); heuristic abort
+            // or runtime error → Failed (invalidates the rung → Inconclusive);
+            // structural error → aborts the dt-check.
+            let (outcome, _stats) = run_quick_pfilter_outcome_with_dt(
+                run_config, theta_hat, n_particles, Some(dt), pf_seed)
                 .map_err(|e| format!(
                     "dt-check: structural error at dt={} (rung {}, rep {}): {}",
                     dt, rung_i, k, e))?;
-            per_rep.push(ll);
+            per_rep.push(outcome);
         }
-        Ok(combine_with_se(&per_rep, combine))
+        let (ll, se, _, _, _) = combine_outcomes_with_se(&per_rep, combine);
+        Ok((ll, se))
     })
 }
 
@@ -417,13 +445,19 @@ fn render_terminal_report(result: &DtCheckResult, p: crate::out::paint::Painter)
         }
     }
     let label = match result.verdict {
-        DtCheckVerdict::Fail     => p.paint("FAIL", Style::Err),
-        DtCheckVerdict::Marginal => p.paint("MARGINAL", Style::Warn),
+        DtCheckVerdict::Fail         => p.paint("FAIL", Style::Err),
+        DtCheckVerdict::Marginal     => p.paint("MARGINAL", Style::Warn),
+        DtCheckVerdict::Inconclusive => p.paint("INCONCLUSIVE", Style::Warn),
         DtCheckVerdict::Pass | DtCheckVerdict::Skipped => unreachable!(),
     };
     let _ = writeln!(w,
         "  ⚠ {}: {} (threshold τ = {:.2} nats; SE-aware floor 4·σ_max = {:.2} nats).",
         label, result.notes, result.threshold_nats, result.threshold_se_aware_nats);
+    if matches!(result.verdict, DtCheckVerdict::Inconclusive) {
+        let _ = writeln!(w,
+            "    Insufficient Monte Carlo precision to certify dt-convergence; \
+             raise [method.dt_check] (or [method.loglik_eval]) n_particles or n_replicates.");
+    }
     if matches!(result.verdict, DtCheckVerdict::Fail) {
         let _ = writeln!(w,
             "    MLE is discretization-dependent. Re-fit at dt ≤ {:.3} \
@@ -482,7 +516,9 @@ fn build_notes(
     verdict: DtCheckVerdict,
     leg1: f64,
     leg2: f64,
+    threshold_nats: f64,
     tau: f64,
+    sigma_max: f64,
     pf_se_inflation: bool,
 ) -> String {
     match verdict {
@@ -495,6 +531,19 @@ fn build_notes(
              halving step is small; either re-fit at one extra halving or \
              accept with a flag.",
             leg1.abs(), tau, leg2.abs()),
+        DtCheckVerdict::Inconclusive => {
+            if !sigma_max.is_finite() {
+                format!(
+                    "MC standard error is undefined on at least one rung (cannot \
+                     assess convergence against τ = {threshold_nats:.2} nats).")
+            } else {
+                format!(
+                    "MC noise floor 4·σ_max = {:.2} nats exceeds threshold τ = {:.2} nats \
+                     (|Δ_leg1| = {:.2}, |Δ_leg2| = {:.2}); insufficient MC precision to \
+                     confirm convergence.",
+                    4.0 * sigma_max, threshold_nats, leg1.abs(), leg2.abs())
+            }
+        }
         DtCheckVerdict::Fail => {
             let leg1_str = if leg1.is_nan() {
                 "leg-1 unavailable (n_halvings < 1)".to_string()
@@ -736,9 +785,10 @@ mod tests {
     }
 
     #[test]
-    fn verdict_se_aware_threshold_floor_kicks_in() {
-        // Same loglik drift, but σ_max = 1.0 → 4·σ = 4.0 → τ = 4.0
-        // (was 2.0). Drift of 3.0 nats now passes leg-1 (3 < 4).
+    fn verdict_inconclusive_when_se_floor_drowns_out_threshold() {
+        // σ_max = 1.0 → 4·σ = 4.0 > threshold 2.0. Even though drift (3.0) is
+        // below 4·σ_max, MC precision is insufficient to rule out a 2-nat drift,
+        // so the verdict must be Inconclusive rather than Pass.
         let ladder = vec![
             rung(1.0, -50.0, 0.10),
             rung(0.5, -53.0, 1.00),   // σ inflated
@@ -746,8 +796,31 @@ mod tests {
         ];
         let r = compute_verdict(&ladder, 2.0);
         assert_eq!(r.threshold_se_aware_nats, 4.0);
-        assert_eq!(r.verdict, DtCheckVerdict::Pass,
-            "high σ should bump τ to 4·σ_max=4.0; drift of 3 nats then passes");
+        assert_eq!(r.verdict, DtCheckVerdict::Inconclusive,
+            "high σ pushing 4·σ_max past threshold must be Inconclusive, not Pass");
+    }
+
+    #[test]
+    fn verdict_inconclusive_on_undefined_se_and_fail_when_drift_still_exceeds_4sigma() {
+        // Undefined SE (NaN or +inf from jackknife with <2 finite replicates)
+        // must never yield Pass.
+        for bad_se in [f64::NAN, f64::INFINITY] {
+            let ladder = vec![
+                rung(1.0, -50.0, 0.10),
+                rung(0.5, -50.1, bad_se),
+                rung(0.25, -50.1, 0.10),
+            ];
+            let r = compute_verdict(&ladder, 2.0);
+            assert_eq!(r.verdict, DtCheckVerdict::Inconclusive, "bad_se={bad_se}");
+        }
+        // Even with large finite SE (σ_max = 1.0 → 4·σ = 4.0), a 10-nat drift
+        // still exceeds 4·σ_max and must report Fail.
+        let big_drift = vec![
+            rung(1.0, -50.0, 0.10),
+            rung(0.5, -60.0, 1.00),
+            rung(0.25, -65.0, 1.00),
+        ];
+        assert_eq!(compute_verdict(&big_drift, 2.0).verdict, DtCheckVerdict::Fail);
     }
 
     #[test]

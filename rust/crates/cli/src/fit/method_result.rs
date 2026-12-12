@@ -901,19 +901,13 @@ fn compute_if2_gate_verdict(state: &FitState) -> GateVerdict {
     if assessed.is_not_assessed() {
         return GateVerdict::NotAssessed;
     }
-    if assessed.is_incomplete() {
-        // A failed decibans leg is still a failure; otherwise incomplete.
-        return if assessed.spread.is_some_and(|leg| !leg.passes()) {
-            GateVerdict::FailDb
-        } else {
-            GateVerdict::Incomplete
-        };
-    }
-    match (assessed.a_passes(), assessed.spread.map(|leg| leg.passes())) {
-        (true, Some(true)) | (true, None) => GateVerdict::Pass,
-        (false, Some(false)) => GateVerdict::FailBoth,
-        (false, _) => GateVerdict::FailA,
-        (true, Some(false)) => GateVerdict::FailDb,
+    let db_failed = assessed.spread.is_some_and(|leg| leg.fails());
+    match (assessed.a_passes(), db_failed) {
+        (false, true) => GateVerdict::FailBoth,
+        (false, false) => GateVerdict::FailA,
+        (true, true) => GateVerdict::FailDb,
+        (true, false) if assessed.is_incomplete() => GateVerdict::Incomplete,
+        (true, false) => GateVerdict::Pass,
     }
 }
 
@@ -1559,10 +1553,10 @@ mod tests {
             acceptance_rate: None,
             tail_chain_agreement: agreement,
             initial_state_params: vec![],
-            chain_logliks: vec![-3810.0, -3805.0, -3812.0, -3804.9],
-            chain_eval_logliks: vec![-3810.0, -3805.0, -3812.0, -3804.9],
+            chain_logliks: vec![-3806.0, -3805.0, -3807.0, -3804.9],
+            chain_eval_logliks: vec![-3806.0, -3805.0, -3807.0, -3804.9],
             chain_eval_ids: Vec::new(),
-            chain_eval_ses: vec![1.0, 1.0, 1.0, 1.0],
+            chain_eval_ses: vec![0.5, 0.5, 0.5, 0.5],
             resolved_gate: Some(GateConfig::default()),
             resolved_loglik_eval: Some(LoglikEvalConfig::default()),
             chain_init_source: Some("lhs".into()),
@@ -1756,7 +1750,7 @@ mod tests {
         state.tail_chain_agreement =
             [("beta".to_string(), 1.001), ("gamma".to_string(), 1.002)].into();
         state.chain_eval_logliks = vec![-3804.9, -3805.0];
-        state.chain_eval_ses = vec![1.0, 1.0];
+        state.chain_eval_ses = vec![0.5, 0.5];
         state.save(&crate::fit::output::DirWriter::new(dir)).unwrap();
         assert_eq!(If2Run::load(dir).unwrap().gate_verdict, GateVerdict::Incomplete);
 
@@ -1945,7 +1939,7 @@ mod tests {
     /// A `fit_state.toml` with only the fields the point-start check reads.
     fn write_state_with_starts(dir: &Path, n_chains: usize, kind: Option<&str>, source: &str) {
         let mut body = format!(
-            "schema = \"camdl.fit-state/1\"\nmethod = \"pgas\"\nseed = 1\ntimestamp = \"2026-01-01T00:00:00Z\"\n\
+            "schema = \"camdl.fit-state/2\"\nmethod = \"pgas\"\nseed = 1\ntimestamp = \"2026-01-01T00:00:00Z\"\n\
              best_loglik = -10.0\ninitial_loglik = -20.0\nbest_chain = 1\nn_chains = {n_chains}\n\
              chain_init_source = \"{source}\"\n"
         );

@@ -832,6 +832,12 @@ pub(crate) fn if2_gate_section(state: &If2Record) -> Vec<Line> {
     }
 
     match assessed.spread {
+        Some(leg) if leg.is_inconclusive() => out.push(Line(vec![
+            Span::plain(format!("    decibans leg:    Δ = {:.1} dB / threshold {:.1} dB  ",
+                leg.delta_db, leg.decibans_thresh)),
+            Span::styled("— inconclusive (insufficient MC precision)", Style::Warn),
+            Span::plain(format!("  (σ_max={:.2})", leg.sigma_max)),
+        ])),
         Some(leg) => out.push(Line(vec![
             Span::plain(format!("    decibans leg:    Δ = {:.1} dB / threshold {:.1} dB  ",
                 leg.delta_db, leg.threshold_db)),
@@ -965,6 +971,7 @@ pub(crate) fn dt_check_section(dt_check: &crate::fit::dt_check::DtCheckResult) -
     let label = match dt_check.verdict {
         DtCheckVerdict::Pass => Span::styled("PASS", Style::Ok),
         DtCheckVerdict::Marginal => Span::styled("MARGINAL", Style::Warn),
+        DtCheckVerdict::Inconclusive => Span::styled("INCONCLUSIVE", Style::Warn),
         DtCheckVerdict::Fail => Span::styled("FAIL", Style::Err),
         DtCheckVerdict::Skipped => Span::plain("skipped"),
     };

@@ -1721,7 +1721,7 @@ mod tests {
     fn a_pfilter_from_mle_source_missing_a_parameter_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("fit_state.toml");
-        std::fs::write(&state, "schema = \"camdl.fit-state/1\"\nmethod = \"nl-sbplx\"\nseed = 1\ntimestamp = \"t\"\n\
+        std::fs::write(&state, "schema = \"camdl.fit-state/2\"\nmethod = \"nl-sbplx\"\nseed = 1\ntimestamp = \"t\"\n\
             best_loglik = -1.0\ninitial_loglik = -2.0\nbest_chain = 0\nn_chains = 1\n\
             [start_values]\nbeta = 0.4\n").unwrap();
         let rule = starts::ChainStarts::Point(starts::Point::FromMle {

@@ -108,11 +108,18 @@ fn the_one_sided_default_step_reaches_the_basin_from_a_far_start() {
     let (out, lls) = fit(&camdlc, "sir_lb", "beta = { start = 4.0 }\ngamma = { start = 2.0 }", "", 60, "single");
     assert!(out.status.success(), "the default step must fit from the far start:\n{}",
         String::from_utf8_lossy(&out.stderr));
-    let worst = |xs: &[f64]| xs.iter().copied().fold(f64::INFINITY, f64::min);
+    let worst = |xs: &[f64]| {
+        if xs.iter().any(|x| !x.is_finite()) {
+            f64::NEG_INFINITY
+        } else {
+            xs.iter().copied().fold(f64::INFINITY, f64::min)
+        }
+    };
     assert!(best(&lls) >= BASIN && worst(&lls) >= BASIN - 10.0,
         "default step: best must reach the basin (>= {BASIN}) and no chain may be stranded far out, got {lls:?}");
     // A step of 1/50 in z: IF2 continues through filtering failures rather than
-    // bailing the whole run, but chains stay stranded far outside the basin.
+    // bailing the whole run, but chains stay stranded far outside the basin
+    // (scoring far below the basin or failing clean-eval with PFDegenerate -> NaN).
     let (out, contrast_lls) = fit(&camdlc, "sir_lb",
         "beta = { start = 4.0 }\ngamma = { start = 2.0 }", "beta = 0.02\ngamma = 0.02", 60, "single");
     assert!(

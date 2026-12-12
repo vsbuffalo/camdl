@@ -293,7 +293,8 @@ CSMC-AS sweep showing ancestor sampling at $t=2$. Cross-reference
   re-scored with `M` high-particle PF replicates and combined via `logmeanexp`
   on the likelihood scale — pomp's documented post-`mif2` workflow (King,
   Ionides & Bretó 2016 JSS; Ionides et al. 2015 PNAS supplement). The
-  delta-method SE follows the same convention. **Not a separate methodological
+  leave-one-out jackknife SE follows `pomp::logmeanexp(x, se = TRUE)` directly.
+  **Not a separate methodological
   contribution** — at most a paragraph inside a future `if2.md`. See
   `docs/dev/notes/2026-04-27-clean-eval-strip.md` for the strip rationale (the
   prior 3-candidate construction was uncited and bias-on-top-of-bias-fix;

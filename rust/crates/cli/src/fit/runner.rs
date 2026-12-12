@@ -1155,6 +1155,41 @@ pub fn run_quick_pfilter_with_dt(
     Ok((result.log_likelihood, stats))
 }
 
+/// Run a bootstrap particle filter at `params` and classify its outcome into
+/// `ReplicateOutcome::{Ok, Collapsed, Failed}`:
+/// - `Ok(result)` with finite log-likelihood → `ReplicateOutcome::Ok(ll)`
+/// - `Ok(result)` with genuine zero observation weight → `ReplicateOutcome::Collapsed`
+/// - `Ok(result)` with non-genuine `-inf`/`NaN` or non-structural `Err(_)` (such
+///   as `PFDegenerate` heuristic abort or runtime error) → `ReplicateOutcome::Failed`
+/// - Structural `Err(e)` propagates as `Err(e)`.
+pub fn run_quick_pfilter_outcome_with_dt(
+    config: &FitRunConfig,
+    params: &[f64],
+    n_particles: usize,
+    dt_override: Option<f64>,
+    seed: u64,
+) -> Result<(numerics::ReplicateOutcome, super::loglik_eval::FilterStats), sim::error::SimError> {
+    let dt = dt_override.unwrap_or(config.if2_config.dt);
+    let process = config.build_process();
+    let obs_model = config.build_obs_model();
+    let smc_config = sim::inference::traits::SMCConfig {
+        n_particles,
+        dt,
+        ..config.smc_config()
+    };
+
+    match sim::inference::bootstrap_filter(&process, &obs_model, params, &smc_config, seed) {
+        Ok(result) => {
+            let outcome = result.replicate_outcome();
+            let stats = super::loglik_eval::FilterStats::from_pfilter_result(
+                &result.ess_trace, &result.ll_increments);
+            Ok((outcome, stats))
+        }
+        Err(e) if e.is_structural() => Err(e),
+        Err(_) => Ok((numerics::ReplicateOutcome::Failed, super::loglik_eval::FilterStats::failed())),
+    }
+}
+
 /// Which `EstimatedParam` set the preflight table should report, and whether
 /// the chains start at different points.
 ///
@@ -2818,13 +2853,24 @@ pub fn run_chains_with_per_chain_params(
     // maximum upward. The in-run trace above is kept for diagnostics.
     out.say(format_args!("\nloglik-eval: re-scoring final-iter θ̂ ({} chains × {} replicates @ {} particles)...",
         results.len(), config.loglik_eval.n_replicates, config.loglik_eval.n_particles));
-    let loglik_eval_outcome = loglik_eval::run_loglik_eval(
+    let loglik_eval_outcome = match loglik_eval::run_loglik_eval(
         config, &results, &config.loglik_eval, config.seed,
-    ).unwrap_or_else(|e| super::abandon_method(
-        out, format!("error: loglik-eval failed: {e}")));
+    ) {
+        Ok(outcome) => Some(outcome),
+        // Every chain failed non-structurally (e.g. `PFDegenerate` at θ̂):
+        // let the whole-fit backstop below score the starts to tell an
+        // infeasible start, an over-large perturbation, and a structural
+        // start error apart.
+        Err(loglik_eval::LoglikEvalError::AllChainsUnscored) => None,
+        Err(loglik_eval::LoglikEvalError::Fatal(e)) => {
+            super::abandon_method(out, format!("error: loglik-eval failed: {e}"))
+        }
+    };
 
-    let (best_chain, best_loglik, best_se) =
-        select_winner_summary(&loglik_eval_outcome);
+    let (best_chain, best_loglik, best_se) = match &loglik_eval_outcome {
+        Some(outcome) => select_winner_summary(outcome),
+        None => (ChainIndex(0), f64::NAN, f64::NAN),
+    };
 
     // Whole-fit backstop: the clean-evaluation winner across every surviving
     // chain has no finite log-likelihood, so every chain's final estimate
@@ -2840,7 +2886,7 @@ pub fn run_chains_with_per_chain_params(
         // starts can be evaluated and the perturbed swarm's estimates could
         // not.
         let start_loglik = best_start_loglik(config, per_chain_params).map_err(|(k, e)| format!(
-            "if2: every chain's final estimate has log-likelihood -inf (best = {best_loglik}), \
+            "if2: every chain's final estimate has no finite log-likelihood (best = {best_loglik}), \
              and the particle filter could not run at chain {}'s start with the {} particles of \
              the clean evaluation: {e}. The filter did not score that start, so this says \
              nothing about whether the data rule it out.",
@@ -2855,7 +2901,7 @@ pub fn run_chains_with_per_chain_params(
                 start_loglik, steps: steps.clone(),
             });
             return Err(format!(
-                "if2: every chain's final estimate has log-likelihood -inf (best = {best_loglik}), \
+                "if2: every chain's final estimate has no finite log-likelihood (best = {best_loglik}), \
                  but a chain's start scores {start_loglik:.1}: the start is feasible and the \
                  perturbed swarm is not, so the perturbation is too large. The steps at the \
                  start, in each parameter's transformed coordinate, were {}. Write a smaller step in z \
@@ -2873,6 +2919,8 @@ pub fn run_chains_with_per_chain_params(
              and parameter bounds.",
             config.n_chains, best_loglik));
     }
+    let loglik_eval_outcome = loglik_eval_outcome
+        .expect("finite best_loglik implies Some(loglik_eval_outcome)");
 
     // Report. `best_se` is derived locally; we log it here but don't
     // store it on `ChainResults` — readers that need it go to
@@ -3616,7 +3664,7 @@ fn parameter_traces_file(chain: ChainIndex) -> String {
 
 /// Write the run's `chain_evaluations.tsv` — the per-chain clean-eval
 /// score table. Schema:
-/// `chain\tloglik\tse\tess_mean\tess_min\tess_min_step\tn_neg_inf_incr\t<param_1>\t<param_2>\t…`
+/// `chain\tloglik\tse\treplicate_ess\tn_collapsed\tn_failed\tess_mean\tess_min\tess_min_step\tn_neg_inf_incr\t<param_1>\t<param_2>\t…`
 /// with one header line + N data rows (one per chain) in chain-id
 /// order. Each row reports the chain's IF2 final-iteration θ̂
 /// re-scored with M high-particle PF replicates and combined via the
@@ -3633,14 +3681,17 @@ pub fn write_clean_eval_tsv(
     use std::io::Write;
     let mut f: Vec<u8> = Vec::new();
     writeln!(f, "# {}", crate::version::VERSION_SHORT).unwrap();
-    write!(f, "chain\tloglik\tse\tess_mean\tess_min\tess_min_step\tn_neg_inf_incr").unwrap();
+    write!(f, "chain\tloglik\tse\treplicate_ess\tn_collapsed\tn_failed\tess_mean\tess_min\tess_min_step\tn_neg_inf_incr").unwrap();
     for spec in if2_params { write!(f, "\t{}", spec.name).unwrap(); }
     writeln!(f).unwrap();
     for s in &outcome.per_chain {
         let ess_min_step_str = s.filter_stats.ess_min_step
             .map(|i| i.to_string()).unwrap_or_else(|| "-1".into());
-        write!(f, "{}\t{:.6}\t{:.6}\t{:.2}\t{:.2}\t{}\t{}",
+        let rep_ess_str = s.replicate_ess
+            .map(|e| format!("{e:.2}")).unwrap_or_default();
+        write!(f, "{}\t{:.6}\t{:.6}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{}\t{}",
             s.chain_id, s.loglik, s.se,
+            rep_ess_str, s.n_collapsed, s.n_failed,
             s.filter_stats.ess_mean, s.filter_stats.ess_min,
             ess_min_step_str, s.filter_stats.n_neg_inf_increments).unwrap();
         for spec in if2_params {
@@ -4165,12 +4216,14 @@ mod tests {
                     chain_id: ChainIndex(0),
                     theta: vec![0.10, 0.20],
                     loglik: -100.0, se: 0.5,
+                    replicate_ess: Some(3.5), n_collapsed: 0, n_failed: 0,
                     filter_stats: FilterStats::failed(),
                 },
                 ChainScore {
                     chain_id: ChainIndex(1),
                     theta: vec![0.30, 0.40],
                     loglik: -50.0, se: 0.4,
+                    replicate_ess: Some(3.8), n_collapsed: 0, n_failed: 0,
                     filter_stats: FilterStats::failed(),
                 },
             ],
@@ -4193,7 +4246,7 @@ mod tests {
         let lines: Vec<&str> = content.lines().filter(|l| !l.starts_with('#')).collect();
         assert_eq!(lines.len(), 1 + 2, "1 header + 2 chain rows");
         assert_eq!(lines[0],
-            "chain\tloglik\tse\tess_mean\tess_min\tess_min_step\tn_neg_inf_incr\tbeta\tgamma");
+            "chain\tloglik\tse\treplicate_ess\tn_collapsed\tn_failed\tess_mean\tess_min\tess_min_step\tn_neg_inf_incr\tbeta\tgamma");
         assert!(lines[1].starts_with("0\t-100.000000\t0.500000"),
             "chain 0 prefix: {}", lines[1]);
         // Params use shortest round-trippable Display (gh#266), not fixed
@@ -4218,8 +4271,10 @@ mod tests {
         let outcome = LoglikEvalOutcome {
             per_chain: vec![
                 ChainScore { chain_id: ChainIndex(0), theta: vec![0.10], loglik: -100.0, se: 0.3,
+                    replicate_ess: None, n_collapsed: 0, n_failed: 0,
                     filter_stats: FilterStats::failed() },
                 ChainScore { chain_id: ChainIndex(1), theta: vec![0.42], loglik: -50.0, se: 0.2,
+                    replicate_ess: None, n_collapsed: 0, n_failed: 0,
                     filter_stats: FilterStats::failed() },
             ],
             overall_winner_idx: 1,
@@ -4334,6 +4389,7 @@ mod tests {
             per_chain: vec![
                 ChainScore { chain_id: ChainIndex(5), theta: vec![87.668938],
                     loglik: -6235.11, se: 2.19,
+                    replicate_ess: None, n_collapsed: 0, n_failed: 0,
                     filter_stats: FilterStats::failed() },
             ],
             overall_winner_idx: 0,
@@ -4436,9 +4492,11 @@ mod tests {
         let loglik_eval = LoglikEvalOutcome {
             per_chain: vec![
                 ChainScore { chain_id: ChainIndex(0), theta: vec![0.10, 0.20],
-                    loglik: -110.0, se: 0.5, filter_stats: FilterStats::failed() },
+                    loglik: -110.0, se: 0.5, replicate_ess: None, n_collapsed: 0, n_failed: 0,
+                    filter_stats: FilterStats::failed() },
                 ChainScore { chain_id: ChainIndex(1), theta: vec![0.31, 0.41],
-                    loglik: -49.0,  se: 0.4, filter_stats: FilterStats::failed() },
+                    loglik: -49.0,  se: 0.4, replicate_ess: None, n_collapsed: 0, n_failed: 0,
+                    filter_stats: FilterStats::failed() },
             ],
             overall_winner_idx: 1,
         };
@@ -4485,6 +4543,7 @@ mod tests {
         use crate::fit::loglik_eval::{ChainScore, LoglikEvalOutcome, FilterStats};
         let score = |chain_id: usize, loglik: f64| ChainScore {
             chain_id: ChainIndex(chain_id), theta: vec![0.1], loglik, se: 0.1,
+            replicate_ess: None, n_collapsed: 0, n_failed: 0,
             filter_stats: FilterStats::failed(),
         };
         let cr = ChainResults {

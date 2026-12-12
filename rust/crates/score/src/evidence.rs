@@ -190,10 +190,13 @@ pub fn within_noise(delta_nats: f64, se_nats: f64) -> bool {
 /// this scale. `mc_se_delta` is `√(mc_a² + mc_b²)`; conservative under
 /// common random numbers (shared seeds correlate the two errors, which
 /// shrinks the true SE of the difference). `None` (no replicates) does
-/// not gate.
+/// not gate. A non-finite `Some(mc)` (`NaN` or `+∞`, e.g., jackknife SE with
+/// fewer than two finite replicates) means filter precision is undefined, so
+/// the gate treats the difference as unresolvable (`true`) rather than
+/// claiming model evidence.
 pub fn within_filter_noise(delta_nats: f64, mc_se_delta: Option<f64>) -> bool {
     match mc_se_delta {
-        Some(mc) => mc.is_finite() && mc > 0.0 && delta_nats.abs() < 2.0 * mc,
+        Some(mc) => !mc.is_finite() || (mc > 0.0 && delta_nats.abs() < 2.0 * mc),
         None => false,
     }
 }
@@ -370,8 +373,8 @@ mod tests {
         assert_eq!(evidence_label(3.0, 0.5, None), "strong");
         // The pairwise gate takes precedence when both trip.
         assert_eq!(evidence_label(3.0, 2.0, Some(2.0)), "within_noise");
-        // Degenerate MC SE (NaN/0) does not gate.
-        assert!(!within_filter_noise(3.0, Some(f64::NAN)));
+        // Undefined MC SE (NaN) gates as unresolvable; zero MC SE (identical replicates) does not gate.
+        assert!(within_filter_noise(3.0, Some(f64::NAN)));
         assert!(!within_filter_noise(3.0, Some(0.0)));
     }
 
@@ -448,5 +451,20 @@ mod tests {
         // 3-nat gap (~13 dB) should be "strong" — a few nats of difference
         // on a weekly-obs fit is already beyond anecdotal.
         assert!(evidence_cell(3.0, 0.5, None).contains("strong"));
+    }
+
+    #[test]
+    fn within_filter_noise_treats_undefined_and_large_mc_se_as_unresolvable() {
+        // Undefined MC SE (NaN / +inf from jackknife with < 2 finite replicates)
+        // must never fall through to claiming overwhelming model evidence.
+        assert!(within_filter_noise(50.0, Some(f64::NAN)));
+        assert!(within_filter_noise(50.0, Some(f64::INFINITY)));
+        assert_eq!(evidence_label(50.0, 0.1, Some(f64::NAN)), "within_filter_noise");
+        assert!(evidence_cell(50.0, 0.1, Some(f64::NAN)).contains("within filter noise"));
+        // Very large finite MC SE also keeps the verdict within filter noise.
+        assert!(within_filter_noise(20.0, Some(15.0)));
+        assert_eq!(evidence_label(20.0, 0.1, Some(15.0)), "within_filter_noise");
+        // No replicates (`None`) does not gate.
+        assert!(!within_filter_noise(50.0, None));
     }
 }

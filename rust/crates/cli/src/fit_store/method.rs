@@ -66,9 +66,11 @@ impl From<config_v2::CombineMode> for Combine {
 }
 
 /// IF2's re-scoring of its candidate points with a larger filter, which sets
-/// the log-likelihood the run stores.
+/// the log-likelihood the run stores. Version 2: jackknife SE, zero-likelihood
+/// vs computational-failure semantics, and inconclusive gating on insufficient
+/// MC precision.
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "fit_loglik_eval", version = 1)]
+#[identity(tag = "fit_loglik_eval", version = 2)]
 pub(crate) struct LoglikEvalIdentity {
     pub n_particles: u64,
     pub n_replicates: u64,
@@ -85,9 +87,10 @@ pub(crate) struct GateIdentity {
 
 /// The post-fit dt-convergence check, whose result a run stores. A `None`
 /// field takes its value from the method's clean evaluation or the backend
-/// when the check runs.
+/// when the check runs. Version 2: jackknife SE, failure/collapse semantics,
+/// and `Inconclusive` verdict when MC precision is insufficient.
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "fit_dt_check", version = 1)]
+#[identity(tag = "fit_dt_check", version = 2)]
 pub(crate) struct DtCheckIdentity {
     pub enabled: bool,
     pub n_halvings: u64,

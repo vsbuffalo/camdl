@@ -269,54 +269,236 @@ pub fn sample_sd(xs: &[f64]) -> f64 {
     var.sqrt()
 }
 
-/// `logmeanexp` plus a delta-method standard error of the combined
-/// estimate. Returns `(log(mean(exp(xs))), SE)`.
+/// Numerically stable log-mean-exp: `log(M⁻¹ Σ exp(x_i))`.
 ///
-/// Derivation: with `Y = log(M⁻¹ Σ exp(X_i))` and `L_i = exp(X_i)`,
-/// `Y = log(L̄)`. By the delta method (d/dL log L = 1/L),
-/// `Var(Y) ≈ Var(L̄) / L̄² = Var(L_i) / (M · L̄²)`, so
-/// `SE(Y) = SD(L_i) / (L̄ · √M)`. Numerically stable form (max-shift):
-/// the `exp(m)` factor cancels between SD and L̄.
+/// Returns:
+/// - `NEG_INFINITY` for empty input or when every entry is `NEG_INFINITY`.
+/// - `NaN` if any entry is `NaN`.
+/// - `INFINITY` if any entry is `+∞` (and none is `NaN`).
+pub fn logmeanexp(xs: &[f64]) -> f64 {
+    if xs.is_empty() {
+        return f64::NEG_INFINITY;
+    }
+    if xs.iter().any(|x| x.is_nan()) {
+        return f64::NAN;
+    }
+    let m = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    if !m.is_finite() {
+        return m;
+    }
+    let mean_shifted = xs.iter().map(|&x| (x - m).exp()).sum::<f64>() / xs.len() as f64;
+    m + mean_shifted.ln()
+}
+
+/// Effective sample size of replicate likelihood weights `w_i = exp(x_i - m)`,
+/// matching `pomp::logmeanexp(x, ess = TRUE)` (Kish's `(Σ w_i)² / Σ w_i²`).
 ///
-/// This is the delta-method SE for log-mean-exp combining of replicate
-/// particle-filter log-likelihoods. pomp's `logmeanexp(x, se = TRUE)`
-/// (`R/logmeanexp.R` at commit e7be054) reports a different estimator, a
-/// jackknife: `(n−1)·sd(jk)/√n` over the leave-one-out values. The two agree
-/// when the replicates spread by much less than one log unit and differ
-/// otherwise. The naïve `sd(xs)/√M` is only correct for the
-/// *arithmetic* mean of the logs, not for log-of-arithmetic-mean of
-/// likelihoods, and departs from the delta-method SE, in a direction that
-/// depends on the replicates, whenever per-replicate variance is
-/// non-trivial.
+/// Lies in `[1, M]` whenever at least one entry is finite: `M` when every
+/// replicate agrees and `1` when one replicate carries all the likelihood
+/// weight (including when `M - 1` replicates are `-∞`). Returns `NaN` when the
+/// input is empty, contains `NaN`, or has no finite maximum (all `-∞` or any
+/// `+∞`).
+pub fn replicate_ess(xs: &[f64]) -> f64 {
+    if xs.is_empty() || xs.iter().any(|x| x.is_nan()) {
+        return f64::NAN;
+    }
+    let m = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    if !m.is_finite() {
+        return f64::NAN;
+    }
+    let mut sum_w = 0.0;
+    let mut sum_w2 = 0.0;
+    for &x in xs {
+        let w = (x - m).exp();
+        sum_w += w;
+        sum_w2 += w * w;
+    }
+    (sum_w * sum_w) / sum_w2
+}
+
+/// `logmeanexp` plus a leave-one-out jackknife standard error of the combined
+/// estimate, matching `pomp::logmeanexp(x, se = TRUE)`. Returns
+/// `(log(mean(exp(xs))), SE)`.
+///
+/// With `jk_k = logmeanexp(xs without k)` for `k = 0..M`,
+/// `SE = ((M - 1) / √M) · SD(jk_0, ..., jk_{M-1})`.
+///
+/// Why jackknife rather than the delta-method formula `SD(L_i) / (L̄ · √M)`:
+/// for any `M` non-negative likelihoods `L_i >= 0`, the sample coefficient of
+/// variation satisfies `SD(L) / L̄ <= √M`, which algebraically caps the
+/// delta-method SE at `1.0` regardless of `M` or how far apart the replicates
+/// lie. When one replicate carries nearly all likelihood weight (spread
+/// `>= 1` nat), the delta method compresses against `1.0` and hides extreme
+/// fragility, while the jackknife measures the actual leave-one-out drop. When
+/// per-replicate noise is small (`σ << 1`), both agree closely (`≈ σ / √M`).
+///
+/// Each leave-one-out value is computed directly with max-shift rather than by
+/// subtracting `exp(x_k - m)` from the full sum, avoiding catastrophic
+/// cancellation when `x_k` is the dominant replicate.
 ///
 /// Returns:
 /// - `(NEG_INFINITY, NaN)` for empty input.
-/// - `(value, 0.0)` for a single-element input.
-/// - `(value, NaN)` if the input contains NaN.
+/// - `(value, NaN)` for a single-element input (no variance estimate from one
+///   replicate).
+/// - `(NaN, NaN)` if the input contains `NaN`.
+/// - `(max, NaN)` when all entries are `-∞` or any entry is `+∞`.
+/// - `(value, NaN)` when `M >= 2` and fewer than two entries are finite
+///   (dropping the lone finite entry gives `-∞`, so the jackknife SE is
+///   undefined).
 pub fn logmeanexp_with_se(xs: &[f64]) -> (f64, f64) {
     if xs.is_empty() {
         return (f64::NEG_INFINITY, f64::NAN);
     }
-    if xs.len() == 1 {
-        return (xs[0], 0.0);
-    }
     if xs.iter().any(|x| x.is_nan()) {
         return (f64::NAN, f64::NAN);
     }
-    let m = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    if !m.is_finite() {
-        // All -inf, or +inf in input: SE is undefined.
-        return (m, f64::NAN);
+    if xs.len() == 1 {
+        return (xs[0], f64::NAN);
     }
-    let shifted: Vec<f64> = xs.iter().map(|x| (x - m).exp()).collect();
-    let mean_shifted: f64 = shifted.iter().sum::<f64>() / xs.len() as f64;
-    let logmeanexp_val = m + mean_shifted.ln();
-    // Delta-method SE on the log scale: SD(L_i) / (L̄ · √M). The
-    // exp(m) factor cancels between SD and L̄, so we compute SD on
-    // the shifted values directly.
-    let sd_shifted = sample_sd(&shifted);
-    let se = sd_shifted / (mean_shifted * (xs.len() as f64).sqrt());
-    (logmeanexp_val, se)
+    let val = logmeanexp(xs);
+    if !val.is_finite() {
+        return (val, f64::NAN);
+    }
+    let n = xs.len();
+    let mut jk = Vec::with_capacity(n);
+    let mut sub = Vec::with_capacity(n - 1);
+    for skip in 0..n {
+        sub.clear();
+        for (i, &x) in xs.iter().enumerate() {
+            if i != skip {
+                sub.push(x);
+            }
+        }
+        let loo = logmeanexp(&sub);
+        if !loo.is_finite() {
+            // Only one finite replicate: leaving it out yields -inf, so
+            // uncertainty cannot be estimated.
+            return (val, f64::NAN);
+        }
+        jk.push(loo);
+    }
+    let nf = n as f64;
+    let se = ((n - 1) as f64) * sample_sd(&jk) / nf.sqrt();
+    (val, se)
+}
+
+/// The outcome of a single particle-filter replicate.
+///
+/// Distinguishes a valid zero-likelihood realization (`Collapsed`, `L̂_i = 0`,
+/// genuine zero observation support) from a computational failure (`Failed`,
+/// heuristic early termination such as `PFDegenerate`, out-of-domain / NaN
+/// arguments, underflow, or runtime error).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReplicateOutcome {
+    /// Completed with a finite log-likelihood estimate.
+    Ok(f64),
+    /// Completed with genuine zero likelihood (`L̂_i = 0`, `log L̂_i = -∞`).
+    /// This is a valid realization of the unbiased likelihood estimator and
+    /// enters log-mean-exp with weight zero.
+    Collapsed,
+    /// Computational failure (heuristic abort, domain/NaN error, underflow, or
+    /// runtime error). Not a valid zero-likelihood realization.
+    Failed,
+}
+
+impl ReplicateOutcome {
+    /// Tabular status label written to `replicates.tsv` and `--replicates-out`.
+    pub fn status_str(self) -> &'static str {
+        match self {
+            ReplicateOutcome::Ok(_) => "ok",
+            ReplicateOutcome::Collapsed => "collapsed",
+            ReplicateOutcome::Failed => "failed",
+        }
+    }
+}
+
+/// Summary of `M` replicate particle-filter outcomes combined on the
+/// likelihood scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CombinedReplicates {
+    /// Combined log-likelihood (`logmeanexp`), `Some(-∞)` when every replicate
+    /// genuinely collapsed (`n_failed == 0 && n_ok == 0`), and `None` when any
+    /// replicate failed computationally or the input is empty.
+    pub loglik: Option<f64>,
+    /// Leave-one-out jackknife standard error of `loglik`; present iff
+    /// `n_failed == 0`, `M >= 2`, and at least two replicates are finite.
+    pub loglik_se: Option<f64>,
+    /// Sample standard deviation of the individual replicates' log-likelihoods;
+    /// present iff `n_failed == 0`, `n_collapsed == 0`, and `M >= 2`.
+    pub replicate_loglik_sd: Option<f64>,
+    /// Effective sample size of the replicate likelihood weights (`[1, M]`);
+    /// present iff `n_failed == 0`, `n_ok >= 1`, and `M >= 2`.
+    pub replicate_ess: Option<f64>,
+    pub n_ok: usize,
+    pub n_collapsed: usize,
+    pub n_failed: usize,
+}
+
+/// Combine replicate particle-filter outcomes on the likelihood scale.
+///
+/// - Any `ReplicateOutcome::Failed` (or non-finite `Ok`) invalidates the
+///   combined estimate (`loglik = None`), because the failed replicate's
+///   likelihood is unknown rather than zero.
+/// - `ReplicateOutcome::Collapsed` enters log-mean-exp as `-∞` (`L̂_i = 0`),
+///   so combining `M` replicates with at least one `Ok` still yields a finite
+///   unbiased-likelihood-scale estimate. When every replicate collapsed,
+///   `loglik = Some(-∞)`.
+pub fn combine_replicates(outcomes: &[ReplicateOutcome]) -> CombinedReplicates {
+    let mut n_ok = 0usize;
+    let mut n_collapsed = 0usize;
+    let mut n_failed = 0usize;
+    let mut xs = Vec::with_capacity(outcomes.len());
+    for &o in outcomes {
+        match o {
+            ReplicateOutcome::Ok(ll) if ll.is_finite() => {
+                n_ok += 1;
+                xs.push(ll);
+            }
+            ReplicateOutcome::Collapsed => {
+                n_collapsed += 1;
+                xs.push(f64::NEG_INFINITY);
+            }
+            ReplicateOutcome::Ok(_) | ReplicateOutcome::Failed => {
+                n_failed += 1;
+            }
+        }
+    }
+    if outcomes.is_empty() || n_failed > 0 {
+        return CombinedReplicates {
+            loglik: None,
+            loglik_se: None,
+            replicate_loglik_sd: None,
+            replicate_ess: None,
+            n_ok,
+            n_collapsed,
+            n_failed,
+        };
+    }
+    if n_ok == 0 {
+        return CombinedReplicates {
+            loglik: Some(f64::NEG_INFINITY),
+            loglik_se: None,
+            replicate_loglik_sd: None,
+            replicate_ess: None,
+            n_ok,
+            n_collapsed,
+            n_failed,
+        };
+    }
+    let m = xs.len();
+    let (ll, se) = logmeanexp_with_se(&xs);
+    let loglik_se = (m >= 2 && se.is_finite()).then_some(se);
+    let replicate_loglik_sd = (m >= 2 && n_collapsed == 0).then(|| sample_sd(&xs));
+    let replicate_ess = (m >= 2).then(|| replicate_ess(&xs)).filter(|e| e.is_finite());
+    CombinedReplicates {
+        loglik: Some(ll),
+        loglik_se,
+        replicate_loglik_sd,
+        replicate_ess,
+        n_ok,
+        n_collapsed,
+        n_failed,
+    }
 }
 
 #[cfg(test)]
@@ -491,56 +673,59 @@ mod tests {
 
     #[test]
     fn logmeanexp_with_se_known_two_replicate_case() {
-        // Two replicates ℓ = [-100, -98]. After max-shift (m = -98):
-        //   shifted = [exp(-2), 1] ≈ [0.13534, 1.0]
-        //   mean_shifted = 0.56767
-        //   logmeanexp = -98 + ln(0.56767) ≈ -98.5662
-        // SE = sd(shifted) / (mean_shifted * sqrt(M)).
+        // Two replicates ℓ = [-100, -98].
+        // Leave-one-out values are [-98, -100], sd = √2,
+        // jackknife SE = (2 - 1) * √2 / √2 = 1.0 = |x1 - x2| / 2.
         let xs = [-100.0, -98.0];
         let (val, se) = logmeanexp_with_se(&xs);
         let expected_val = -98.0 + ((1.0 + (-2f64).exp()) / 2.0).ln();
-        assert!((val - expected_val).abs() < 1e-9);
+        assert!((val - expected_val).abs() < 1e-12);
+        assert!((se - 1.0).abs() < 1e-12, "got {se}, expected 1.0");
+    }
 
-        let m = -98.0_f64;
-        let shifted = [(-100.0_f64 - m).exp(), (-98.0_f64 - m).exp()];
-        let mean_shifted: f64 = (shifted[0] + shifted[1]) / 2.0;
-        let sd_shifted = sample_sd(&shifted);
-        let expected_se = sd_shifted / (mean_shifted * 2f64.sqrt());
-        assert!((se - expected_se).abs() < 1e-9, "got {}, expected {}", se, expected_se);
+    #[test]
+    fn logmeanexp_with_se_matches_pomp_four_replicate_oracle() {
+        // London measles 4-replicate example compared against pomp::logmeanexp(x, se=TRUE, ess=TRUE).
+        let xs = [-2981.9086, -2985.4230, -2987.6735, -2979.9767];
+        let (val, se) = logmeanexp_with_se(&xs);
+        assert!((val - (-2981.223546)).abs() < 1e-5, "val={val}");
+        assert!((se - 1.497461).abs() < 1e-5, "se={se}");
+        let ess = replicate_ess(&xs);
+        assert!((ess - 1.294477).abs() < 1e-5, "ess={ess}");
+    }
+
+    #[test]
+    fn logmeanexp_with_se_has_no_unit_ceiling_when_one_replicate_dominates() {
+        // Delta-method SE is algebraically bounded by 1.0 regardless of spread.
+        // Jackknife must reflect the actual drop when the dominant replicate is removed.
+        let xs = [0.0, -100.0, -100.0, -100.0];
+        let (_, se) = logmeanexp_with_se(&xs);
+        assert!(se > 70.0 && (se - 74.1760).abs() < 1e-3, "got {se}");
     }
 
     #[test]
     fn logmeanexp_with_se_matches_naive_in_small_variance_limit() {
-        // When per-rep variance is small (σ ≪ 1 nat), the delta-method
-        // SE of logmeanexp converges to sd(x)/√M to first order. This is
-        // the regime users typically have post-IF2 (per-rep PF noise of
-        // a fraction of a nat). The two SEs should agree closely.
+        // When per-rep variance is small (σ ≪ 1 nat), jackknife SE of
+        // logmeanexp converges to sd(x)/√M to first order.
         let xs = [-100.0, -100.05, -99.95, -100.0, -100.0];
         let (_, se) = logmeanexp_with_se(&xs);
         let naive = sample_sd(&xs) / (xs.len() as f64).sqrt();
         let rel_diff = (se - naive).abs() / naive;
         assert!(rel_diff < 0.05,
-            "delta-method SE ({}) and naïve SE ({}) should agree within 5% \
+            "jackknife SE ({}) and naïve SE ({}) should agree within 5% \
              in small-variance regime (rel diff {})",
             se, naive, rel_diff);
     }
 
     #[test]
     fn logmeanexp_with_se_diverges_from_naive_when_variance_large() {
-        // When per-rep variance is non-trivial (≥ 1 nat), the delta-
-        // method SE diverges from sd(x)/√M. Direction is regime-
-        // dependent (smaller for samples where a few replicates dominate
-        // L̄; larger in symmetric-lognormal regimes). The point is that
-        // the two formulas are not interchangeable — using sd(x)/√M as
-        // the SE of logmeanexp is wrong outside the small-variance
-        // limit. Asserting they disagree by > 5% catches a fall-back to the
-        // naive formula.
+        // Outside the small-variance regime, jackknife SE differs from sd(x)/√M.
         let xs = [-105.0, -100.0, -95.0];
         let (_, se) = logmeanexp_with_se(&xs);
         let naive = sample_sd(&xs) / (xs.len() as f64).sqrt();
         let rel_diff = (se - naive).abs() / naive;
         assert!(rel_diff > 0.05,
-            "delta-method SE ({}) and naïve SE ({}) should disagree noticeably \
+            "jackknife SE ({}) and naïve SE ({}) should disagree noticeably \
              outside the small-variance regime (rel diff {})",
             se, naive, rel_diff);
     }
@@ -551,10 +736,10 @@ mod tests {
         let (v, s) = logmeanexp_with_se(&[]);
         assert!(v.is_infinite() && v.is_sign_negative());
         assert!(s.is_nan());
-        // Single-element input: SE is exactly 0.
+        // Single-element input: value is preserved, SE is NaN (cannot estimate variance from 1 rep).
         let (v, s) = logmeanexp_with_se(&[5.0]);
         assert!((v - 5.0).abs() < 1e-12);
-        assert!(s.abs() < 1e-12);
+        assert!(s.is_nan());
         // NaN propagates to both fields.
         let (v, s) = logmeanexp_with_se(&[f64::NAN, 0.0]);
         assert!(v.is_nan() && s.is_nan());
@@ -562,5 +747,62 @@ mod tests {
         let (v, s) = logmeanexp_with_se(&[f64::NEG_INFINITY, f64::NEG_INFINITY]);
         assert!(v.is_infinite() && v.is_sign_negative());
         assert!(s.is_nan());
+        // Three finite + one -inf: logmeanexp and jackknife SE are both finite.
+        let (v, s) = logmeanexp_with_se(&[-100.0, -100.0, -100.0, f64::NEG_INFINITY]);
+        assert!((v - (-100.0 + 0.75_f64.ln())).abs() < 1e-12, "v={v}");
+        assert!((s - 0.3041).abs() < 1e-3, "s={s}");
+        // One finite + three -inf: logmeanexp is finite, jackknife SE is NaN.
+        let (v, s) = logmeanexp_with_se(&[-100.0, f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY]);
+        assert!((v - (-100.0 + 0.25_f64.ln())).abs() < 1e-12, "v={v}");
+        assert!(s.is_nan(), "1 finite replicate gives undefined SE, got {s}");
+    }
+
+    #[test]
+    fn replicate_ess_properties() {
+        assert!((replicate_ess(&[-10.0, -10.0, -10.0, -10.0]) - 4.0).abs() < 1e-12);
+        assert!((replicate_ess(&[-10.0, f64::NEG_INFINITY, f64::NEG_INFINITY]) - 1.0).abs() < 1e-12);
+        assert!((replicate_ess(&[-10.0, -10.0, f64::NEG_INFINITY]) - 2.0).abs() < 1e-12);
+        assert!(replicate_ess(&[]).is_nan());
+        assert!(replicate_ess(&[f64::NEG_INFINITY, f64::NEG_INFINITY]).is_nan());
+        assert!(replicate_ess(&[f64::NAN, -1.0]).is_nan());
+    }
+
+    #[test]
+    fn combine_replicates_distinguishes_collapsed_from_failed() {
+        use ReplicateOutcome::*;
+        // All finite: loglik, SE, replicate SD, and ESS all present.
+        let all_ok = combine_replicates(&[Ok(-100.0), Ok(-98.0)]);
+        assert_eq!((all_ok.n_ok, all_ok.n_collapsed, all_ok.n_failed), (2, 0, 0));
+        assert!(all_ok.loglik.unwrap().is_finite());
+        assert!((all_ok.loglik_se.unwrap() - 1.0).abs() < 1e-12);
+        assert!(all_ok.replicate_loglik_sd.unwrap().is_finite());
+        assert!(all_ok.replicate_ess.unwrap() > 1.0 && all_ok.replicate_ess.unwrap() < 2.0);
+
+        // 3 finite + 1 collapsed (valid zero likelihood): finite loglik, finite SE, no replicate SD, ESS = 3.
+        let mixed = combine_replicates(&[Ok(-100.0), Ok(-100.0), Ok(-100.0), Collapsed]);
+        assert_eq!((mixed.n_ok, mixed.n_collapsed, mixed.n_failed), (3, 1, 0));
+        assert!((mixed.loglik.unwrap() - (-100.0 + 0.75_f64.ln())).abs() < 1e-12);
+        assert!(mixed.loglik_se.unwrap().is_finite());
+        assert_eq!(mixed.replicate_loglik_sd, None);
+        assert!((mixed.replicate_ess.unwrap() - 3.0).abs() < 1e-12);
+
+        // 1 finite + 3 collapsed: finite loglik, undefined SE (None), ESS = 1.
+        let one_ok = combine_replicates(&[Ok(-100.0), Collapsed, Collapsed, Collapsed]);
+        assert_eq!((one_ok.n_ok, one_ok.n_collapsed, one_ok.n_failed), (1, 3, 0));
+        assert!((one_ok.loglik.unwrap() - (-100.0 + 0.25_f64.ln())).abs() < 1e-12);
+        assert_eq!(one_ok.loglik_se, None);
+        assert_eq!(one_ok.replicate_loglik_sd, None);
+        assert!((one_ok.replicate_ess.unwrap() - 1.0).abs() < 1e-12);
+
+        // All collapsed: loglik = Some(-inf), no SE/SD/ESS.
+        let all_col = combine_replicates(&[Collapsed, Collapsed]);
+        assert_eq!(all_col.loglik, Some(f64::NEG_INFINITY));
+        assert_eq!((all_col.loglik_se, all_col.replicate_loglik_sd, all_col.replicate_ess), (None, None, None));
+
+        // Any computational failure invalidates the combined estimate.
+        let with_fail = combine_replicates(&[Ok(-100.0), Ok(-98.0), Failed]);
+        assert_eq!((with_fail.n_ok, with_fail.n_collapsed, with_fail.n_failed), (2, 0, 1));
+        assert_eq!(with_fail.loglik, None);
+        assert_eq!((with_fail.loglik_se, with_fail.replicate_loglik_sd, with_fail.replicate_ess), (None, None, None));
     }
 }

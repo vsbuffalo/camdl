@@ -143,11 +143,14 @@ pub enum ScoutGateVerdict {
         agreement: Option<super::chain_diagnostics::ChainLoglikAgreement>,
     },
     /// No Â failed, but these parameters' Â is not finite (their
-    /// within-chain variance collapsed), so the Â leg is incomplete. The
-    /// decibans leg does not stand in for it: chains spread along a ridge can
-    /// agree in log-likelihood while disagreeing in θ. Or the run lost
-    /// started chains, so both legs judged the survivors only. Not a pass.
-    Incomplete { params: Vec<String>, lost_chains: Option<LostChains> },
+    /// within-chain variance collapsed), or the run lost started chains, or
+    /// the clean-eval Monte Carlo precision was undefined / too noisy to
+    /// resolve `gate.decibans_thresh`. Not a pass.
+    Incomplete {
+        params: Vec<String>,
+        lost_chains: Option<LostChains>,
+        mc_precision_insufficient: Option<DecibansLeg>,
+    },
 }
 
 /// The per-chain clean-eval logliks behind a `DecibansSpread` refusal.
@@ -246,18 +249,45 @@ impl LostChains {
     }
 }
 
+/// Verdict of the inter-chain clean-eval decibans leg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecibansVerdict {
+    /// Clean-eval precision is sufficient to resolve `decibans_thresh` and the
+    /// inter-chain spread is below it.
+    Pass,
+    /// Inter-chain spread reaches or exceeds the SE-aware threshold: chains
+    /// landed in different basins.
+    Fail,
+    /// Clean-eval Monte Carlo precision is undefined (`NaN`/`inf` SE) or too
+    /// noisy (`8 · σ_max · NATS_TO_DB > decibans_thresh`) to resolve a spread
+    /// at the configured threshold. Not a pass and not a confirmed basin split.
+    Inconclusive,
+}
+
 /// The inter-chain clean-eval spread against its SE-aware floor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DecibansLeg {
     pub delta_db: f64,
-    /// `max(gate.decibans_thresh, 8 · max(SE) · NATS_TO_DB)`.
+    /// `max(gate.decibans_thresh, 8 · max(SE) · NATS_TO_DB)`, or `NaN` when
+    /// any chain's clean-eval SE is undefined.
     pub threshold_db: f64,
+    /// Configured decibans threshold before the SE floor.
+    pub decibans_thresh: f64,
     pub sigma_max: f64,
+    pub verdict: DecibansVerdict,
 }
 
 impl DecibansLeg {
     pub fn passes(&self) -> bool {
-        self.delta_db < self.threshold_db
+        self.verdict == DecibansVerdict::Pass
+    }
+
+    pub fn fails(&self) -> bool {
+        self.verdict == DecibansVerdict::Fail
+    }
+
+    pub fn is_inconclusive(&self) -> bool {
+        self.verdict == DecibansVerdict::Inconclusive
     }
 }
 
@@ -294,10 +324,16 @@ impl If2Assessment {
             && self.lost_chains.is_none()
     }
 
-    /// No finite Â failed, but some required Â is unavailable, or the run
-    /// lost started chains: the verdict is incomplete, which is not a pass.
+    /// No finite Â failed and the decibans leg did not fail, but some required
+    /// Â is unavailable, or the run lost started chains, or clean-eval MC
+    /// precision was insufficient to certify the decibans leg: the verdict is
+    /// incomplete, which is not a pass.
     pub fn is_incomplete(&self) -> bool {
-        self.a_passes() && (!self.unavailable.is_empty() || self.lost_chains.is_some())
+        self.a_passes()
+            && !self.spread.is_some_and(|leg| leg.fails())
+            && (!self.unavailable.is_empty()
+                || self.lost_chains.is_some()
+                || self.spread.is_some_and(|leg| leg.is_inconclusive()))
     }
 
     /// The compound verdict: every started chain finished, every required Â
@@ -348,13 +384,47 @@ pub fn assess_if2(state: &If2Record, gate: &GateConfig) -> If2Assessment {
     let spread = (state.chain_eval_logliks.len() >= 2
         && state.chain_eval_ses.len() == state.chain_eval_logliks.len())
     .then(|| {
+        let any_nan_ll = state.chain_eval_logliks.iter().any(|x| x.is_nan());
+        let any_bad_se = state.chain_eval_ses.iter().any(|s| !s.is_finite() || *s < 0.0);
         let hi = state.chain_eval_logliks.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
         let lo = state.chain_eval_logliks.iter().cloned().fold(f64::INFINITY, f64::min);
-        let sigma_max = state.chain_eval_ses.iter().cloned().fold(0.0_f64, f64::max);
+        let delta_db = if any_nan_ll { f64::NAN } else { (hi - lo) * NATS_TO_DB };
+        let sigma_max = if any_bad_se {
+            f64::NAN
+        } else {
+            state.chain_eval_ses.iter().cloned().fold(0.0_f64, f64::max)
+        };
+        let se_floor_db = if sigma_max.is_finite() {
+            8.0 * sigma_max * NATS_TO_DB
+        } else {
+            f64::NAN
+        };
+        let threshold_db = if se_floor_db.is_finite() {
+            gate.decibans_thresh.max(se_floor_db)
+        } else {
+            f64::NAN
+        };
+        let verdict = if delta_db.is_infinite() && delta_db.is_sign_positive() {
+            // At least one chain scored finite while another collapsed to -inf.
+            DecibansVerdict::Fail
+        } else if !delta_db.is_finite() || !se_floor_db.is_finite() {
+            // Undefined loglik (NaN or all -inf) or undefined SE (NaN/+inf).
+            DecibansVerdict::Inconclusive
+        } else if delta_db >= threshold_db {
+            DecibansVerdict::Fail
+        } else if se_floor_db > gate.decibans_thresh {
+            // MC noise floor exceeded the configured threshold, so a spread
+            // below 8·σ_max cannot prove agreement within `decibans_thresh`.
+            DecibansVerdict::Inconclusive
+        } else {
+            DecibansVerdict::Pass
+        };
         DecibansLeg {
-            delta_db: (hi - lo) * NATS_TO_DB,
-            threshold_db: gate.decibans_thresh.max(8.0 * sigma_max * NATS_TO_DB),
+            delta_db,
+            threshold_db,
+            decibans_thresh: gate.decibans_thresh,
             sigma_max,
+            verdict,
         }
     });
     If2Assessment {
@@ -391,7 +461,11 @@ pub fn check_scout_convergence(scout: &FitState, gate: &GateConfig) -> ScoutGate
     if scout.tail_chain_agreement.is_empty() {
         return match lost_chains {
             None => ScoutGateVerdict::Ok,
-            Some(_) => ScoutGateVerdict::Incomplete { params: Vec::new(), lost_chains },
+            Some(_) => ScoutGateVerdict::Incomplete {
+                params: Vec::new(),
+                lost_chains,
+                mc_precision_insufficient: None,
+            },
         };
     }
     let assessed = assess_if2(&If2Record::from_state(scout), gate);
@@ -430,7 +504,7 @@ pub fn check_scout_convergence(scout: &FitState, gate: &GateConfig) -> ScoutGate
     // needed to measure the spread, so their absence does not skip the check;
     // it only stops the refusal naming chains.
     if let Some(leg) = assessed.spread {
-        if !leg.passes() {
+        if leg.fails() {
             return ScoutGateVerdict::DecibansSpread {
                 delta_db: leg.delta_db,
                 threshold_db: leg.threshold_db,
@@ -454,6 +528,7 @@ pub fn check_scout_convergence(scout: &FitState, gate: &GateConfig) -> ScoutGate
         return ScoutGateVerdict::Incomplete {
             params: assessed.unavailable,
             lost_chains: assessed.lost_chains,
+            mc_precision_insufficient: assessed.spread.filter(|l| l.is_inconclusive()),
         };
     }
 
@@ -743,7 +818,7 @@ pub fn source_verdict(leaf: &Path, handle: &str) -> Result<Option<String>, Strin
                 } => Some(lost_note(format_decibans_spread_verdict(
                     delta_db, threshold_db, sigma_max, &chain_logliks, agreement.as_ref(),
                 ))),
-                ScoutGateVerdict::Incomplete { params, lost_chains } => {
+                ScoutGateVerdict::Incomplete { params, lost_chains, mc_precision_insufficient } => {
                     let mut why: Vec<String> = Vec::new();
                     if let Some(lost) = lost_chains {
                         why.push(lost.describe());
@@ -756,14 +831,40 @@ pub fn source_verdict(leaf: &Path, handle: &str) -> Result<Option<String>, Strin
                              while disagreeing in θ",
                             params.join(", ")));
                     }
+                    if let Some(leg) = mc_precision_insufficient {
+                        if !leg.sigma_max.is_finite() {
+                            why.push(format!(
+                                "clean-eval Monte Carlo standard error is undefined (cannot \
+                                 verify inter-chain agreement against decibans_thresh = {:.1} dB)",
+                                leg.decibans_thresh));
+                        } else {
+                            why.push(format!(
+                                "clean-eval Monte Carlo noise floor 8·σ_max·NATS_TO_DB = {:.1} dB \
+                                 (σ_max = {:.2} nats) exceeds decibans_thresh = {:.1} dB \
+                                 (observed Δℓ = {:.1} dB), so inter-chain agreement cannot be \
+                                 certified",
+                                8.0 * leg.sigma_max * NATS_TO_DB,
+                                leg.sigma_max,
+                                leg.decibans_thresh,
+                                leg.delta_db));
+                        }
+                    }
                     let mut msg = format!(
                         "its convergence verdict is incomplete: {}.", why.join("; and "));
                     if lost_chains.is_some() {
                         msg.push_str(
                             "\n\n  Re-run the source fit so that every chain finishes (more \
                              particles, or narrower bounds that keep the starts where the \
-                             filter can follow the data).\n\n  \
-                             To start from it anyway, re-run with \
+                             filter can follow the data).");
+                    }
+                    if mc_precision_insufficient.is_some() {
+                        msg.push_str(
+                            "\n\n  Raise [method.loglik_eval] n_particles or n_replicates so \
+                             clean-eval precision can resolve decibans_thresh.");
+                    }
+                    if lost_chains.is_some() || mc_precision_insufficient.is_some() {
+                        msg.push_str(
+                            "\n\n  To start from it anyway, re-run with \
                              --allow-nonconverged-source");
                     }
                     Some(msg)
@@ -1058,12 +1159,12 @@ mod tests {
         check_source_converged(&leaf, "@old", false).expect("the tagged source is converged");
         let path = leaf.join("fit_state.toml");
         let text = std::fs::read_to_string(&path).unwrap()
-            .replace("schema = \"camdl.fit-state/1\"\n", "");
+            .replace("schema = \"camdl.fit-state/2\"\n", "");
         std::fs::write(&path, text).unwrap();
         for allow in [false, true] {
             let err = check_source_converged(&leaf, "@old", allow)
                 .expect_err("an untagged source is refused");
-            assert!(err.contains("@old") && err.contains("no schema tag, before camdl.fit-state/1"), "{err}");
+            assert!(err.contains("@old") && err.contains("no schema tag, before camdl.fit-state/2"), "{err}");
         }
         std::fs::remove_dir_all(&leaf).ok();
     }
@@ -1081,7 +1182,7 @@ mod tests {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap().as_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("fit_state.toml"), r#"schema = "camdl.fit-state/1"
+        std::fs::write(dir.join("fit_state.toml"), r#"schema = "camdl.fit-state/2"
 method = "nl-sbplx"
 seed = 1
 timestamp = "2026-10-29T00:00:00Z"
@@ -1314,11 +1415,12 @@ decibans_failed = true
         }
     }
 
-    /// SE-aware floor, large SE: the SE term pushes the threshold above the
-    /// user-configured floor (8·5·NATS_TO_DB ≈ 173.7 dB), so a 100 dB spread
-    /// passes.
+    /// Large SE pushing `8·σ_max·NATS_TO_DB` above `decibans_thresh` (here
+    /// 173.7 dB > 30 dB) must yield `Incomplete` (insufficient MC precision),
+    /// NOT automatic agreement (`Ok`), even when the observed spread (100 dB)
+    /// is below the inflated 8·σ_max floor.
     #[test]
-    fn decibans_spread_passes_when_se_aware_floor_dominates() {
+    fn decibans_spread_is_incomplete_when_se_floor_drowns_out_threshold() {
         let mut s = make_state(
             &[("beta", 1.001)],
             &[],
@@ -1327,13 +1429,40 @@ decibans_failed = true
         );
         s.chain_eval_logliks = vec![-60.0, -60.0 - 100.0 / NATS_TO_DB];
         s.chain_eval_ids = vec![ChainIndex(0), ChainIndex(1)];
-        s.chain_eval_ses = vec![5.0, 5.0];   // 8·5·NATS_TO_DB ≈ 173.7 dB
+        s.chain_eval_ses = vec![5.0, 5.0];   // 8·5·NATS_TO_DB ≈ 173.7 dB > 30 dB
 
         let gate = GateConfig { a_thresh: 1.10, decibans_thresh: 30.0 };
         match check_scout_convergence(&s, &gate) {
-            ScoutGateVerdict::Ok => (),
-            other => panic!("expected Ok (SE-aware floor dominates), got {:?}", other),
+            ScoutGateVerdict::Incomplete { mc_precision_insufficient: Some(leg), .. } => {
+                assert!(leg.is_inconclusive());
+                assert!((leg.sigma_max - 5.0).abs() < 1e-12);
+            }
+            other => panic!("expected Incomplete(mc_precision_insufficient), got {:?}", other),
         }
+
+        // Undefined SE (NaN or +inf from jackknife with <2 finite replicates)
+        // must also yield Incomplete, never Ok.
+        for bad_se in [f64::NAN, f64::INFINITY] {
+            let mut u = make_state(&[("beta", 1.001)], &[], &[-60.0, -60.0], -60.0);
+            u.chain_eval_logliks = vec![-60.0, -60.1];
+            u.chain_eval_ids = vec![ChainIndex(0), ChainIndex(1)];
+            u.chain_eval_ses = vec![0.2, bad_se];
+            assert!(
+                matches!(
+                    check_scout_convergence(&u, &gate),
+                    ScoutGateVerdict::Incomplete { mc_precision_insufficient: Some(_), .. }
+                ),
+                "bad_se={bad_se} must be Incomplete, not Ok"
+            );
+        }
+
+        // If the observed spread STILL exceeds the inflated 8·σ_max floor
+        // (here 250 dB > 173.7 dB), it is a confirmed DecibansSpread failure.
+        let mut huge = make_state(&[("beta", 1.001)], &[], &[-60.0, -60.0], -60.0);
+        huge.chain_eval_logliks = vec![-60.0, -60.0 - 250.0 / NATS_TO_DB];
+        huge.chain_eval_ids = vec![ChainIndex(0), ChainIndex(1)];
+        huge.chain_eval_ses = vec![5.0, 5.0];
+        assert!(matches!(check_scout_convergence(&huge, &gate), ScoutGateVerdict::DecibansSpread { .. }));
     }
 
     /// When the clean-eval fields are absent the decibans check is skipped

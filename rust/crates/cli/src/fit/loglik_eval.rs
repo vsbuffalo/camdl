@@ -4,8 +4,8 @@
 //! the IF2 estimator coef(mif2_out) in pomp's terminology — is
 //! re-scored with `M` independent high-particle particle-filter
 //! replicates and combined via logmeanexp on the likelihood scale.
-//! The delta-method standard error of the combined estimator is
-//! reported alongside.
+//! The jackknife standard error of the combined estimator is
+//! reported alongside (matching `pomp::logmeanexp(..., se = TRUE)`).
 //!
 //! This matches pomp's documented post-mif2 workflow (King, Ionides
 //! & Bretó; Ionides, Nguyen, Atchadé, Stoev & King 2015 PNAS,
@@ -164,10 +164,21 @@ pub struct ChainScore {
     /// matches pomp); `mean` (arithmetic mean of logs) when configured.
     pub loglik: f64,
     /// Standard error of the combined estimator. For `LogMeanExp`,
-    /// the delta-method SE on the log scale (`SD(L_i) / (L̄ √M)`,
-    /// matches pomp's `pfilter` reporting). For `Mean`, the standard
-    /// arithmetic-mean SE (`sd(per_rep) / √M`).
+    /// the leave-one-out jackknife SE on the log scale (matches
+    /// `pomp::logmeanexp(x, se = TRUE)`). For `Mean`, the standard
+    /// arithmetic-mean SE (`sd(per_rep) / √M`). `NaN` when fewer than
+    /// two finite replicates exist or when any replicate failed.
     pub se: f64,
+    /// Effective sample size of the replicate likelihood weights (`[1, M]`),
+    /// `None` under `Mean` combine or when undefined.
+    pub replicate_ess: Option<f64>,
+    /// Replicates that completed with genuine zero observation weight
+    /// (`L̂_i = 0`, valid realization included in log-mean-exp).
+    pub n_collapsed: usize,
+    /// Replicates that suffered a computational failure (heuristic early abort
+    /// such as `PFDegenerate`, out-of-domain / NaN arguments, or runtime
+    /// error). Any failed replicate invalidates the combined score.
+    pub n_failed: usize,
     /// Filter-health summary aggregated over the M replicates.
     pub filter_stats: FilterStats,
 }
@@ -182,66 +193,116 @@ pub struct LoglikEvalOutcome {
     pub overall_winner_idx: usize,
 }
 
+/// Failure modes of [`run_loglik_eval`] / [`run_loglik_eval_with_outcomes`].
+///
+/// Distinguishes non-structural failure of every chain (e.g. every chain hit
+/// `PFDegenerate`, leaving every combined loglik `NaN`) from structural filter
+/// errors (such as `PFIterationBudget`) or invalid inputs, so callers like the
+/// IF2 driver can run their whole-fit start-feasibility backstop in the first
+/// case while immediately aborting in the second.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoglikEvalError {
+    /// Every chain produced a `NaN` combined log-likelihood.
+    AllChainsUnscored,
+    /// A structural filter error or invalid precondition.
+    Fatal(String),
+}
+
+impl std::fmt::Display for LoglikEvalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AllChainsUnscored => {
+                f.write_str("run_loglik_eval: every chain produced NaN loglik")
+            }
+            Self::Fatal(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for LoglikEvalError {}
+
 // ──────────────────────────────────────────────────────────────────────
 // Production entry point
 // ──────────────────────────────────────────────────────────────────────
 
 /// Production entry point: clean-evaluate every chain's IF2
-/// final-iteration mean using `runner::run_quick_pfilter_full` as the
-/// scorer (returns loglik + filter stats so we can surface ESS-at-θ̂).
+/// final-iteration mean using `runner::run_quick_pfilter_outcome_with_dt`
+/// so genuine zero-likelihood collapses (`Collapsed`) are distinguished from
+/// computational failures (`Failed`, e.g., `PFDegenerate`).
 pub fn run_loglik_eval(
     run_config: &FitRunConfig,
     results: &[(usize, IF2Result)],
     cfg: &LoglikEvalConfig,
     seed: u64,
-) -> Result<LoglikEvalOutcome, String> {
-    run_loglik_eval_with_scorer(
+) -> Result<LoglikEvalOutcome, LoglikEvalError> {
+    run_loglik_eval_with_outcomes(
         results,
         cfg,
         seed,
         |theta, n_particles, pf_seed| {
-            // A failed evaluation that is not structural scores −∞; a
-            // structural error (the model or its configuration cannot run)
-            // aborts the clean-eval rather than reporting a degenerate
-            // loglik at θ̂.
-            runner::ruled_out_or_surface(
-                runner::run_quick_pfilter_full(run_config, theta, n_particles, pf_seed))
+            runner::run_quick_pfilter_outcome_with_dt(run_config, theta, n_particles, None, pf_seed)
                 .map_err(|e| format!("loglik-eval: structural error at θ̂: {}", e))
         },
     )
 }
 
-/// Test-friendly inner core. `scorer(theta, n_particles, seed) ->
-/// (ll, FilterStats)` is called `n_chains × n_replicates` times.
-///
-/// Seed scheme: `pf_seed = seed + chain_id*10_000 + rep_k`. A replicate
-/// count of 10_000 or more would alias into the next chain's seed range;
-/// nothing here refuses one.
+/// Test-friendly inner core taking raw `(ll, FilterStats)` from a synthetic
+/// scorer (finite values map to `Ok`, `-∞` to `Collapsed`, `NaN`/`+∞` to
+/// `Failed`).
 pub fn run_loglik_eval_with_scorer<F>(
     results: &[(usize, IF2Result)],
     cfg: &LoglikEvalConfig,
     seed: u64,
     scorer: F,
-) -> Result<LoglikEvalOutcome, String>
+) -> Result<LoglikEvalOutcome, LoglikEvalError>
 where
     F: Fn(&[f64], usize, u64) -> Result<(f64, FilterStats), String>,
 {
+    run_loglik_eval_with_outcomes(results, cfg, seed, |theta, n_particles, pf_seed| {
+        let (ll, stats) = scorer(theta, n_particles, pf_seed)?;
+        let outcome = if ll.is_finite() {
+            numerics::ReplicateOutcome::Ok(ll)
+        } else if ll == f64::NEG_INFINITY {
+            numerics::ReplicateOutcome::Collapsed
+        } else {
+            numerics::ReplicateOutcome::Failed
+        };
+        Ok((outcome, stats))
+    })
+}
+
+/// Core driver taking classified `(ReplicateOutcome, FilterStats)` per
+/// replicate. `scorer(theta, n_particles, seed)` is called
+/// `n_chains × n_replicates` times.
+///
+/// Seed scheme: `pf_seed = seed + chain_id*10_000 + rep_k`. A replicate
+/// count of 10_000 or more would alias into the next chain's seed range;
+/// nothing here refuses one.
+pub fn run_loglik_eval_with_outcomes<F>(
+    results: &[(usize, IF2Result)],
+    cfg: &LoglikEvalConfig,
+    seed: u64,
+    scorer: F,
+) -> Result<LoglikEvalOutcome, LoglikEvalError>
+where
+    F: Fn(&[f64], usize, u64) -> Result<(numerics::ReplicateOutcome, FilterStats), String>,
+{
     if results.is_empty() {
-        return Err("run_loglik_eval: no chain results to score".into());
+        return Err(LoglikEvalError::Fatal("run_loglik_eval: no chain results to score".into()));
     }
     if cfg.n_replicates == 0 {
-        return Err("run_loglik_eval: n_replicates must be ≥ 1".into());
+        return Err(LoglikEvalError::Fatal("run_loglik_eval: n_replicates must be ≥ 1".into()));
     }
     if cfg.n_particles == 0 {
-        return Err("run_loglik_eval: n_particles must be ≥ 1".into());
+        return Err(LoglikEvalError::Fatal("run_loglik_eval: n_particles must be ≥ 1".into()));
     }
 
     let mut per_chain: Vec<ChainScore> = Vec::with_capacity(results.len());
 
     for (chain_id, if2) in results.iter() {
         if if2.iterations.is_empty() {
-            return Err(format!(
-                "run_loglik_eval: chain {} has no IF2 iterations", ChainIndex(*chain_id)));
+            return Err(LoglikEvalError::Fatal(format!(
+                "run_loglik_eval: chain {} has no IF2 iterations", ChainIndex(*chain_id))));
         }
         // The IF2 estimator: final-iteration parameter means.
         // Matches pomp's coef(mif2_out).
@@ -253,11 +314,13 @@ where
             let pf_seed = seed
                 .wrapping_add((*chain_id as u64).wrapping_mul(10_000))
                 .wrapping_add(k as u64);
-            let (ll, stats) = scorer(&theta, cfg.n_particles, pf_seed)?;
-            per_rep.push(ll);
+            let (outcome, stats) = scorer(&theta, cfg.n_particles, pf_seed)
+                .map_err(LoglikEvalError::Fatal)?;
+            per_rep.push(outcome);
             per_rep_stats.push(stats);
         }
-        let (loglik, se) = combine_with_se(&per_rep, cfg.combine);
+        let (loglik, se, replicate_ess, n_collapsed, n_failed) =
+            combine_outcomes_with_se(&per_rep, cfg.combine);
         let filter_stats = FilterStats::aggregate(&per_rep_stats);
 
         per_chain.push(ChainScore {
@@ -265,6 +328,9 @@ where
             theta,
             loglik,
             se,
+            replicate_ess,
+            n_collapsed,
+            n_failed,
             filter_stats,
         });
     }
@@ -279,13 +345,49 @@ where
             Some(prev) if s.loglik > per_chain[prev].loglik => Some(i),
             Some(prev) => Some(prev),
         })
-        .ok_or_else(|| "run_loglik_eval: every chain produced NaN loglik".to_string())?;
+        .ok_or(LoglikEvalError::AllChainsUnscored)?;
 
     Ok(LoglikEvalOutcome { per_chain, overall_winner_idx })
 }
 
+/// Combine classified replicate outcomes under `mode`, returning
+/// `(loglik, se, replicate_ess, n_collapsed, n_failed)`.
+///
+/// Any `ReplicateOutcome::Failed` invalidates the combined estimate
+/// (`(NaN, NaN, None, ..)`), whereas `ReplicateOutcome::Collapsed` is a valid
+/// zero-likelihood realization (`-∞` on the log scale).
+pub fn combine_outcomes_with_se(
+    outcomes: &[numerics::ReplicateOutcome],
+    mode: CombineMode,
+) -> (f64, f64, Option<f64>, usize, usize) {
+    let combined = numerics::combine_replicates(outcomes);
+    if combined.n_failed > 0 || outcomes.is_empty() {
+        return (f64::NAN, f64::NAN, None, combined.n_collapsed, combined.n_failed);
+    }
+    match mode {
+        CombineMode::LogMeanExp => (
+            combined.loglik.unwrap_or(f64::NAN),
+            combined.loglik_se.unwrap_or(f64::NAN),
+            combined.replicate_ess,
+            combined.n_collapsed,
+            combined.n_failed,
+        ),
+        CombineMode::Mean => {
+            if combined.n_collapsed > 0 {
+                return (f64::NEG_INFINITY, f64::NAN, None, combined.n_collapsed, combined.n_failed);
+            }
+            let xs: Vec<f64> = outcomes.iter().filter_map(|o| match *o {
+                numerics::ReplicateOutcome::Ok(ll) => Some(ll),
+                _ => None,
+            }).collect();
+            let (mean, se) = combine_with_se(&xs, CombineMode::Mean);
+            (mean, se, None, combined.n_collapsed, combined.n_failed)
+        }
+    }
+}
+
 /// Combine `M` per-replicate logliks into a (combined, SE) pair. The
-/// SE formula matches the combine mode — `logmeanexp_with_se` for
+/// SE formula matches the combine mode — `logmeanexp_with_se` (jackknife) for
 /// `LogMeanExp`, `sample_sd / √M` for `Mean` — so the reported SE is
 /// always the SE of the reported point estimate.
 pub fn combine_with_se(xs: &[f64], mode: CombineMode) -> (f64, f64) {
@@ -296,7 +398,11 @@ pub fn combine_with_se(xs: &[f64], mode: CombineMode) -> (f64, f64) {
                 return (f64::NEG_INFINITY, f64::NAN);
             }
             let mean = xs.iter().sum::<f64>() / xs.len() as f64;
-            let se = numerics::sample_sd(xs) / (xs.len() as f64).sqrt();
+            let se = if xs.len() < 2 {
+                f64::NAN
+            } else {
+                numerics::sample_sd(xs) / (xs.len() as f64).sqrt()
+            };
             (mean, se)
         }
     }
@@ -428,10 +534,8 @@ mod tests {
     }
 
     #[test]
-    fn run_loglik_eval_se_for_logmeanexp_combine_matches_delta_method() {
-        // LogMeanExp combine: SE = SD(L_i) / (L̄ √M). Matches the
-        // delta-method formula. Synthetic deterministic per-rep
-        // logliks make the answer analytical.
+    fn run_loglik_eval_se_for_logmeanexp_combine_matches_jackknife() {
+        // LogMeanExp combine: jackknife SE matches `numerics::logmeanexp_with_se`.
         let r = synthetic_result(vec![iter(0, -5.0, -5.0, vec![1.0])]);
         let results = vec![(0usize, r)];
         // Two replicates: -100 and -98.
@@ -444,10 +548,41 @@ mod tests {
         };
         let out = run_loglik_eval_with_scorer(&results, &cfg, 0, scorer).unwrap();
 
-        // Verify against logmeanexp_with_se directly.
+        // Verify against logmeanexp_with_se directly (jackknife SE = 1.0).
         let (expected_ll, expected_se) = numerics::logmeanexp_with_se(&[-100.0, -98.0]);
         assert!((out.per_chain[0].loglik - expected_ll).abs() < 1e-9);
         assert!((out.per_chain[0].se - expected_se).abs() < 1e-9);
+        assert!((out.per_chain[0].se - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn run_loglik_eval_distinguishes_collapsed_from_failed_replicates() {
+        use numerics::ReplicateOutcome;
+        let mk = || synthetic_result(vec![iter(0, -5.0, -5.0, vec![1.0])]);
+        let results = vec![(0usize, mk()), (1usize, mk())];
+        // Chain 0: 3 Ok + 1 Collapsed → finite loglik, finite SE, n_collapsed = 1, n_failed = 0.
+        // Chain 1: 3 Ok + 1 Failed    → NaN loglik, NaN SE, n_collapsed = 0, n_failed = 1.
+        let scorer = |_t: &[f64], _: usize, seed: u64| {
+            let chain = seed / 10_000;
+            let rep = seed % 10_000;
+            let outcome = match (chain, rep) {
+                (0, 3) => ReplicateOutcome::Collapsed,
+                (1, 3) => ReplicateOutcome::Failed,
+                _ => ReplicateOutcome::Ok(-100.0),
+            };
+            Ok((outcome, FilterStats::failed()))
+        };
+        let cfg = LoglikEvalConfig {
+            n_particles: 1, n_replicates: 4, combine: CombineMode::LogMeanExp,
+        };
+        let out = run_loglik_eval_with_outcomes(&results, &cfg, 0, scorer).unwrap();
+        assert_eq!(out.overall_winner_idx, 0);
+        assert!((out.per_chain[0].loglik - (-100.0 + 0.75_f64.ln())).abs() < 1e-12);
+        assert!(out.per_chain[0].se.is_finite());
+        assert_eq!((out.per_chain[0].n_collapsed, out.per_chain[0].n_failed), (1, 0));
+        assert!(out.per_chain[1].loglik.is_nan());
+        assert!(out.per_chain[1].se.is_nan());
+        assert_eq!((out.per_chain[1].n_collapsed, out.per_chain[1].n_failed), (0, 1));
     }
 
     #[test]
@@ -493,8 +628,8 @@ mod tests {
             n_particles: 1, n_replicates: 2, combine: CombineMode::Mean,
         };
         let result = run_loglik_eval_with_scorer(&results, &cfg, 0, scorer);
-        assert!(result.is_err(), "all-NaN chains must error explicitly");
-        assert!(result.unwrap_err().contains("NaN"));
+        assert_eq!(result.unwrap_err(), LoglikEvalError::AllChainsUnscored,
+            "all-NaN chains must error explicitly");
     }
 
     /// Across many synthetic trials, does clean-eval produce a loglik estimate that

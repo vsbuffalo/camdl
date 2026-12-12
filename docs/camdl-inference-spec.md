@@ -842,10 +842,10 @@ scout runs a loglik-evaluation pass:
 2. **Independent re-scoring.** Each candidate is scored with M independent
    high-particle PF replicates. Per-replicate logliks are combined via
    `logmeanexp` (unbiased on the likelihood scale) to a single combined score;
-   the SE is the delta-method approximation on the log scale via
-   `sim::inference::types::logmeanexp_with_se`. Defaults: `n_particles = 4000`,
-   `n_replicates = 8`, `combine = LogMeanExp`. Override per method with
-   `--loglik-eval-particles N` / `--loglik-eval-reps M`.
+   the SE is the leave-one-out jackknife SE on the log scale via
+   `numerics::logmeanexp_with_se` (matching `pomp::logmeanexp(x, se = TRUE)`).
+   Defaults: `n_particles = 4000`, `n_replicates = 8`, `combine = LogMeanExp`.
+   Override per method with `--loglik-eval-particles N` / `--loglik-eval-reps M`.
 3. **Cross-chain selection.** The maximum across per-chain clean logliks names
    the overall winner (the chain whose θ̂ is reported as the MLE). NaN chains are
    explicitly skipped; an all-NaN cohort errors rather than silently picking

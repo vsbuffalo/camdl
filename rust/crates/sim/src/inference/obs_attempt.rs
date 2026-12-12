@@ -189,6 +189,20 @@ pub enum NegInfCause {
     Unclassified,
 }
 
+impl NegInfCause {
+    /// Whether this cause represents a genuine zero observation probability
+    /// (`p(y | x, θ) = 0`, valid zero-likelihood realization) rather than an
+    /// invalid model argument, non-finite data, or unclassified underflow.
+    pub fn is_genuine_zero_weight(&self) -> bool {
+        matches!(
+            self,
+            NegInfCause::ZeroTrialsPositiveCount
+                | NegInfCause::CountExceedsTrials
+                | NegInfCause::ObservedOutsideSupport { .. }
+        )
+    }
+}
+
 impl std::fmt::Display for NegInfCause {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

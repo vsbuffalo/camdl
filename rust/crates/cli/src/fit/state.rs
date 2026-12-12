@@ -250,8 +250,10 @@ pub(crate) const FIT_STATE_FILE: &str = "fit_state.toml";
 
 /// The schema tag of the `fit_state.toml` this build writes: the value of the
 /// file's top-level `schema` key. A file without the key was written before
-/// the tag existed.
-pub(crate) const FIT_STATE_SCHEMA: &str = "camdl.fit-state/1";
+/// the tag existed. Version 2 reflects jackknife SEs in `chain_eval_ses` and
+/// the `Inconclusive` verdict in `dt_check` and IF2 gating so v1 files are
+/// never silently consumed as warm-start inputs.
+pub(crate) const FIT_STATE_SCHEMA: &str = "camdl.fit-state/2";
 
 /// Keys a `fit_state.toml` without a schema tag may carry that this build
 /// does not read under that name: `rw_sd` is not read at all, and
@@ -646,7 +648,7 @@ beta = 0.02
         let dir = tempfile::tempdir().unwrap();
         synthetic_state().save(&crate::fit::output::DirWriter::new(dir.path())).unwrap();
         let text = std::fs::read_to_string(dir.path().join(FIT_STATE_FILE)).unwrap();
-        assert_eq!(text.lines().nth(1), Some("schema = \"camdl.fit-state/1\""), "{text}");
+        assert_eq!(text.lines().nth(1), Some("schema = \"camdl.fit-state/2\""), "{text}");
         let d = dir.path().to_string_lossy();
         FitState::load_input(&d).expect("a tagged state is an input");
         let seen = FitState::load_for_inspection(&d).unwrap();
@@ -664,7 +666,7 @@ beta = 0.02
         std::fs::write(dir.path().join(FIT_STATE_FILE), UNTAGGED_IF2).unwrap();
         let err = FitState::load_input(&dir.path().to_string_lossy())
             .expect_err("an untagged state is not an input");
-        for want in ["camdl 0.1.0+oldbuild", "no schema tag, before camdl.fit-state/1", "Run that fit again"] {
+        for want in ["camdl 0.1.0+oldbuild", "no schema tag, before camdl.fit-state/2", "Run that fit again"] {
             assert!(err.contains(want), "the refusal names `{want}`: {err}");
         }
 

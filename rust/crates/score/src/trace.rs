@@ -419,7 +419,7 @@ pub struct Derivation {
     /// joint predictive, not a sum of the per-stream logs.
     pub replicate_elpd_by_stream: std::collections::BTreeMap<String, Vec<f64>>,
     /// The filter-noise Monte-Carlo SE of the elpd, from `replicate_elpd`
-    /// (the log-mean-exp delta-method SE); `None` for a single pass. Omitted
+    /// (the log-mean-exp jackknife SE); `None` for a single pass. Omitted
     /// when absent, so a `null` in a trace keeps its one meaning — a
     /// non-finite value (see `score_from`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
