@@ -255,6 +255,7 @@ fn argv(inv: &PfilterInvocation) -> Vec<String> {
         trace,
         pf_health,
         output,
+        replicates_out,
         save_final_state,
         save_paths,
         n_paths,
@@ -316,6 +317,7 @@ fn argv(inv: &PfilterInvocation) -> Vec<String> {
     opt("--trace", trace.clone());
     opt("--pf-health", pf_health.clone());
     opt("--output", output.as_deref().map(p));
+    opt("--replicates-out", replicates_out.as_deref().map(p));
     opt("--save-final-state", save_final_state.as_deref().map(p));
     opt("--save-paths", save_paths.as_deref().map(p));
     opt("--n-paths", Some(n_paths.to_string()));
@@ -437,6 +439,10 @@ fn run(inv: &PfilterInvocation, store: Option<&Path>) -> store::Result<Observed>
         let bytes = std::fs::read(cwd.path().join(&path)).unwrap_or_default();
         exports.insert(PathBuf::from(path), Key::digest_bytes(&bytes));
     }
+    if let Some(path) = a.replicates_out.as_ref().map(|p| p.to_string_lossy().into_owned()) {
+        let bytes = std::fs::read(cwd.path().join(&path)).unwrap_or_default();
+        exports.insert(PathBuf::from(path), Key::digest_bytes(&bytes));
+    }
     if let Some(path) = &a.manifest {
         let bytes = std::fs::read(cwd.path().join(path)).unwrap_or_default();
         exports.insert(path.clone(), Key::digest_bytes(&bytes));
@@ -547,6 +553,7 @@ impl InputHarness for Harness {
             ("args.trace", _) => a.trace = Some("trace.tsv".into()),
             ("args.pf_health", _) => a.pf_health = Some("health.tsv".into()),
             ("args.output", _) => a.output = Some("ll.txt".into()),
+            ("args.replicates_out", _) => a.replicates_out = Some("reps.tsv".into()),
             ("args.manifest", _) => a.manifest = Some("m.json".into()),
             ("args.link_root", _) => a.link_root = Some("links".into()),
             ("args.sweep_file", Class::Expands) => a.sweep_file = Some("design3.tsv".into()),
@@ -772,7 +779,8 @@ fn a_label_names_the_invocation_and_cat_finds_it() {
         String::from_utf8(out.stdout).unwrap()
     };
     let by_id = cat(&id.short12());
-    assert!(by_id.starts_with("loglik = "), "{by_id}");
+    assert!(by_id.starts_with("schema = \"camdl.pfilter-loglik/2\"\n"), "{by_id}");
+    assert!(by_id.contains("\nloglik = "), "{by_id}");
     assert_eq!(cat("@first"), by_id);
     assert_eq!(cat("@second"), by_id);
 }
@@ -1020,19 +1028,19 @@ fn the_compile_settings_and_the_engine_switches_key_the_run() {
 }
 
 /// The log-likelihoods of the committed guide models
-/// (`docs/guide/first-fit/`), 200 particles and seed 7, as the old store
-/// held them in `loglik.toml` before `pfilter` moved: one run and the mean of
-/// three replicates, bit for bit; and the digests of the saved paths and the
-/// prequential trace of the negative-binomial model.
+/// (`docs/guide/first-fit/`), 200 particles and seed 7: one run (bit for bit
+/// what the old store held) and the log-mean-exp of three replicates (bit for
+/// bit `log(mean(exp(x)))` of the three individual replicates); and the digests
+/// of the saved paths and the prequential trace of the negative-binomial model.
 #[test]
 fn the_guide_models_score_what_they_scored_before_the_move() {
     let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/guide/first-fit");
     let pins: [(&str, &str, &str, &str); 3] = [
-        ("sir-r0", "R0 = 3.75\ngamma = 0.4\nN0 = 763\nI0 = 3\n", "-75.90308777220476", "-76.78530058456637"),
-        ("sir-beta", "beta = 1.6\ngamma = 0.4\nN0 = 763\nI0 = 3\n", "-75.07473219243356", "-74.81864958962596"),
-        ("sir-negbin", "R0 = 3.75\ngamma = 0.4\nk = 20\nN0 = 763\nI0 = 3\n", "-72.820360863145", "-72.1762014916757"),
+        ("sir-r0", "R0 = 3.75\ngamma = 0.4\nN0 = 763\nI0 = 3\n", "-75.90308777220476", "-76.13586287433215"),
+        ("sir-beta", "beta = 1.6\ngamma = 0.4\nN0 = 763\nI0 = 3\n", "-75.07473219243356", "-74.74758658675958"),
+        ("sir-negbin", "R0 = 3.75\ngamma = 0.4\nk = 20\nN0 = 763\nI0 = 3\n", "-72.820360863145", "-71.3082095667253"),
     ];
-    for (model, params, single, mean) in pins {
+    for (model, params, single, lme) in pins {
         let cwd = workdir();
         let store = cwd.path().join("camdl-store");
         std::fs::write(cwd.path().join("params.toml"), params).unwrap();
@@ -1043,7 +1051,7 @@ fn the_guide_models_score_what_they_scored_before_the_move() {
             v.extend(extra.iter().map(|s| s.to_string()));
             v
         };
-        for (extra, want) in [(&[][..], single), (&["--replicates", "3"][..], mean)] {
+        for (extra, want) in [(&[][..], single), (&["--replicates", "3"][..], lme)] {
             let out = camdl(cwd.path(), &store, &line(extra), &[]);
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             let mut found = None;
@@ -1169,7 +1177,7 @@ fn the_parameters_and_the_scenario_do_not_key_the_compiled_model() {
 fn an_export_into_a_missing_directory_is_refused_before_the_filter_runs() {
     let cwd = workdir();
     let store = cwd.path().join("camdl-store");
-    for flag in ["--save-final-state", "--trace", "--output", "--save-paths"] {
+    for flag in ["--save-final-state", "--trace", "--output", "--replicates-out", "--save-paths"] {
         let out = camdl(cwd.path(), &store, &argv(&pfilter_from(&["sir.ir.json", "--params", "p.toml", "--data", "cases=cases.tsv",
             "--particles", "20", "--seed", "1", flag, "sub/c.tsv"])), &[]);
         let err = String::from_utf8_lossy(&out.stderr);
@@ -1194,4 +1202,30 @@ fn a_fit_files_binomial_sampler_is_the_filters() {
     assert_eq!(from_fit.len(), 1, "{from_fit:?}");
     assert_eq!(from_fit, id(&["--fit", "fit_btrs.toml", "--binomial", "btrs"]), "the fit's sampler, btrs");
     assert_ne!(from_fit, id(&["--fit", "fit_plain.toml"]), "not the default sampler");
+}
+
+#[test]
+fn loglik_v2_round_trips_and_rejects_legacy_v1_format() {
+    let legacy = b"loglik = -2983.7455\nn_replicates = 4\nn_particles = 500\nloglik_sd = 3.4555\n";
+    let err = super::Loglik::from_bytes(legacy).unwrap_err();
+    assert!(err.contains("camdl.pfilter-loglik/2"), "{err}");
+    assert!(err.contains("arithmetic mean"), "{err}");
+
+    let wrong_field = b"schema = \"camdl.pfilter-loglik/2\"\nloglik = -10.0\nn_replicates = 2\nn_particles = 50\nloglik_sd = 0.5\n";
+    assert!(super::Loglik::from_bytes(wrong_field).is_err(), "deny_unknown_fields rejects legacy loglik_sd");
+
+    let v2 = super::Loglik {
+        schema: super::LOGLIK_SCHEMA.to_string(),
+        loglik: Some(-2981.223546),
+        n_replicates: 4,
+        n_particles: 500,
+        loglik_se: Some(1.497461),
+        replicate_loglik_sd: Some(3.4555),
+        replicate_ess: Some(1.294477),
+        n_collapsed: 0,
+        n_failed: 0,
+        failure: None,
+    };
+    let parsed = super::Loglik::from_bytes(&v2.to_bytes()).unwrap();
+    assert_eq!(parsed, v2);
 }

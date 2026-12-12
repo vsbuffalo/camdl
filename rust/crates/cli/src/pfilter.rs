@@ -181,8 +181,9 @@ pub fn cmd_pfilter(inv: crate::args::PfilterInvocation) {
     {
         let a = &inv.args;
         let stem = a.save_prequential.as_deref().map(std::path::PathBuf::from);
-        let file_exports: [(&str, Option<&std::path::Path>); 8] = [
+        let file_exports: [(&str, Option<&std::path::Path>); 9] = [
             ("--output", a.output.as_deref()),
+            ("--replicates-out", a.replicates_out.as_deref()),
             ("--trace", a.trace.as_deref().map(std::path::Path::new)),
             ("--pf-health", a.pf_health.as_deref().map(std::path::Path::new)),
             ("--save-final-state", a.save_final_state.as_deref()),
@@ -223,7 +224,7 @@ pub fn cmd_pfilter(inv: crate::args::PfilterInvocation) {
     let compile = crate::util::CompileSettings::resolve(no_licm, no_ir_cache);
     let filter_execution = crate::pfilter_config::execution(&inference);
     let (exports,) = exports.into_parts();
-    let ((), (), _inference_exports, (), output, (), _manifest, _link_root) = exports.into_parts();
+    let ((), (), _inference_exports, (), output, replicates_out, (), _manifest, _link_root) = exports.into_parts();
     let (request,) = request.into_parts();
     let ((), (), _inference_request, (), (), no_store, force, label, root) = request.into_parts();
     let request = crate::camdl_store::store_request_with_fit_file(label, force, root, file_store)
@@ -234,7 +235,7 @@ pub fn cmd_pfilter(inv: crate::args::PfilterInvocation) {
     };
     let (config, requests, _forcing_route) = crate::pfilter_config::resolve(declared, compile, &out, fit_file, from_manifest, &crate::camdl_store::root_of(&request));
     let store = StoreSide { request, no_store, given, execution: execution_record };
-    run_pfilter(&out, config, requests, RunExports { output, bindings }, filter_execution, store);
+    run_pfilter(&out, config, requests, RunExports { output, replicates_out, bindings }, filter_execution, store);
 }
 
 /// The store-class inputs of one `pfilter`, and what its records hold.
@@ -250,6 +251,8 @@ struct StoreSide {
 struct RunExports {
     /// `-o`: the log-likelihood table, rendered from the stored result.
     output: Option<std::path::PathBuf>,
+    /// `--replicates-out`: per-replicate TSV, rendered from the stored result(s).
+    replicates_out: Option<std::path::PathBuf>,
     /// `--manifest` and `--link-root`, claimed before the store was opened.
     bindings: crate::bindings::Bindings,
 }
@@ -294,7 +297,7 @@ fn run_pfilter(
         score_from,
         samples: save_samples,
     } = requests;
-    let RunExports { output: output_path, bindings } = exports;
+    let RunExports { output: output_path, replicates_out, bindings } = exports;
     let crate::pfilter_config::FilterExecution { parallel, time_format, max_substeps } = execution;
     let fit_problem: Option<&crate::fit::config_v2::Problem> = fit.as_ref().map(|f| &f.config.problem);
 
@@ -1029,14 +1032,14 @@ fn run_pfilter(
                         n_replicates, n_particles,
                         if parallel > 0 { format!(" (parallel = {})", parallel) } else { String::new() }));
                 }
-                // The metric is the running-mean loglik: replicates are noisy
-                // estimates of one loglik at fixed parameters. A design point has
-                // no bar of its own: the design counts points.
+                // The metric is the running log-mean-exp loglik: replicates are
+                // unbiased likelihood-scale estimates at fixed parameters. A
+                // design point has no bar of its own: the design counts points.
                 let bar = matches!(role, PointRole::Single).then(|| {
                     crate::out::progress::Reporter::new().task(n_replicates as u64, "pfilter", "reps")
                 });
-                let acc = std::sync::Mutex::new((0.0_f64, 0usize)); // (Σ loglik, count)
-                let each: Vec<Result<(u64, f64, Option<String>), String>> = run_pooled(&pf_pool, || {
+                let seen_lls = std::sync::Mutex::new(Vec::<f64>::with_capacity(n_replicates));
+                let each: Vec<Result<(u64, numerics::ReplicateOutcome, Option<String>), String>> = run_pooled(&pf_pool, || {
                     (0..n_replicates).into_par_iter().map(|rep| {
                         let rep_seed = replicate_seed(seed, rep);
                         let result = match bootstrap_filter(&process, &obs_model, &params, &smc_config, rep_seed) {
@@ -1046,33 +1049,67 @@ fn run_pfilter(
                             }
                             Err(e) => {
                                 if let Some(bar) = bar.as_ref() { bar.inc(1); }
-                                return Ok((rep_seed, f64::NEG_INFINITY, Some(format!(
+                                return Ok((rep_seed, numerics::ReplicateOutcome::Failed, Some(format!(
                                     "pfilter replicate {} error: {}", rep + 1, failure_text(&e)))));
                             }
                         };
-                        // The replicate is added to the running mean before its
-                        // count is ticked, so the line printed at the last count
-                        // names the mean of every finite replicate.
-                        if let (true, Some(bar)) = (result.log_likelihood.is_finite(), bar.as_ref()) {
-                            if let Ok(mut g) = acc.lock() {
-                                g.0 += result.log_likelihood;
-                                g.1 += 1;
-                                bar.set(crate::out::progress::ll(g.0 / g.1 as f64));
+                        let outcome = result.replicate_outcome();
+                        let msg = match outcome {
+                            numerics::ReplicateOutcome::Ok(_) => None,
+                            numerics::ReplicateOutcome::Collapsed => collapse_message(&result)
+                                .or_else(|| Some("error: the log-likelihood is -inf at these parameters".into())),
+                            numerics::ReplicateOutcome::Failed => collapse_message(&result)
+                                .or_else(|| Some(format!(
+                                    "pfilter replicate {} error: non-finite log-likelihood ({})",
+                                    rep + 1, result.log_likelihood))),
+                        };
+                        if let Some(bar) = bar.as_ref() {
+                            match outcome {
+                                numerics::ReplicateOutcome::Ok(ll) => {
+                                    if let Ok(mut v) = seen_lls.lock() {
+                                        v.push(ll);
+                                        let lme = numerics::logmeanexp(&v);
+                                        if lme.is_finite() {
+                                            bar.set(crate::out::progress::ll(lme));
+                                        }
+                                    }
+                                }
+                                numerics::ReplicateOutcome::Collapsed => {
+                                    if let Ok(mut v) = seen_lls.lock() {
+                                        v.push(f64::NEG_INFINITY);
+                                        let lme = numerics::logmeanexp(&v);
+                                        if lme.is_finite() {
+                                            bar.set(crate::out::progress::ll(lme));
+                                        }
+                                    }
+                                }
+                                numerics::ReplicateOutcome::Failed => {}
                             }
+                            bar.inc(1);
                         }
-                        if let Some(bar) = bar.as_ref() { bar.inc(1); }
-                        Ok((rep_seed, result.log_likelihood, collapse_message(&result)))
+                        Ok((rep_seed, outcome, msg))
                     }).collect()
                 });
                 if let Some(bar) = bar { bar.finish(); }
                 let mut rows = Vec::with_capacity(n_replicates);
-                let mut failures = Vec::with_capacity(n_replicates);
+                let mut outcomes = Vec::with_capacity(n_replicates);
+                let mut messages = Vec::with_capacity(n_replicates);
                 for r in each {
-                    let (s, ll, c) = r.map_err(filter_failed)?;
-                    rows.push((s, ll));
-                    failures.push(c);
+                    let (s, outcome, msg) = r.map_err(filter_failed)?;
+                    let ll = match outcome {
+                        numerics::ReplicateOutcome::Ok(v) => Some(v),
+                        numerics::ReplicateOutcome::Collapsed => Some(f64::NEG_INFINITY),
+                        numerics::ReplicateOutcome::Failed => None,
+                    };
+                    rows.push(crate::pfilter_store::ReplicateRow {
+                        seed: s,
+                        loglik: ll,
+                        status: outcome.status_str(),
+                    });
+                    outcomes.push(outcome);
+                    messages.push(msg);
                 }
-                Ok(Filtered::Replicates { rows, failures })
+                Ok(Filtered::Replicates { rows, outcomes, messages })
             } else {
                 // The scoped pool throttles the particle-level parallelism inside
                 // bootstrap_filter (par_iter_mut over the swarm).
@@ -1100,10 +1137,14 @@ fn run_pfilter(
             let parameters = serde_json::to_vec_pretty(&record).expect("the run's record encodes");
             let mut f = RunFiles {
                 loglik: Loglik {
+                    schema: LOGLIK_SCHEMA.to_string(),
                     loglik: None,
                     n_replicates: n_replicates as u64,
                     n_particles: n_particles as u64,
-                    loglik_sd: None,
+                    loglik_se: None,
+                    replicate_loglik_sd: None,
+                    replicate_ess: None,
+                    n_collapsed: 0,
                     n_failed: 0,
                     failure: None,
                 },
@@ -1123,31 +1164,42 @@ fn run_pfilter(
                     f.loglik.failure = Some(message.clone());
                     return f;
                 }
-                Filtered::Replicates { rows, failures } => {
-                    let n = rows.len();
+                Filtered::Replicates { rows, outcomes, messages } => {
                     f.replicates = Some(replicates_bytes(rows));
-                    // A replicate that failed has no log-likelihood, so neither
-                    // has the mean: the count and the first failure are stored.
-                    let n_failed = failures.iter().flatten().count();
-                    if n_failed > 0 {
-                        f.loglik.n_failed = n_failed as u64;
-                        f.loglik.failure = failures.iter().flatten().next().cloned();
-                    } else {
-                        let mean = rows.iter().map(|r| r.1).sum::<f64>() / n as f64;
-                        let var = rows.iter().map(|r| (r.1 - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
-                        f.loglik.loglik = Some(mean);
-                        f.loglik.loglik_sd = Some(var.sqrt());
+                    let combined = numerics::combine_replicates(outcomes);
+                    f.loglik.loglik = combined.loglik;
+                    f.loglik.loglik_se = combined.loglik_se;
+                    f.loglik.replicate_loglik_sd = combined.replicate_loglik_sd;
+                    f.loglik.replicate_ess = combined.replicate_ess;
+                    f.loglik.n_collapsed = combined.n_collapsed as u64;
+                    f.loglik.n_failed = combined.n_failed as u64;
+                    // Record the first computational failure's message when any
+                    // replicate failed; otherwise, if every replicate collapsed,
+                    // record the first collapse message so the point explains
+                    // why its log-likelihood is -inf.
+                    if combined.n_failed > 0 {
+                        f.loglik.failure = outcomes.iter().zip(messages.iter())
+                            .find_map(|(o, m)| matches!(o, numerics::ReplicateOutcome::Failed).then(|| m.clone()).flatten());
+                    } else if combined.n_ok == 0 {
+                        f.loglik.failure = messages.iter().flatten().next().cloned();
                     }
                     return f;
                 }
                 Filtered::Single(result) => result,
             };
-            match collapse_message(result) {
-                Some(message) => {
-                    f.loglik.n_failed = 1;
-                    f.loglik.failure = Some(message);
+            match result.replicate_outcome() {
+                numerics::ReplicateOutcome::Ok(ll) => f.loglik.loglik = Some(ll),
+                numerics::ReplicateOutcome::Collapsed => {
+                    f.loglik.loglik = Some(f64::NEG_INFINITY);
+                    f.loglik.n_collapsed = 1;
+                    f.loglik.failure = collapse_message(result)
+                        .or_else(|| Some("error: the log-likelihood is -inf at these parameters".into()));
                 }
-                None => f.loglik.loglik = Some(result.log_likelihood),
+                numerics::ReplicateOutcome::Failed => {
+                    f.loglik.n_failed = 1;
+                    f.loglik.failure = collapse_message(result)
+                        .or_else(|| Some(format!("pfilter error: non-finite log-likelihood ({})", result.log_likelihood)));
+                }
             }
             if trace_path.is_some() {
                 f.trace = Some(trace_bytes(result, &observations, &obs_model));
@@ -1398,7 +1450,7 @@ fn run_pfilter(
             let Some(Prepared { store, info, .. }) = prepared.into_inner() else {
                 unreachable!("a point that returns has opened the store")
             };
-            report_design(out, &points, results, store, info, output_path.as_deref(), &bindings, no_store);
+            report_design(out, &points, results, store, info, output_path.as_deref(), replicates_out.as_deref(), &bindings, no_store);
         }
         None => {
             let result = score_point(&[], PointRole::Single, Gate::Here);
@@ -1414,7 +1466,7 @@ fn run_pfilter(
                 filtering: save_filtering.as_deref(),
                 filtered_streams: save_filtered_streams.as_deref(),
             };
-            report_single(out, result, store, info, &paths, output_path.as_deref(), &bindings, no_store, &model_in);
+            report_single(out, result, store, info, &paths, output_path.as_deref(), replicates_out.as_deref(), &bindings, no_store, &model_in);
         }
     }
 }
@@ -1654,6 +1706,7 @@ fn score_design(
 /// every point; the run exits non-zero and a rerun computes only those
 /// points. Otherwise the run exits with `FILTER_FAILED` only when the filter
 /// failed at every point.
+#[allow(clippy::too_many_arguments)]
 fn report_design(
     out: &crate::out::Out,
     points: &[(usize, crate::sweep::DesignPoint)],
@@ -1661,6 +1714,7 @@ fn report_design(
     store: store::Store,
     info: store::RunInfo,
     output: Option<&std::path::Path>,
+    replicates_out: Option<&std::path::Path>,
     bindings: &crate::bindings::Bindings,
     no_store: bool,
 ) {
@@ -1668,7 +1722,8 @@ fn report_design(
     let n_points = points.len();
     let options = DesignTableOptions { run_id: !no_store };
     let mut not_completed = Vec::new();
-    let mut every_failed: Vec<String> = Vec::new();
+    let mut failed_points: Vec<String> = Vec::new();
+    let mut collapsed_points: Vec<String> = Vec::new();
     for ((point_id, _), result) in points.iter().zip(results) {
         match result {
             PointResult::Failed(e) => not_completed.push((*point_id, e.message)),
@@ -1676,8 +1731,10 @@ fn report_design(
                 let loglik = crate::camdl_store::read_stored(&stored, LOGLIK_FILE)
                     .and_then(|b| Loglik::from_bytes(&b))
                     .unwrap_or_else(|e| out.fail(format!("error: {e}")));
-                if loglik.every_replicate_failed() {
-                    every_failed.push(loglik.failure.unwrap_or_default());
+                if loglik.n_failed > 0 {
+                    failed_points.push(loglik.failure.unwrap_or_default());
+                } else if loglik.n_replicates > 0 && loglik.n_collapsed == loglik.n_replicates {
+                    collapsed_points.push(loglik.failure.unwrap_or_default());
                 }
             }
         }
@@ -1711,17 +1768,45 @@ fn report_design(
             out.data_raw(String::from_utf8_lossy(&table));
         }
     }
-    if let Some(first) = every_failed.first() {
+    if let Some(path) = replicates_out {
+        invocation
+            .render::<ReplicatesExportTable>(&store, &options, &store::ExportPath(path.to_path_buf()))
+            .unwrap_or_else(|e| out.fail(format!("cannot write {}: {e}", path.display())));
+        out.say(format_args!("per-replicate table ({n_points} points) written to {}", path.display()));
+    }
+    let n_unscored = failed_points.len() + collapsed_points.len();
+    if n_unscored == n_points && n_points > 0 {
+        let first = failed_points.first().or_else(|| collapsed_points.first()).map(String::as_str).unwrap_or("");
         let message = crate::pfilter_store::one_line(first);
-        if every_failed.len() == n_points {
+        if failed_points.len() == n_points {
             out.error(filter_failed(format!(
-                "error: every one of the {n_points} design points failed (every replicate \
-                 scored -inf or stopped with an error); the first: {message}"))).exit();
+                "error: every one of the {n_points} design points failed computationally; the first: {message}"
+            ))).exit();
+        } else if collapsed_points.len() == n_points {
+            out.error(filter_failed(format!(
+                "error: every one of the {n_points} design points collapsed in every replicate (loglik = -inf); the first: {message}"
+            ))).exit();
+        } else {
+            out.error(filter_failed(format!(
+                "error: none of the {n_points} design points produced a finite log-likelihood \
+                 ({} failed computationally, {} collapsed in every replicate); the first: {message}",
+                failed_points.len(), collapsed_points.len()
+            ))).exit();
         }
+    }
+    if let Some(first) = failed_points.first() {
+        let message = crate::pfilter_store::one_line(first);
         out.say(format_args!(
-            "warning: {} of {n_points} design points failed (every replicate scored -inf \
-             or stopped with an error), so they have no log-likelihood; the first: {message}",
-            every_failed.len()));
+            "warning: {} of {n_points} design points failed computationally, so their combined \
+             log-likelihood is withheld; the first: {message}",
+            failed_points.len()));
+    }
+    if let Some(first) = collapsed_points.first() {
+        let message = crate::pfilter_store::one_line(first);
+        out.say(format_args!(
+            "warning: {} of {n_points} design points collapsed in every replicate (loglik = -inf); \
+             the first: {message}",
+            collapsed_points.len()));
     }
     crate::bindings::write(out, bindings, &store, &invocation);
 }
@@ -1737,6 +1822,7 @@ fn report_single(
     info: store::RunInfo,
     paths: &ExportPaths<'_>,
     output_path: Option<&std::path::Path>,
+    replicates_out: Option<&std::path::Path>,
     bindings: &crate::bindings::Bindings,
     no_store: bool,
     model: &ir::Model,
@@ -1856,16 +1942,53 @@ fn report_single(
 
     // ── The log-likelihood ──────────────────────────────────────────────────
     if loglik.n_replicates > 1 {
-        match (loglik.loglik, loglik.loglik_sd) {
-            (Some(ll), sd) => out.say(format_args!("loglik = {:.1} ± {:.1} ({} replicates, N={})",
-                ll, sd.unwrap_or(0.0), loglik.n_replicates, loglik.n_particles)),
-            (None, _) => out.say(format_args!("loglik = -inf ({} replicates, N={})",
-                loglik.n_replicates, loglik.n_particles)),
+        match loglik.loglik {
+            Some(ll) if ll.is_finite() => {
+                let ess_part = loglik.replicate_ess.map(|e| format!(", ESS = {e:.1}")).unwrap_or_default();
+                let col_part = if loglik.n_collapsed > 0 {
+                    format!(", {} collapsed", loglik.n_collapsed)
+                } else {
+                    String::new()
+                };
+                match (loglik.loglik_se, loglik.replicate_loglik_sd) {
+                    (Some(se), Some(sd)) => out.say(format_args!(
+                        "loglik = {:.1} ± {:.2} SE (replicate SD = {:.2}{}{}; {} replicates, N={})",
+                        ll, se, sd, ess_part, col_part, loglik.n_replicates, loglik.n_particles
+                    )),
+                    (Some(se), None) => out.say(format_args!(
+                        "loglik = {:.1} ± {:.2} SE ({}{}; {} replicates, N={})",
+                        ll, se, ess_part.trim_start_matches(", "), col_part, loglik.n_replicates, loglik.n_particles
+                    )),
+                    (None, _) => out.say(format_args!(
+                        "loglik = {:.1} (SE undefined{}{}; {} replicates, N={})",
+                        ll, ess_part, col_part, loglik.n_replicates, loglik.n_particles
+                    )),
+                }
+            }
+            Some(_) => out.say(format_args!(
+                "loglik = -inf (all {} replicates collapsed, N={})",
+                loglik.n_replicates, loglik.n_particles
+            )),
+            None => out.say(format_args!(
+                "loglik = NA ({} of {} replicates failed, N={})",
+                loglik.n_failed, loglik.n_replicates, loglik.n_particles
+            )),
         }
-        if let Some(first) = &loglik.failure {
-            out.say(format_args!("warning: {} of {} replicates failed, so the mean is -inf; the first: {}",
-                loglik.n_failed, loglik.n_replicates, first.strip_prefix("error: ").unwrap_or(first)));
+        if loglik.n_failed > 0 {
+            if let Some(first) = &loglik.failure {
+                out.say(format_args!(
+                    "warning: {} of {} replicates failed computationally, so no combined loglik is reported; the first: {}",
+                    loglik.n_failed, loglik.n_replicates, first.strip_prefix("error: ").unwrap_or(first)
+                ));
+            }
         }
+    }
+    if let Some(path) = replicates_out {
+        let options = DesignTableOptions { run_id: !no_store };
+        invocation
+            .render::<ReplicatesExportTable>(&store, &options, &store::ExportPath(path.to_path_buf()))
+            .unwrap_or_else(|e| out.fail(format!("cannot write {}: {e}", path.display())));
+        out.say(format_args!("per-replicate table written to {}", path.display()));
     }
     match output_path {
         Some(path) => {
@@ -1901,7 +2024,11 @@ enum Filtered {
     Single(Box<sim::inference::particle_filter::PFilterResult>),
     /// The filter stopped with an error the run's identity determines.
     Failed(String),
-    Replicates { rows: Vec<(u64, f64)>, failures: Vec<Option<String>> },
+    Replicates {
+        rows: Vec<crate::pfilter_store::ReplicateRow>,
+        outcomes: Vec<numerics::ReplicateOutcome>,
+        messages: Vec<Option<String>>,
+    },
 }
 
 /// Everything one computed run stores, in memory: the run's own files and
@@ -4137,7 +4264,18 @@ mod tests {
         };
         let header_only = io::final_states_bytes(&[], &io::trajectories::TrajColumnSpec::from_model(&model, &[]), 5.0).unwrap();
         let files = |trace: Option<Vec<u8>>| RunFiles {
-            loglik: Loglik { loglik: Some(-1.0), n_replicates: 1, n_particles: 10, loglik_sd: None, n_failed: 0, failure: None },
+            loglik: Loglik {
+                schema: LOGLIK_SCHEMA.to_string(),
+                loglik: Some(-1.0),
+                n_replicates: 1,
+                n_particles: 10,
+                loglik_se: None,
+                replicate_loglik_sd: None,
+                replicate_ess: None,
+                n_collapsed: 0,
+                n_failed: 0,
+                failure: None,
+            },
             replicates: None,
             parameters: b"{}".to_vec(),
             trace,

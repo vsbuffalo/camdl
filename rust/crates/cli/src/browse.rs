@@ -121,17 +121,35 @@ fn show_stored_pfilter(out: &crate::out::Out, row: &PfilterRow) {
     field("config", &crate::pfilter_store::config_label(id.config.particles, id.config.replicates, id.config.dt.get()));
     field("seed", &id.seed.seed);
     field("run_id", &style::stdout().paint(&row.stored.id().key().to_hex(), Style::Dim));
-    if let Some(ll) = row.loglik() {
-        field("loglik", &ll.loglik.unwrap_or(f64::NEG_INFINITY));
-        if let Some(sd) = ll.loglik_sd {
-            field("loglik_sd", &sd);
+    match crate::camdl_store::read_stored(&row.stored, crate::pfilter_store::LOGLIK_FILE)
+        .and_then(|b| crate::pfilter_store::Loglik::from_bytes(&b))
+    {
+        Ok(ll) => {
+            field("loglik", &ll.loglik.unwrap_or(f64::NEG_INFINITY));
+            if let Some(se) = ll.loglik_se {
+                field("loglik_se", &se);
+            }
+            if let Some(sd) = ll.replicate_loglik_sd {
+                field("replicate_loglik_sd", &sd);
+            }
+            if let Some(ess) = ll.replicate_ess {
+                field("replicate_ess", &ess);
+            }
+            if ll.n_collapsed > 0 {
+                field("n_collapsed", &ll.n_collapsed);
+            }
+            if ll.n_failed > 0 {
+                field("n_failed", &ll.n_failed);
+            }
+            if let Some(failure) = &ll.failure {
+                field("failure", failure);
+            }
+            field("n_replicates", &ll.n_replicates);
+            field("n_particles", &ll.n_particles);
         }
-        if let Some(failure) = &ll.failure {
-            field("n_failed", &ll.n_failed);
-            field("failure", failure);
+        Err(why) => {
+            field("loglik", &format!("unreadable ({why})"));
         }
-        field("n_replicates", &ll.n_replicates);
-        field("n_particles", &ll.n_particles);
     }
     if !id.params.values.is_empty() {
         out.report_line(format_args!("{}", style::stdout().paint("scored point", Style::Dim)));

@@ -151,12 +151,15 @@ fn design(dir: &Path, args: &[&str]) -> (Vec<Row>, String) {
     (table(&text), err)
 }
 
-/// What the single call stored: its `run_id`, and the `loglik` and
-/// `loglik_sd` of its `loglik.toml`, as written.
+/// What the single call stored: its `run_id`, and the summary fields of its
+/// `loglik.toml`, as written.
 struct Single {
     run_id: String,
     loglik: String,
-    loglik_sd: Option<String>,
+    loglik_se: Option<String>,
+    replicate_loglik_sd: Option<String>,
+    replicate_ess: Option<String>,
+    replicates_tsv: Option<String>,
 }
 
 fn single(dir: &Path, args: &[&str]) -> Single {
@@ -171,19 +174,25 @@ fn single(dir: &Path, args: &[&str]) -> Single {
         .find_map(|l| l.trim_start().strip_prefix("stored "))
         .unwrap_or_else(|| panic!("no `stored` line:\n{err}"))
         .trim().to_string();
-    let toml = std::fs::read_to_string(dir.join(leaf).join("loglik.toml")).unwrap();
+    let toml = std::fs::read_to_string(dir.join(&leaf).join("loglik.toml")).unwrap();
     let field = |k: &str| toml.lines().find_map(|l| l.strip_prefix(k)).map(str::to_string);
+    let replicates_tsv = std::fs::read_to_string(dir.join(&leaf).join("replicates.tsv")).ok();
     Single {
         run_id,
         loglik: field("loglik = ").expect("loglik"),
-        loglik_sd: field("loglik_sd = "),
+        loglik_se: field("loglik_se = "),
+        replicate_loglik_sd: field("replicate_loglik_sd = "),
+        replicate_ess: field("replicate_ess = "),
+        replicates_tsv,
     }
 }
 
 const COMMON: [&str; 5] = ["--fit", "fit.toml", "--particles", "200", "--seed"];
 
-/// Every row's `loglik`, `loglik_sd` and `run_id` equal the single
-/// call at that row's values, for one replicate and for three.
+/// Every row's `loglik`, `loglik_se`, `replicate_loglik_sd`, `replicate_ess`
+/// and `run_id` equal the single call at that row's values, for one replicate
+/// and for three, and multi-replicate `loglik` matches log-mean-exp of the
+/// individual replicates (not their arithmetic mean).
 #[test]
 fn each_row_equals_the_single_call_at_its_values() {
     for replicates in ["1", "3"] {
@@ -204,10 +213,6 @@ fn each_row_equals_the_single_call_at_its_values() {
             let mut one = args.clone();
             one.extend(["--param", &beta, "--param", &gamma]);
             let s = single(own.path(), &one);
-            eprintln!(
-                "replicates {replicates}, point {i} ({beta}, {gamma}): design loglik {} sd {:?} \
-                 run_id {}; single loglik {} sd {:?} run_id {}",
-                row["loglik"], row["loglik_sd"], row["run_id"], s.loglik, s.loglik_sd, s.run_id);
             let design_ll: f64 = row["loglik"].parse().unwrap();
             let single_ll: f64 = s.loglik.parse().unwrap();
             assert!(design_ll.is_finite(), "point {i} must score finite: {design_ll}");
@@ -215,12 +220,39 @@ fn each_row_equals_the_single_call_at_its_values() {
                 "point {i}: the design row and the single call must score the same number");
             assert_eq!(row["run_id"], s.run_id, "point {i}: one stored leaf");
             match replicates {
-                "1" => assert_eq!(row["loglik_sd"], "", "no spread for one replicate"),
-                _ => assert_eq!(
-                    row["loglik_sd"].parse::<f64>().unwrap().to_bits(),
-                    s.loglik_sd.as_deref().expect("a spread").parse::<f64>().unwrap().to_bits(),
-                    "point {i}: the spread over replicates"),
+                "1" => {
+                    assert_eq!(row["loglik_se"], "", "no SE for one replicate");
+                    assert_eq!(row["replicate_loglik_sd"], "", "no spread for one replicate");
+                    assert_eq!(row["replicate_ess"], "", "no replicate ESS for one replicate");
+                }
+                _ => {
+                    assert_eq!(
+                        row["loglik_se"].parse::<f64>().unwrap().to_bits(),
+                        s.loglik_se.as_deref().expect("an SE").parse::<f64>().unwrap().to_bits(),
+                        "point {i}: jackknife SE");
+                    assert_eq!(
+                        row["replicate_loglik_sd"].parse::<f64>().unwrap().to_bits(),
+                        s.replicate_loglik_sd.as_deref().expect("a spread").parse::<f64>().unwrap().to_bits(),
+                        "point {i}: sample SD over replicates");
+                    assert_eq!(
+                        row["replicate_ess"].parse::<f64>().unwrap().to_bits(),
+                        s.replicate_ess.as_deref().expect("an ESS").parse::<f64>().unwrap().to_bits(),
+                        "point {i}: Kish replicate ESS");
+                    // Cross-check against replicates.tsv using log-mean-exp directly.
+                    let rep_rows = table(s.replicates_tsv.as_deref().expect("replicates.tsv"));
+                    assert_eq!(rep_rows.len(), 3);
+                    assert!(rep_rows.iter().all(|r| r["status"] == "ok"));
+                    let rep_lls: Vec<f64> = rep_rows.iter().map(|r| r["loglik"].parse::<f64>().unwrap()).collect();
+                    let (want_lme, want_se) = numerics::logmeanexp_with_se(&rep_lls);
+                    assert_eq!(design_ll.to_bits(), want_lme.to_bits(), "loglik must be log-mean-exp");
+                    assert_eq!(row["loglik_se"].parse::<f64>().unwrap().to_bits(), want_se.to_bits());
+                    assert_eq!(
+                        row["replicate_ess"].parse::<f64>().unwrap().to_bits(),
+                        numerics::replicate_ess(&rep_lls).to_bits()
+                    );
+                }
             }
+            assert_eq!(row["n_collapsed"], "0");
             assert_eq!(row["n_failed"], "0");
             assert_eq!(row["failure"], "");
         }
@@ -285,31 +317,64 @@ fn failing(cases: &str, design: &str) -> (Option<i32>, Vec<Row>, String) {
     (out.status.code(), rows, stderr(&out))
 }
 
-/// Point 1 failed in every replicate and points 0 and 2 were scored. The
-/// failure is a property of the point, so the point is a stored result.
-fn assert_point_1_failed(rows: &[Row], err: &str, cause: &str) {
+/// Point 1 collapsed in every replicate (genuine zero likelihood) while points
+/// 0 and 2 were scored.
+fn assert_point_1_collapsed(rows: &[Row], err: &str, cause: &str) {
     assert_eq!(rows.len(), 3, "{err}");
     let row = &rows[1];
     assert_eq!(row["loglik"], "-inf", "{err}");
-    assert_eq!(row["loglik_sd"], "", "no spread over failed replicates");
+    assert_eq!(row["loglik_se"], "", "no SE when all replicates collapsed");
+    assert_eq!(row["replicate_loglik_sd"], "", "no spread when all replicates collapsed");
+    assert_eq!(row["replicate_ess"], "", "no ESS when all replicates collapsed");
+    assert_eq!(row["n_collapsed"], "2");
+    assert_eq!(row["n_failed"], "0");
+    assert_eq!(row["run_id"].len(), 64, "a collapsed point is stored: {row:?}");
+    assert!(row["failure"].contains(cause), "the failure names its cause: {:?}", row["failure"]);
+    assert!(!row["failure"].starts_with("error: "), "{:?}", row["failure"]);
+    for i in [0, 2] {
+        assert!(rows[i]["loglik"].parse::<f64>().unwrap().is_finite(), "point {i} is scored");
+        assert!(rows[i]["loglik_se"].parse::<f64>().unwrap().is_finite());
+        assert!(rows[i]["replicate_loglik_sd"].parse::<f64>().unwrap().is_finite());
+        assert!(rows[i]["replicate_ess"].parse::<f64>().unwrap().is_finite());
+        assert_eq!(rows[i]["n_collapsed"], "0");
+        assert_eq!(rows[i]["n_failed"], "0");
+        assert_eq!(rows[i]["failure"], "");
+        assert_eq!(rows[i]["run_id"].len(), 64);
+    }
+    assert!(err.contains("1 of 3 design points collapsed in every replicate"), "{err}");
+}
+
+/// Point 1 failed computationally in every replicate while points 0 and 2 were
+/// scored. Combined `loglik` is withheld (empty cell), not `-inf`.
+fn assert_point_1_failed(rows: &[Row], err: &str, cause: &str) {
+    assert_eq!(rows.len(), 3, "{err}");
+    let row = &rows[1];
+    assert_eq!(row["loglik"], "", "computational failure withholds combined loglik: {row:?}");
+    assert_eq!(row["loglik_se"], "", "no SE over failed replicates");
+    assert_eq!(row["replicate_loglik_sd"], "", "no spread over failed replicates");
+    assert_eq!(row["replicate_ess"], "", "no ESS over failed replicates");
+    assert_eq!(row["n_collapsed"], "0");
     assert_eq!(row["n_failed"], "2");
     assert_eq!(row["run_id"].len(), 64, "a failed point is stored: {row:?}");
     assert!(row["failure"].contains(cause), "the failure names its cause: {:?}", row["failure"]);
     assert!(!row["failure"].starts_with("error: "), "{:?}", row["failure"]);
     for i in [0, 2] {
         assert!(rows[i]["loglik"].parse::<f64>().unwrap().is_finite(), "point {i} is scored");
-        assert!(rows[i]["loglik_sd"].parse::<f64>().unwrap().is_finite());
+        assert!(rows[i]["loglik_se"].parse::<f64>().unwrap().is_finite());
+        assert!(rows[i]["replicate_loglik_sd"].parse::<f64>().unwrap().is_finite());
+        assert!(rows[i]["replicate_ess"].parse::<f64>().unwrap().is_finite());
+        assert_eq!(rows[i]["n_collapsed"], "0");
         assert_eq!(rows[i]["n_failed"], "0");
         assert_eq!(rows[i]["failure"], "");
         assert_eq!(rows[i]["run_id"].len(), 64);
     }
-    assert!(err.contains("1 of 3 design points failed"), "{err}");
+    assert!(err.contains("1 of 3 design points failed computationally"), "{err}");
 }
 
-/// The first way a point fails: every replicate scores `-inf`. At
-/// `gamma = 50` every particle's `I` is 0 by the last observation, of 2
-/// cases, which a Poisson with rate 0 scores `-inf`. The collapse falls on the
-/// last observation, so the filter returns `-inf` rather than an error.
+/// Genuine zero likelihood: every replicate scores `-inf`. At `gamma = 50`
+/// every particle's `I` is 0 by the last observation, of 2 cases, which a
+/// Poisson with rate 0 scores `-inf` (`ObservedOutsideSupport`). This is
+/// counted in `n_collapsed`, NOT `n_failed`, and `loglik = -inf`.
 #[test]
 fn a_point_that_scores_minus_inf_is_a_row() {
     let (code, rows, err) = failing(
@@ -317,12 +382,11 @@ fn a_point_that_scores_minus_inf_is_a_row() {
         "beta\tgamma\n1.0\t1.0\n0.1\t50\n1.1\t1.0\n",
     );
     assert_eq!(code, Some(0), "{err}");
-    assert_point_1_failed(&rows, &err, "the log-likelihood is -inf at these parameters");
+    assert_point_1_collapsed(&rows, &err, "the log-likelihood is -inf at these parameters");
 }
 
-/// The second way a point fails: the filter returns an error. With the
-/// first observation at t = 6 the swarm at `gamma = 50` is empty for every
-/// window, and the filter stops with `PFDegenerate { EssCollapsed }`.
+/// Computational failure: the filter stops early with `PFDegenerate { EssCollapsed }`.
+/// Counted in `n_failed` (not `n_collapsed`), with combined `loglik` withheld.
 #[test]
 fn a_point_where_the_filter_stops_with_an_error_is_a_row() {
     let cases = "time\tcases\n6\t8\n8\t9\n10\t8\n";
@@ -337,8 +401,8 @@ fn a_point_where_the_filter_stops_with_an_error_is_a_row() {
     let (code, rows, err) = failing(cases, "beta\tgamma\n0.1\t50\n0.12\t45\n");
     assert_eq!(code, Some(3), "every point failed:\n{err}");
     assert_eq!(rows.len(), 2, "the table is still written");
-    assert!(rows.iter().all(|r| r["loglik"] == "-inf" && r["run_id"].len() == 64 && r["n_failed"] == "2"));
-    assert!(err.contains("every one of the 2 design points failed"), "{err}");
+    assert!(rows.iter().all(|r| r["loglik"].is_empty() && r["run_id"].len() == 64 && r["n_failed"] == "2" && r["n_collapsed"] == "0"));
+    assert!(err.contains("every one of the 2 design points failed computationally"), "{err}");
 }
 
 /// The refusals beside `--sweep-file`.
@@ -479,8 +543,10 @@ fn a_collapsed_point_is_stored_and_reused() {
         .unwrap_or_else(|| panic!("the collapsed run is stored:\n{err}"))
         .trim().to_string();
     let toml = std::fs::read_to_string(Path::new(&folder).join("loglik.toml")).unwrap();
-    assert!(!toml.contains("loglik = "), "a collapsed run has no log-likelihood:\n{toml}");
-    assert!(toml.contains("n_failed = 1\n"), "{toml}");
+    assert!(toml.contains("schema = \"camdl.pfilter-loglik/2\"\n"), "{toml}");
+    assert!(toml.contains("loglik = -inf\n"), "a genuinely collapsed run records loglik = -inf:\n{toml}");
+    assert!(toml.contains("n_collapsed = 1\n"), "{toml}");
+    assert!(!toml.contains("n_failed ="), "genuine collapse is not a computational failure:\n{toml}");
     assert!(toml.contains("failure = ") && toml.contains("the log-likelihood is -inf"), "{toml}");
 
     let again = pfilter(dir.path(), &args);
@@ -509,7 +575,7 @@ fn a_design_with_an_infeasible_point_takes_its_label() {
     let err = stderr(&out);
     assert_eq!(out.status.code(), Some(0), "{err}");
     let written = std::fs::read(dir.path().join("landscape.tsv")).unwrap();
-    assert_point_1_failed(&table(&String::from_utf8_lossy(&written)), &err,
+    assert_point_1_collapsed(&table(&String::from_utf8_lossy(&written)), &err,
         "the log-likelihood is -inf at these parameters");
 
     let shown = cat(dir.path(), "@scan");
@@ -628,4 +694,92 @@ fn an_errored_run_stores_no_by_product() {
         })
         .collect();
     assert!(left.is_empty(), "the run's folder holds no by-product and no claim: {left:?}");
+}
+
+/// `--replicates-out PATH` writes one row per replicate (with `status`: `ok`,
+/// `collapsed`, or `failed`) for `--sweep-file`, single-point, and `--no-store`
+/// calls, matching the combined design table under log-mean-exp.
+#[test]
+fn replicates_out_writes_per_replicate_rows_with_status() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    std::fs::write(dir.path().join("cases.tsv"), COLLAPSE_CASES).unwrap();
+    std::fs::write(dir.path().join("design.tsv"), "beta\tgamma\n1.0\t1.0\n0.1\t50\n1.1\t1.0\n").unwrap();
+    let mut args = vec![
+        "--sweep-file", "design.tsv",
+        "-o", "landscape.tsv",
+        "--replicates-out", "reps.tsv",
+    ];
+    args.extend(COMMON);
+    args.extend(["1", "--replicates", "3"]);
+    let out = pfilter(dir.path(), &args);
+    let err = stderr(&out);
+    assert!(out.status.success(), "{err}");
+
+    let summary = table(&std::fs::read_to_string(dir.path().join("landscape.tsv")).unwrap());
+    let reps = table(&std::fs::read_to_string(dir.path().join("reps.tsv")).unwrap());
+    assert_eq!(reps.len(), 9, "3 points × 3 replicates");
+    for (pt_idx, pt) in summary.iter().enumerate() {
+        let pt_reps: Vec<&Row> = reps.iter().filter(|r| r["point_id"] == pt["point_id"]).collect();
+        assert_eq!(pt_reps.len(), 3);
+        assert_eq!(
+            pt_reps.iter().map(|r| r["replicate"].as_str()).collect::<Vec<_>>(),
+            ["1", "2", "3"]
+        );
+        if pt_idx == 1 {
+            assert!(pt_reps.iter().all(|r| r["status"] == "collapsed" && r["loglik"] == "-inf"), "{pt_reps:?}");
+        } else {
+            assert!(pt_reps.iter().all(|r| r["status"] == "ok"), "{pt_reps:?}");
+            let vals: Vec<f64> = pt_reps.iter().map(|r| r["loglik"].parse().unwrap()).collect();
+            let (lme, se) = numerics::logmeanexp_with_se(&vals);
+            assert_eq!(pt["loglik"].parse::<f64>().unwrap().to_bits(), lme.to_bits());
+            assert_eq!(pt["loglik_se"].parse::<f64>().unwrap().to_bits(), se.to_bits());
+            assert_eq!(pt_reps[0]["run_id"], pt["run_id"]);
+        }
+    }
+
+    // Error point: status = "failed" and empty loglik cell.
+    let err_dir = tempfile::tempdir().unwrap();
+    fixture(err_dir.path());
+    std::fs::write(err_dir.path().join("cases.tsv"), "time\tcases\n6\t8\n8\t9\n10\t8\n").unwrap();
+    std::fs::write(err_dir.path().join("design.tsv"), "beta\tgamma\n1.0\t1.0\n0.1\t50\n").unwrap();
+    let mut err_args = vec![
+        "--sweep-file", "design.tsv",
+        "-o", "landscape.tsv",
+        "--replicates-out", "reps.tsv",
+        "--no-store",
+    ];
+    err_args.extend(COMMON);
+    err_args.extend(["1", "--replicates", "2"]);
+    let out = pfilter(err_dir.path(), &err_args);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let reps = table(&std::fs::read_to_string(err_dir.path().join("reps.tsv")).unwrap());
+    assert_eq!(reps.len(), 4);
+    assert!(reps[0..2].iter().all(|r| r["status"] == "ok" && r["run_id"].is_empty()));
+    assert!(reps[2..4].iter().all(|r| r["status"] == "failed" && r["loglik"].is_empty() && r["run_id"].is_empty()));
+
+    // Single-point call (both --replicates 3 and --replicates 1).
+    let single_dir = tempfile::tempdir().unwrap();
+    fixture(single_dir.path());
+    let out = pfilter(single_dir.path(), &[
+        "--fit", "fit.toml", "--particles", "200", "--seed", "1",
+        "--param", "beta=0.8", "--param", "gamma=1.5",
+        "--replicates", "3", "--replicates-out", "single_reps.tsv",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let srows = table(&std::fs::read_to_string(single_dir.path().join("single_reps.tsv")).unwrap());
+    assert_eq!(srows.len(), 3);
+    assert!(srows.iter().all(|r| r["status"] == "ok" && !r.contains_key("point_id")));
+
+    let out = pfilter(single_dir.path(), &[
+        "--fit", "fit.toml", "--particles", "200", "--seed", "1",
+        "--param", "beta=0.8", "--param", "gamma=1.5",
+        "--replicates", "1", "--replicates-out", "one_rep.tsv",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let orows = table(&std::fs::read_to_string(single_dir.path().join("one_rep.tsv")).unwrap());
+    assert_eq!(orows.len(), 1);
+    assert_eq!(orows[0]["replicate"], "1");
+    assert_eq!(orows[0]["seed"], "1");
+    assert_eq!(orows[0]["status"], "ok");
 }

@@ -333,10 +333,10 @@ pfilter_fit	stderr	line	── method:	pfilter
 pfilter_fit	stderr	line	loglik =	-64.5 ± 0.5 (3 reps, 200 particles
 pfilter_fit.summary	stdout	line	pfilter	pfilter
 pfilter_fit.summary	stdout	line	loglik =	-64.5 ± 0.5 (3 reps, 200 particles)
-pfilter.replicates	stdout	line	seed	loglik
-pfilter.replicates	stdout	line	-43.9979	-43.9979
+pfilter.replicates	stdout	line	seed	status
+pfilter.replicates	stdout	line	-43.9979	ok
 pfilter.replicates	stderr	line	pfilter:	3 replicates × 100 particles
-pfilter.replicates	stderr	line	loglik =	-44.1 ± 0.2 (3 replicates, N=100)
+pfilter.replicates	stderr	line	loglik =	-44.1 ± 0.08 SE (replicate SD = 0.15, ESS = 3.0; 3 replicates, N=100)
 pfilter.replicates	stderr	line	stored	pfilter/sir-
 pfilter.files	stderr	line	[info] --save-filtering	emits filtering marginals
 pfilter.files	stderr	line	trace written to	tr.tsv

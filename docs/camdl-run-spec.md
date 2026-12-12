@@ -2561,12 +2561,15 @@ A stored prediction scored against its outcomes. Contract version 2.
 
 #### `pfilter`
 
-A particle filter run at one parameter point. Contract version 1.
+A particle filter run at one parameter point. Contract version 2.
 
-- `loglik`: `loglik.toml`, TOML (always). `loglik`, `n_replicates` and
-  `n_particles`: the log-likelihood estimate.
+- `loglik`: `loglik.toml`, TOML (always). Schema `camdl.pfilter-loglik/2`:
+  `loglik` (log-mean-exp), `n_replicates`, `n_particles`, `loglik_se` (jackknife
+  SE), `replicate_loglik_sd`, `replicate_ess`, `n_collapsed`, `n_failed`, and
+  `failure`.
 - `replicates`: `replicates.tsv`, TSV (with `--replicates` above 1). Each
-  replicate filter's log-likelihood.
+  replicate filter's seed, log-likelihood, and status (`ok`, `collapsed`, or
+  `failed`). Header: `seed`, `loglik`, `status`.
 - `provenance`: `provenance.json`, JSON, provenance (always). The parameter
   values as resolved, with where each came from.
 
@@ -2826,7 +2829,7 @@ This is the manifest of a filter run with `--pf-health`:
       "kind": "pfilter",
       "run_id": "9babe8c932c64568e233168cda98907e91318b9855f526505089e14bfe00b3a0",
       "upstream": null,
-      "contract": 1,
+      "contract": 2,
       "attributes": {
         "model": "sir",
         "seed": 1
@@ -5028,35 +5031,56 @@ depend on the schedule.
 
 **The table**, to `-o PATH` or stdout, one row per design point in file order:
 
-| column          | meaning                                                                                           |
-| --------------- | ------------------------------------------------------------------------------------------------- |
-| `point_id`      | the row's `point_id`, else its 0-based row                                                        |
-| `sweep:<param>` | one per design column, name-sorted: the value scored                                              |
-| `loglik`        | the mean over replicates of the estimated log-likelihood; `-inf` when any replicate failed        |
-| `loglik_sd`     | the standard deviation over replicates; empty under `--replicates 1` or when any replicate failed |
-| `n_failed`      | how many replicates failed (below)                                                                |
-| `failure`       | empty when every replicate scored; else the first failed replicate's message, on one line         |
-| `run_id`        | the stored result (`camdl cat <run_id>`); empty under `--no-store`, whose store is deleted        |
+| column                | meaning                                                                                                                       |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `point_id`            | the row's `point_id`, else its 0-based row                                                                                    |
+| `sweep:<param>`       | one per design column, name-sorted: the value scored                                                                          |
+| `loglik`              | log-mean-exp over replicates (`log(mean(exp(x)))`, matching `pomp::logmeanexp`); `-inf` if all collapsed; empty if any failed |
+| `loglik_se`           | leave-one-out jackknife SE of `loglik`; empty under `--replicates 1`, fewer than 2 finite replicates, or any failed           |
+| `replicate_loglik_sd` | sample SD of the finite replicate log-likelihoods (not a standard error); empty when fewer than 2 finite or any failed        |
+| `replicate_ess`       | Kish effective sample size `(Σ w_i)² / Σ w_i²` of likelihood weights across replicates; empty when no finite replicate        |
+| `n_collapsed`         | replicates with genuine zero observation likelihood (`L̂ = 0`, included in the likelihood-scale average as `0`)                |
+| `n_failed`            | replicates that failed computationally (heuristic abort such as `PFDegenerate`, out-of-domain/NaN error, or runtime error)    |
+| `failure`             | empty when every replicate scored; else the first failed (or collapsed, when all collapsed) replicate's message on one line   |
+| `run_id`              | the stored result (`camdl cat <run_id>`); empty under `--no-store`, whose store is deleted                                    |
 
 Numbers are written in shortest round-trip form, so a `loglik` read back equals
 the stored one.
 
-**Failed points.** A replicate fails at a design point in either of two ways: it
-scores `-inf` (every particle's weight is zero at some observation), or the
-filter stops with an error, such as a degeneracy error when the effective sample
-size stays collapsed over several observations. Both are recorded in the row and
-neither stops the run. In the `failure` column the message is on one line: tabs
-and newlines are replaced by spaces, and a degeneracy error leaves out the
-wall-clock time it carries, so a rerun writes the same table. Either failure is
-determined by the point, so the point is stored as a completed result holding no
-log-likelihood, the number of replicates that failed and the first one's
-message, and a rerun reuses it. A point whose every replicate failed has
-`loglik = -inf` and `n_failed` equal to `--replicates`. After the table, the run
-prints how many points failed entirely and the first failure message. The run
-exits with status 3, the status of a single call whose filter failed, only when
-every point failed, and with 0 otherwise. A single call without `--sweep-file`
-whose filter fails at every replicate is stored the same way and exits with
-status 3.
+**Per-replicate export (`--replicates-out PATH`).** Pass `--replicates-out PATH`
+to write one row per replicate (`point_id`, `sweep:<param>` columns under
+`--sweep-file`, then `replicate`, `seed`, `loglik`, `status`, `run_id`), where
+`status` is `ok`, `collapsed` (`loglik = -inf`), or `failed` (empty `loglik`).
+It works with `--sweep-file`, single-point runs, `--replicates 1`, and
+`--no-store`. For a labeled design already in the store,
+`camdl cat @L
+replicates --each` prints each stored point's `replicates.tsv`.
+
+**Collapsed vs failed points.** Replicate failures split into two distinct
+classes:
+
+- **Genuine zero likelihood (`collapsed`, `n_collapsed`).** Every live particle
+  received zero observation probability (`L̂_i = 0`, e.g. observing positive
+  counts when every particle's Poisson rate or binomial trial count is zero).
+  This is a valid realization of the unbiased particle-filter likelihood
+  estimator and enters the likelihood-scale mean as `0` (`-inf` on the log
+  scale). When at least one replicate is finite, `loglik` is finite; when all
+  replicates collapse, `loglik = -inf`.
+- **Computational failure (`failed`, `n_failed`).** The filter aborted early on
+  a heuristic (such as `PFDegenerate`), encountered an out-of-domain or NaN
+  observation argument, or hit another runtime error. This is not a valid zero
+  realization, so any `n_failed > 0` withholds the combined `loglik` (empty cell
+  in the design table, absent in `loglik.toml`).
+
+Neither stops a design run. In the `failure` column the message is on one line:
+tabs and newlines are replaced by spaces, and a degeneracy error leaves out the
+wall-clock time it carries, so a rerun writes the same table. Both outcomes are
+determined by the point, so the point is stored as a completed result and reused
+on rerun. After the table, the run warns about points that failed
+computationally or collapsed in every replicate, and exits with status 3 only
+when no design point produced a finite log-likelihood (0 otherwise). A single
+call without `--sweep-file` whose filter produces no finite replicate is stored
+the same way and exits with status 3.
 
 A point that does not complete for a reason a rerun could change, such as the
 compute budget of `--pf-max-substeps` or a store or I/O error, is not stored.

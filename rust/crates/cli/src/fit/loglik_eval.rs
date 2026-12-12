@@ -249,6 +249,7 @@ pub fn run_loglik_eval(
 /// Test-friendly inner core taking raw `(ll, FilterStats)` from a synthetic
 /// scorer (finite values map to `Ok`, `-∞` to `Collapsed`, `NaN`/`+∞` to
 /// `Failed`).
+#[cfg(test)]
 pub fn run_loglik_eval_with_scorer<F>(
     results: &[(usize, IF2Result)],
     cfg: &LoglikEvalConfig,

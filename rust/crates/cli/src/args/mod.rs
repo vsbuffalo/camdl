@@ -2478,7 +2478,7 @@ Examples:
   camdl pfilter sir.camdl --params p.toml --data cases.tsv \\
       --particles 5000 --seed 1
 
-  # Multiple replicate filters for loglik SD
+  # Multiple replicate filters for log-mean-exp loglik, jackknife SE, and replicate SD
   camdl pfilter sir.camdl --params p.toml --data cases.tsv \\
       --particles 2000 --replicates 10
 
@@ -2490,9 +2490,9 @@ Examples:
   camdl pfilter sir.camdl --params p.toml --data cases.tsv \\
       --particles 5000 --save-prequential preq
 
-  # Loglik at every row of a design (one table row per point)
+  # Loglik at every row of a design (summary table + per-replicate table)
   camdl pfilter sir.camdl --fit fit.toml --sweep-file design.tsv \\
-      --particles 1000 --replicates 5 -o landscape.tsv
+      --particles 1000 --replicates 5 -o landscape.tsv --replicates-out landscape_reps.tsv
 "))]
 // gh#194: `--scenario` and explicit-θ flags (`--params` / `--param`) are a
 // hard conflict on pfilter. A scenario's `set`/`scale` block resolves at a
@@ -2597,11 +2597,19 @@ pub struct PfilterArgs {
     #[input(adds)]
     pub pf_health: Option<String>,
 
-    /// Write the log-likelihood (each replicate's under `--replicates`) to
-    /// this file instead of stdout
+    /// Write the log-likelihood (each replicate's under `--replicates`, or
+    /// the design summary table under `--sweep-file`) to this file instead of
+    /// stdout
     #[arg(short, long)]
     #[input(export)]
     pub output: Option<PathBuf>,
+
+    /// Write a per-replicate TSV (`replicate`, `seed`, `loglik`, `status`,
+    /// `run_id`, preceded by `point_id` and `sweep:<param>` columns under
+    /// `--sweep-file`) to this path; pure export, does not change run identity
+    #[arg(long = "replicates-out", value_name = "PATH")]
+    #[input(export)]
+    pub replicates_out: Option<PathBuf>,
 
     /// Export the final particle states, a by-product of the run, to this
     /// TSV. Under a `--fit` config's `holdout_after`, the run binds only the

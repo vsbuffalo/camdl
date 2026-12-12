@@ -214,14 +214,21 @@ share random numbers, so their errors are correlated. `--fit` supplies the data,
 the likelihood and the fit's `[fixed]` values.
 
 The table has `point_id`, one `sweep:<param>` column per design column, `loglik`
-(the mean over replicates), `loglik_sd` (empty under `--replicates 1` or when a
-replicate failed), `n_failed`, `failure` and `run_id`. A replicate fails when it
-scores `-inf` or the filter stops with an error; a point whose every replicate
-failed is a row with `loglik = -inf` and its first failure message, stored like
-any other point, and the run fails only when every point failed. A `--param` or
-`--scenario` that would override a design column is refused, as is every per-run
-output (`--trace`, `--save-paths` and the rest). Full reference: run spec §5.5,
-"Scoring a design".
+(log-mean-exp over replicates: `log(mean(exp(x)))`), `loglik_se` (jackknife SE
+of `loglik`), `replicate_loglik_sd` (sample SD of the finite replicate
+log-likelihoods), `replicate_ess` (Kish effective sample size of the likelihood
+weights across replicates), `n_collapsed`, `n_failed`, `failure` and `run_id`.
+Pass `--replicates-out PATH` to write a per-replicate TSV (with a `status`
+column: `ok`, `collapsed`, or `failed`), or read the stored per-replicate files
+later with `camdl cat @L replicates --each`. Genuine zero-likelihood collapses
+(`L̂ = 0`) enter the average as zero likelihood (`n_collapsed`); a point whose
+every replicate collapsed has `loglik = -inf`. Computational failures (such as
+`PFDegenerate` or out-of-domain errors) are counted in `n_failed` and withhold
+the combined `loglik` (empty cell). Neither stops the run, and the run exits
+with status 3 only when no point produces a finite log-likelihood. A `--param`
+or `--scenario` that would override a design column is refused, as is every
+per-run output (`--trace`, `--save-paths` and the rest). Full reference: run
+spec §5.5, "Scoring a design".
 
 The points are not a posterior sample and are not a source of chain starts: a
 fit whose chains should begin somewhere informed starts `from_prior` (the

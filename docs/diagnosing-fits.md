@@ -88,10 +88,12 @@ two reasons:
 design ([`camdl docs workflow`](workflow.md)), and it has both properties:
 
 - **Each value is a noisy estimate.** Score the design with `--replicates N` and
-  each row's `loglik` is the mean over N filter runs, with `loglik_sd` their
-  standard deviation. Read the spread, not just the shape of the
-  log-likelihoods: a peak built from points whose spread is large is an
-  artifact.
+  each row's `loglik` is the log-mean-exp over N filter runs, with `loglik_se`
+  its jackknife standard error, `replicate_loglik_sd` the sample standard
+  deviation of the replicate log-likelihoods, and `replicate_ess` the Kish
+  effective sample size across replicates. Read the standard error and spread,
+  not just the shape of the log-likelihoods: a peak built from points whose
+  `loglik_se` is large or whose `replicate_ess` is near 1 is an artifact.
 - **It is prior-free.** The table is the likelihood, not the posterior, so a
   flat direction a prior would tame still looks explorable. High-scoring points
   that sit against a bound mark a direction the data alone do not identify.

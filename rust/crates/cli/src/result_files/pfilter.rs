@@ -1,10 +1,16 @@
 //! The files of a filter run and of its by-products.
 
-use super::{find, Files, Format, ParseFile, ResultFile, Role};
+use super::{find, Column, Files, Format, ParseFile, ResultFile, Role};
 use crate::pfilter_store::{
     FilteredStreams, Filtering, FinalState, Pfilter, PfHealth, Prequential, SavedPaths, Trace, LOGLIK_FILE,
     PROVENANCE_FILE, REPLICATES_FILE,
 };
+
+const REPLICATES_COLUMNS: [Column; 3] = [
+    Column::Named("seed"),
+    Column::Named("loglik"),
+    Column::Named("status"),
+];
 
 /// The files of a filter run (`pfilter`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,10 +54,16 @@ impl ResultFile for PfilterFile {
             PfilterFile::Provenance => Format::Json,
         }
     }
+    fn columns(&self) -> &'static [Column] {
+        match self {
+            PfilterFile::Replicates => &REPLICATES_COLUMNS,
+            _ => &[],
+        }
+    }
     fn about(&self) -> &'static str {
         match self {
-            PfilterFile::Loglik => "`loglik`, `n_replicates` and `n_particles`: the log-likelihood estimate.",
-            PfilterFile::Replicates => "Each replicate filter's log-likelihood.",
+            PfilterFile::Loglik => "Schema `camdl.pfilter-loglik/2`: `loglik` (log-mean-exp), `n_replicates`, `n_particles`, `loglik_se` (jackknife SE), `replicate_loglik_sd`, `replicate_ess`, `n_collapsed`, `n_failed`, and `failure`.",
+            PfilterFile::Replicates => "Each replicate filter's seed, log-likelihood, and status (`ok`, `collapsed`, or `failed`).",
             PfilterFile::Provenance => "The parameter values as resolved, with where each came from.",
         }
     }
@@ -59,7 +71,7 @@ impl ResultFile for PfilterFile {
 
 impl Files for Pfilter {
     type File = PfilterFile;
-    const CONTRACT: u16 = 1;
+    const CONTRACT: u16 = 2;
 }
 
 impl ParseFile for PfilterFile {

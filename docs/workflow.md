@@ -167,11 +167,17 @@ camdl pfilter model.camdl --fit fit.toml --sweep-file design.tsv \
 `--fit` supplies the data, the likelihood the fit scores and the values of its
 `[fixed]` parameters; the design supplies the `[estimate]` parameters. The table
 has one row per point: `point_id`, the point's values as `sweep:<param>`,
-`loglik` (the mean over replicates), `loglik_sd` (its spread, the Monte Carlo
-error), `n_failed`, `failure` and `run_id`. A point where the filter fails, by
-scoring `-inf` or by stopping with an error, is a row with `loglik = -inf` and
-the first failure message, and the run goes on. Each row is the result the
-single call
+`loglik` (log-mean-exp over replicates: `log(mean(exp(x)))`), `loglik_se`
+(jackknife Monte Carlo standard error of that log-mean-exp),
+`replicate_loglik_sd` (sample SD of the finite replicate log-likelihoods),
+`replicate_ess` (Kish effective sample size across replicates), `n_collapsed`
+(replicates with genuine zero observation weight), `n_failed` (replicates that
+failed computationally), `failure` and `run_id`. Pass `--replicates-out PATH` to
+also write per-replicate rows (`replicate`, `seed`, `loglik`, `status`). A point
+where every replicate genuinely collapses is a row with `loglik = -inf` and
+`n_collapsed = N`; a point where any replicate fails computationally has an
+empty `loglik` and `n_failed > 0`; neither stops the run. Each row is the result
+the single call
 `camdl pfilter model.camdl --fit fit.toml --param beta=… --param gamma=…` gives
 with the same flags, stored as that call's result, so a run that was interrupted
 computes only the points it had not reached. A table of this kind is worth

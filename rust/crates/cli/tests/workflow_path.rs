@@ -723,7 +723,9 @@ fn an_unreadable_member_blocks_only_the_lookups_it_could_answer() {
     let folders = p.folders();
     std::fs::remove_file(folders[&id_of("pf_health")].join("run.json")).unwrap();
     let run = folders[&id_of("pfilter")].clone();
-    assert!(p.ok(&["cat", "@pf"]).starts_with("loglik"), "the run's default file");
+    let body = p.ok(&["cat", "@pf"]);
+    assert!(body.starts_with("schema = \"camdl.pfilter-loglik/2\"") && body.contains("\nloglik = "),
+        "the run's default file: {body}");
     assert_eq!(p.path_of(&["@pf", "loglik"]), run.join("loglik.toml"));
     assert_eq!(p.path_of(&[&id_of("pfilter"), "loglik"]), run.join("loglik.toml"));
     assert!(p.ok(&["show", "@pf"]).contains("pfilter"));
