@@ -541,9 +541,9 @@ fn an_origin_at_the_training_end_is_the_forecast_from_it() {
 }
 
 /// Each refusal of `--origin` reaches the user with its message: without
-/// `--horizon`; before the end of the training rows; at no row's end; after
-/// the last row given; rows that do not begin with the training rows; and on
-/// a fixed point given with a model file. Nothing is stored.
+/// `--horizon`; before the end of the training rows (on a fit or a fixed point
+/// with `--holdout-after`); at no row's end; after the last row given; and
+/// rows that do not begin with the training rows. Nothing is stored.
 #[test]
 fn an_origin_the_forecast_cannot_be_made_from_is_refused() {
     let fresh = tempfile::tempdir().unwrap();
@@ -568,9 +568,153 @@ fn an_origin_the_forecast_cannot_be_made_from_is_refused() {
     let err = refused(cwd.path(), &root, &later(&["--origin", "30", "--data", "daily_cases=d.tsv"]), &[("d.tsv", daily_with(3, "50"))]);
     assert!(err.contains("row 3 of 'daily_cases' (time 3) has value 50 in the rows given and value 6"), "{err}");
 
-    let err = refused(cwd.path(), &root, &[&FIXED[..6], &["--n-draws", "4", "--horizon", "1 weeks", "--origin", "30"]].concat(), &[]);
-    assert!(err.contains("--origin \"30\" forecasts from a time after the training rows") && err.contains("stored fit"), "{err}");
+    // Fixed-point `--origin` refusals mirror stored-fit refusals.
+    let err = refused(cwd.path(), &root, &[&FIXED[..6], &["--n-draws", "4", "--origin", "30"]].concat(), &[]);
+    assert!(err.contains("--origin \"30\" moves a forecast's origin, and no forecast is asked for"), "{err}");
+
+    let err = refused(cwd.path(), &root, &[&FIXED[..6], &["--n-draws", "4", "--horizon", "1 weeks", "--origin", "30.5"]].concat(), &[]);
+    assert!(
+        err.contains("--origin t = 30.5 is not a time at which a row of the data the forecast is given ends")
+            && err.contains("on either side are t = 30 and t = 31"),
+        "{err}"
+    );
+
+    let err = refused(cwd.path(), &root, &[&FIXED[..6], &["--n-draws", "4", "--horizon", "1 weeks", "--origin", "100"]].concat(), &[]);
+    assert!(err.contains("--origin t = 100 is after the end of the last row of the data the forecast is given, t = 63"), "{err}");
+
+    let err = refused(
+        cwd.path(),
+        &root,
+        &[&FIXED[..6], &["--n-draws", "4", "--horizon", "1 weeks", "--holdout-after", "30", "--origin", "20"]].concat(),
+        &[],
+    );
+    assert!(err.contains("--origin t = 20 is before the end of the fit's training rows, t = 30"), "{err}");
     assert!(predictions(&root).is_empty(), "nothing is stored");
+}
+
+/// Fixed-point `predict` accepts `--origin` (with or without `--holdout-after`),
+/// `score --from-manifest` resolves the prediction directly from its output
+/// manifest, and `score -o DIR` creates `DIR` when its parent exists.
+#[test]
+fn fixed_point_origin_score_from_manifest_and_export_dir() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+
+    // 1. Fixed point with `--origin 30 --horizon '1 weeks'` (no `--holdout-after`).
+    let pred_manifest = cwd.path().join("pred.json");
+    let (_, folder) = predicted(
+        cwd.path(),
+        &root,
+        &[
+            &FIXED[..6],
+            &[
+                "--n-draws", "4", "--particles", "20", "--horizon", "1 weeks", "--origin", "30",
+                "--manifest", pred_manifest.to_str().unwrap(),
+            ],
+        ]
+        .concat(),
+        &[],
+    );
+    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(folder.join("forecast.json")).unwrap()).unwrap();
+    assert_eq!(manifest["origin"]["t"], serde_json::json!(30.0), "{manifest:#}");
+    assert_eq!(manifest["training_extent"], serde_json::json!("unknown"), "{manifest:#}");
+    assert_eq!(manifest["conditioning_rows"]["through"]["t"], serde_json::json!(30.0), "{manifest:#}");
+
+    // 2. `score --from-manifest pred.json -o exported_score` creates `exported_score`
+    //    when its parent exists, and scores days 31..=37 from origin 30.
+    let export_dir = cwd.path().join("exported_score");
+    assert!(!export_dir.exists());
+    let out = score(
+        cwd.path(),
+        &root,
+        &[
+            "--from-manifest", pred_manifest.to_str().unwrap(),
+            "--data", "daily_cases=daily_cases.tsv",
+            "-o", export_dir.to_str().unwrap(),
+        ],
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(export_dir.join("scored_targets.tsv").is_file(), "score -o must create DIR and write files");
+    assert!(export_dir.join("joint_summary_targets.tsv").is_file());
+    let rows = tsv_rows(&std::fs::read_to_string(export_dir.join("scored_targets.tsv")).unwrap());
+    assert_eq!(rows.len(), 7, "days 31 to 37: {rows:?}");
+    assert!(rows.iter().all(|r| r["origin"] == "30" && r["stream"] == "daily_cases"), "{rows:?}");
+    assert_eq!(rows[0]["lead"], "1");
+
+    // Missing parent of `-o DIR` is still refused before scoring.
+    let missing_parent = cwd.path().join("no_such_parent").join("exported");
+    let out = score(
+        cwd.path(),
+        &root,
+        &[
+            "--from-manifest", pred_manifest.to_str().unwrap(),
+            "--data", "daily_cases=daily_cases.tsv",
+            "-o", missing_parent.to_str().unwrap(),
+        ],
+    );
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("does not exist"));
+
+    // 3. Fixed point with `--origin 63` at the last row of `daily_cases.tsv` (no rows after).
+    let (_, last_folder) = predicted(
+        cwd.path(),
+        &root,
+        &[&FIXED[..6], &["--n-draws", "4", "--particles", "20", "--horizon", "1 weeks", "--origin", "63"]].concat(),
+        &[],
+    );
+    let last_m: serde_json::Value = serde_json::from_slice(&std::fs::read(last_folder.join("forecast.json")).unwrap()).unwrap();
+    assert_eq!(last_m["origin"]["t"], serde_json::json!(63.0), "{last_m:#}");
+    assert_eq!(last_m["training_extent"], serde_json::json!("unknown"), "{last_m:#}");
+
+    // 4. Fixed point with BOTH `--holdout-after 24` AND `--origin 30`: declared training extent,
+    //    conditioning through 30, and score recomputes byte-for-byte.
+    let both_manifest = cwd.path().join("pred_both.json");
+    let (_, both_folder) = predicted(
+        cwd.path(),
+        &root,
+        &[
+            &FIXED[..6],
+            &[
+                "--n-draws", "4", "--particles", "20", "--horizon", "1 weeks",
+                "--holdout-after", "24", "--origin", "30",
+                "--manifest", both_manifest.to_str().unwrap(),
+            ],
+        ]
+        .concat(),
+        &[],
+    );
+    let both_m: serde_json::Value = serde_json::from_slice(&std::fs::read(both_folder.join("forecast.json")).unwrap()).unwrap();
+    assert_eq!(both_m["origin"]["t"], serde_json::json!(30.0), "{both_m:#}");
+    assert_eq!(both_m["training_extent"], serde_json::json!("declared"), "{both_m:#}");
+    assert_eq!(both_m["conditioning_rows"]["through"]["t"], serde_json::json!(30.0), "{both_m:#}");
+    let score_manifest = cwd.path().join("score_out.json");
+    let out = score(
+        cwd.path(),
+        &root,
+        &[
+            "--from-manifest",
+            both_manifest.to_str().unwrap(),
+            "--data",
+            "daily_cases=daily_cases.tsv",
+            "--manifest",
+            score_manifest.to_str().unwrap(),
+        ],
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+
+    // 5. `score --from-manifest` refuses a manifest that lists no prediction
+    //    (e.g. a score manifest).
+    let out = score(
+        cwd.path(),
+        &root,
+        &["--from-manifest", score_manifest.to_str().unwrap(), "--data", "daily_cases=daily_cases.tsv"],
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(err.contains("lists no prediction result"), "{err}");
 }
 
 /// A score of a forecast from day 30 evaluates its targets' outcomes, each

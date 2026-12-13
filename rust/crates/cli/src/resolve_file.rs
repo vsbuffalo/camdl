@@ -938,9 +938,18 @@ impl FromManifest {
     /// ties each of those digests to the manifest's, so the command reads the
     /// files the manifest describes or fails.
     pub(crate) fn fit_run(&self, root: &Path) -> Result<String, String> {
+        self.one_of_kind(root, <crate::fit_store::FitRun as store::Artifact>::KIND)
+    }
+
+    /// The run id of the one prediction the manifest lists, checked against
+    /// the run store at `root` under the same rules as [`Self::fit_run`].
+    pub(crate) fn prediction(&self, root: &Path) -> Result<String, String> {
+        self.one_of_kind(root, <crate::fit_store::Prediction as store::Artifact>::KIND)
+    }
+
+    fn one_of_kind(&self, root: &Path, kind: &str) -> Result<String, String> {
         let shown = self.path.display();
         let manifest = self.manifest.as_ref().map_err(String::clone)?;
-        let kind = <crate::fit_store::FitRun as store::Artifact>::KIND;
         let runs: Vec<&crate::output_manifest::ManifestEntry> = manifest.results.iter().filter(|e| e.kind == kind).collect();
         let entry = match &runs[..] {
             [one] => *one,

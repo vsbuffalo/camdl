@@ -1813,9 +1813,7 @@ impl PredictSource {
     ) -> Result<BTreeMap<String, store::Hashed<crate::fit::conditioning_rows::TargetRowRecord>>, String> {
         match self {
             PredictSource::Posterior(_) => Ok(supplied.targets().clone()),
-            PredictSource::FixedPoint(_) if !supplied.is_empty() => {
-                Err("internal error: a fixed point was supplied rows after its data".into())
-            }
+            PredictSource::FixedPoint(_) if !supplied.is_empty() => Ok(supplied.targets().clone()),
             PredictSource::FixedPoint(p) => Ok(p.targets.clone()),
         }
     }
@@ -1980,14 +1978,6 @@ pub(crate) fn predict(
 fn refuse_fixed_point_flags(args: &crate::args::PredictArgs) -> Result<(), String> {
     use crate::args::types::ForwardBackend;
     use crate::fit::prediction_request::{Engine, FitKind};
-    if let Some(origin) = &args.flags.origin {
-        return Err(format!(
-            "--origin {origin:?} forecasts from a time after the training rows, through rows supplied after them, \
-             and a fixed point given with a model file conditions only on its own --data through --holdout-after, \
-             and reads no row after it. Forecast a fixed point from the end of its training rows (drop --origin), \
-             or forecast from a later origin with a stored fit."
-        ));
-    }
     let backend = args.fixed_point.backend.unwrap_or(ForwardBackend::ChainBinomial);
     let engines = args.flags.request_flags().engines(&FitKind::fixed_point(backend))?;
     let forecast = engines.contains(&Engine::Forecast);
@@ -2141,6 +2131,7 @@ fn resolve_source(
             &args.data,
             crate::fit::fixed_point::PointRows::Given,
             &args.fixed_point,
+            args.flags.origin.as_deref(),
             args.flags.forcing_extrapolation.allow_forcing_extrapolation,
             compile,
             info,
@@ -2564,9 +2555,14 @@ pub(crate) fn repose(
                 &data,
                 crate::fit::fixed_point::PointRows::Stored {
                     trained_through: *trained_through,
-                    targets: crate::fit::supplied_rows::stored_target_records(stored)?,
+                    targets: if stored.identity().conditioning.is_empty() {
+                        crate::fit::supplied_rows::stored_target_records(stored)?
+                    } else {
+                        BTreeMap::new()
+                    },
                 },
                 &fixed_point,
+                None,
                 flags.forcing_extrapolation.allow_forcing_extrapolation,
                 crate::util::CompileSettings::resolve(false, false),
                 info,
@@ -2581,10 +2577,13 @@ pub(crate) fn repose(
         PredictSource::Posterior(fit) => fit.config.problem.config.dt,
         PredictSource::FixedPoint(p) => p.problem.config.dt,
     };
-    // A fixed point's target rows are its own, which `point` holds; it is
-    // supplied no rows.
+    // A fixed point carries supplied rows only when its identity holds
+    // conditioning rows past `--holdout-after` (a later `--origin`).
     let supplied = match &source {
         PredictSource::Posterior(_) => crate::fit::supplied_rows::SuppliedRows::stored(store, stored)?,
+        PredictSource::FixedPoint(_) if !stored.identity().conditioning.is_empty() => {
+            crate::fit::supplied_rows::SuppliedRows::stored(store, stored)?
+        }
         PredictSource::FixedPoint(_) => crate::fit::supplied_rows::SuppliedRows::default(),
     };
     Ok(Reposed { args, source, conditioned, config_dt, supplied, _scratch: scratch })
@@ -3418,6 +3417,17 @@ fn run_predict(
             if !args.data.is_empty() || !args.posterior.data_held_out.is_empty() || later_origin.is_some() =>
         {
             crate::fit::supplied_rows::bind(&fit_rows, &args.data, &args.posterior.data_held_out, &options.requests)?
+        }
+        (None, PredictSource::FixedPoint(p)) if later_origin.is_some() => {
+            let named: Vec<crate::args::types::DataSpec> = p
+                .given_observations
+                .iter()
+                .map(|(name, path)| crate::args::types::DataSpec::Named {
+                    name: name.clone(),
+                    path: PathBuf::from(path),
+                })
+                .collect();
+            crate::fit::supplied_rows::bind(&fit_rows, &named, &[], &options.requests)?
         }
         _ => crate::fit::supplied_rows::SuppliedRows::default(),
     };

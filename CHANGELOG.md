@@ -44,12 +44,22 @@ their own heading. Pre-1.0: a MINOR bump may include breaking changes.
 
 ### Features
 
+- _(predict)_ Accept `--origin TIME` (with `--horizon`) on fixed-point
+  `camdl predict MODEL`: without `--holdout-after`, conditioning cuts at `TIME`
+  without declaring a training extent; with `--holdout-after`, `--origin` may
+  forecast from the cutoff or a later observation boundary while preserving
+  declared holdout provenance.
+- _(score)_ Add `--from-manifest PATH` to `camdl score`, reading the one
+  prediction listed in a `camdl predict --manifest` output manifest with SHA-256
+  verification (matching `predict --from-manifest`).
 - _(pfilter)_ Add `--replicates-out PATH` to export per-replicate
   log-likelihoods and statuses (`ok`, `collapsed`, `failed`) for `--sweep-file`
   designs and single-point runs (including `--no-store`).
 
 ### Bug Fixes
 
+- _(score)_ Create the export directory in `camdl score -o DIR` when its parent
+  exists, matching its help text and `camdl predict -o`.
 - _(fit)_ Record the applied training window for every method, so PMMH, PGAS, MH
   and NLopt holdout fits can be scored held-out (gh#585)
 - _(sim)_ Count Gillespie lineage edges in the sub-dt diagnostic

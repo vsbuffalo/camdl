@@ -30,6 +30,7 @@ use store::{ContentArtifact, Dep, Finite, Hashed};
 use crate::camdl_store::{CompiledModel, DataTable, Quantities, ResolvedParams};
 use crate::fit::conditioning_rows::TargetRowRecord;
 use crate::fit::config_v2::{DataSpec, FitBackendConfig, FixedParams, ModelRef, Problem, TimeSpecToml};
+use crate::fit::prediction_request::ForecastTimes;
 use crate::fit_store::Numerics;
 
 /// A fixed-point prediction resolved against its model and data, with what
@@ -58,6 +59,10 @@ pub(crate) struct FixedPoint {
     /// The problem the prediction runs on: `[data]` binds copies of the
     /// conditioned lines and holds nothing out.
     pub problem: Problem,
+    /// Original `--data` paths keyed by stream source, before any cut; used
+    /// when a fixed point with both `--holdout-after` and a later `--origin`
+    /// supplies conditioning rows between the cut and the origin.
+    pub given_observations: IndexMap<String, String>,
     /// The keyed compile as an IR file, which every cell of the engine loads.
     pub model_ir: PathBuf,
     /// The model file's stem.
@@ -106,6 +111,7 @@ pub(crate) fn resolve(
     data: &[crate::args::types::DataSpec],
     rows: PointRows,
     flags: &crate::args::FixedPointFlags,
+    origin: Option<&str>,
     allow_forcing_extrapolation: bool,
     compile: crate::util::CompileSettings,
     info: &store::RunInfo,
@@ -137,6 +143,7 @@ pub(crate) fn resolve(
     let leaf_names: Vec<String> = model_in.observations.iter().map(|o| o.name.clone()).collect();
     let bound = crate::util::resolve_data_specs(data, &leaf_names, flags.obs.as_deref())?;
     let observations = bind_by_source(&model_in, &bound)?;
+    let given_observations = observations.clone();
     let (simulator, _) = crate::simulator::Simulator::resolve(
         crate::simulator::ModelSimulate::of(&model_in.simulation),
         crate::simulator::WrittenSimulator {
@@ -158,7 +165,7 @@ pub(crate) fn resolve(
         Ok(v) => TimeSpecToml::Num(v),
         Err(_) => TimeSpecToml::Spec(raw.trim().to_string()),
     });
-    let problem = Problem {
+    let mut problem = Problem {
         model: ModelRef { camdl: model_path.to_string() },
         data: Some(DataSpec {
             file: None,
@@ -186,6 +193,27 @@ pub(crate) fn resolve(
         crate::fit::stream_bindings::StreamBindings::resolve(&model_in, data)?;
     }
     check_time_format(&model_in, &bound, dt, flags.time_format)?;
+
+    // `--origin` without `--holdout-after` on a fixed point cuts the
+    // conditioning rows at the origin without declaring a training extent:
+    // the rows after the origin are never stored or read for their values,
+    // and `trained_through` stays `None` (`TrainingExtent::Unknown`).
+    let mut origin_cut = false;
+    if matches!(rows, PointRows::Given) && flags.holdout_after.is_none() {
+        if let Some(origin_raw) = origin {
+            let origin_t = crate::fit::forecast_plan::ModelTimes::of(&model_in).origin(origin_raw)?;
+            let all_rows = load_bound_rows(&model_in, &problem, dt)?;
+            let boundaries = crate::fit::observation_boundaries::ObservationBoundaries::new(
+                model_in.simulation.t_start,
+                all_rows.values().flatten(),
+            );
+            check_fixed_point_origin(&boundaries, origin_t)?;
+            if boundaries.last_row_end().is_some_and(|last| last > origin_t + sim::time::TIME_TIE_EPS) {
+                problem.data.as_mut().expect("posed with [data]").holdout_after = Some(TimeSpecToml::Num(origin_t));
+                origin_cut = true;
+            }
+        }
+    }
 
     // The model rewritten from the data, as `fit run` rewrites it, then given
     // the simulator's integrator, as `simulate` gives it: the compile the
@@ -239,14 +267,29 @@ pub(crate) fn resolve(
         crate::fit_store::DataOrigin::Files,
     )?;
     let (trained_through, partition, targets) = match rows {
+        PointRows::Given if origin_cut => {
+            let targets = rows_after_cut(&model, &problem, dt, resolved.partition())?;
+            let partition = crate::run_meta::TrainingPartitionRecord {
+                rule: crate::run_meta::PartitionRuleRecord::All,
+                ..resolved.partition().clone()
+            };
+            (None, partition, targets)
+        }
         PointRows::Given => {
             let at = match &resolved.identity.partition.rule {
                 crate::fit_store::PartitionRule::Cutoff { at } => Some(*at),
                 _ => None,
             };
+            let later_origin_after_cut = match (at, origin) {
+                (Some(_), Some(raw)) => {
+                    let origin_t = crate::fit::forecast_plan::ModelTimes::of(&model).origin(raw)?;
+                    origin_t > resolved.partition().extent.t + sim::time::TIME_TIE_EPS
+                }
+                _ => false,
+            };
             let targets = match at {
-                Some(_) => rows_after_cut(&model, &problem, dt, resolved.partition())?,
-                None => BTreeMap::new(),
+                Some(_) if !later_origin_after_cut => rows_after_cut(&model, &problem, dt, resolved.partition())?,
+                _ => BTreeMap::new(),
             };
             (at, resolved.partition().clone(), targets)
         }
@@ -296,10 +339,69 @@ pub(crate) fn resolve(
         data,
         targets,
         problem: posed,
+        given_observations,
         model_ir,
         model_name,
         partition,
         _scratch: scratch,
+    })
+}
+
+/// Load every bound stream's full rows from `problem`'s `[data]`.
+fn load_bound_rows(
+    model: &ir::Model,
+    problem: &Problem,
+    dt: f64,
+) -> Result<crate::fit::conditioning_rows::RowsByStream, String> {
+    let data = problem.data_spec()?;
+    let bindings = crate::fit::stream_bindings::StreamBindings::resolve(model, data)?;
+    let opts = crate::caltime_load::TimeOpts {
+        origin: model.origin.as_deref(),
+        time_unit: &model.time_unit,
+        dt: crate::dt_rule::resolved_dt(model.simulation.dt, dt),
+        t_start: model.simulation.t_start,
+        format: crate::caltime_load::TimeFormat::Auto,
+    };
+    let mut rows = crate::fit::conditioning_rows::RowsByStream::new();
+    for (leaf, source) in bindings.leaves() {
+        let obs = model.observations.iter().find(|o| o.name == leaf).ok_or_else(|| format!("internal error: no stream `{leaf}`"))?;
+        let siblings: Vec<&ir::observation::ObservationModel> = model.observations.iter().filter(|o| o.source == obs.source).collect();
+        rows.insert(leaf.to_string(), crate::fit::runner::load_observations(&bindings.training_by_source()[source], obs, &siblings, &opts)?);
+    }
+    Ok(rows)
+}
+
+/// Refuse a fixed-point `--origin` that does not fall on the end of any bound
+/// row, using the same wording as `conditioning_rows::refuse_origin_off_the_rows`.
+fn check_fixed_point_origin(
+    boundaries: &crate::fit::observation_boundaries::ObservationBoundaries,
+    origin: f64,
+) -> Result<(), String> {
+    use crate::quantile::fmt_time;
+    if boundaries.is_boundary(origin) {
+        return Ok(());
+    }
+    Err(match boundaries.earliest_after(origin) {
+        None => {
+            let last = boundaries.last_row_end().unwrap_or(0.0);
+            format!(
+                "--origin t = {} is after the end of the last row of the data the forecast is given, t = {}: a \
+                 forecast's state is conditioned on the rows up to its origin, and no row reaches it. Supply the \
+                 rows up to the origin with --data STREAM=FILE, or give an origin at or before t = {}.",
+                fmt_time(origin),
+                fmt_time(last),
+                fmt_time(last)
+            )
+        }
+        Some(after) => format!(
+            "--origin t = {} is not a time at which a row of the data the forecast is given ends; the observation \
+             boundaries on either side are {} and t = {}. A forecast's origin is the end of some row of some \
+             stream, a row whose value is NA included, so that the particle filter already stops there; give one \
+             of those times.",
+            fmt_time(origin),
+            boundaries.latest_before(origin),
+            fmt_time(after)
+        ),
     })
 }
 
@@ -315,21 +417,7 @@ fn rows_after_cut(
     record: &crate::run_meta::TrainingPartitionRecord,
 ) -> Result<BTreeMap<String, Hashed<TargetRowRecord>>, String> {
     use crate::fit::conditioning_rows::{ConditioningRows, RowsByStream, TargetRows};
-    let data = problem.data_spec()?;
-    let bindings = crate::fit::stream_bindings::StreamBindings::resolve(model, data)?;
-    let opts = crate::caltime_load::TimeOpts {
-        origin: model.origin.as_deref(),
-        time_unit: &model.time_unit,
-        dt: crate::dt_rule::resolved_dt(model.simulation.dt, dt),
-        t_start: model.simulation.t_start,
-        format: crate::caltime_load::TimeFormat::Auto,
-    };
-    let mut rows = RowsByStream::new();
-    for (leaf, source) in bindings.leaves() {
-        let obs = model.observations.iter().find(|o| o.name == leaf).ok_or_else(|| format!("internal error: no stream `{leaf}`"))?;
-        let siblings: Vec<&ir::observation::ObservationModel> = model.observations.iter().filter(|o| o.source == obs.source).collect();
-        rows.insert(leaf.to_string(), crate::fit::runner::load_observations(&bindings.training_by_source()[source], obs, &siblings, &opts)?);
-    }
+    let rows = load_bound_rows(model, problem, dt)?;
     let partition = crate::fit::training_partition::TrainingPartition::from_record(record, &rows)?;
     let mut training = RowsByStream::new();
     let mut after = BTreeMap::new();

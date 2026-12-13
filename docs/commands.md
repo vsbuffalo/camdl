@@ -75,9 +75,10 @@ after checking that the store holds the bytes the manifest records, and
 `camdl cat --manifest build/fit.json draws` prints them. Over a sweep,
 `camdl path --manifest build/sweep.json traj --each` prints one row per cell:
 its run id, its attributes and the path. The lookup rules are run spec §4.5. A
-step that reads a stored fit run takes the manifest in place of the run's
-handle: `camdl predict --from-manifest build/fit.json` predicts from the one fit
-run the manifest lists, after the same check, and `simulate`, `profile` and
+step that reads a stored fit run or prediction takes the manifest in place of
+its handle: `camdl predict --from-manifest build/fit.json` predicts from the one
+fit run the manifest lists, `camdl score --from-manifest build/pred.json` scores
+the one prediction it lists, after the same check, and `simulate`, `profile` and
 `pfilter` take it in place of `--fit` (run spec §2.10).
 
 **Browsing results as plain files.** `--link-root DIR`, else the environment
@@ -571,26 +572,32 @@ parameter uncertainty the posterior predictive of `camdl predict @post` carries.
 
 ```bash
 camdl predict seir.camdl --params mle.toml --data cases=cases.tsv \
-  --holdout-after 2026-03-01 --horizon '4 weeks' --scenario school_closure
+  --origin 2026-03-01 --horizon '4 weeks' --scenario school_closure
 ```
 
 The point is the model's values, each `--params` file in order, then each
 `--param NAME=VALUE`; a parameter with no value after all of them is refused.
 `--data` is required for every request, bound as `pfilter` binds it, and the
-streams and rows predicted are the bound streams' rows. `--holdout-after` has
-the grammar and the cut of `fit.toml`'s `[data] holdout_after`: the rows after
-it are parsed to find the cut, so a malformed one is refused, and their values
-are then neither stored nor used. Their times, intervals and design columns are
-recorded as the prediction's target rows (`target_rows/<stream>.tsv`), so adding
-or moving a row after the cut makes another prediction and changing its value
-does not; a forecast starts at the end of the rows before it. A `last_obs - …`
-cut resolves over the whole bound files, held-out rows included, as a fit's
-does. Without it every bound row is conditioned on. `--table`, `--backend`,
-`--dt`, `--integrator`, `--binomial` and `--allow-degenerate-rates` mean what
-they mean for `simulate` and `pfilter`. `--time-format` checks each `--data`
-file's time column against the format given and refuses one it does not hold;
-the reads after it detect the format from the column, so it does not silence
-W326.
+streams and rows predicted are the bound streams' rows. `--origin TIME` (with
+`--horizon`) forecasts from an observation boundary `TIME`: without
+`--holdout-after`, conditioning stops at `TIME` (rows after `TIME` are recorded
+as target rows without their values) and no training extent is declared.
+`--holdout-after` declares the end of the rows the point was fitted to, with the
+grammar and the cut of `fit.toml`'s `[data] holdout_after`: the rows after it
+are parsed to find the cut, so a malformed one is refused, and their values are
+then neither stored nor used (unless a later `--origin` conditions on the rows
+between `--holdout-after` and `--origin`). Their times, intervals and design
+columns are recorded as the prediction's target rows
+(`target_rows/<stream>.tsv`), so adding or moving a row after the cut makes
+another prediction and changing its value does not; without `--origin`, a
+forecast starts at the end of the rows before `--holdout-after`. A
+`last_obs - …` cut resolves over the whole bound files, held-out rows included,
+as a fit's does. Without either flag every bound row is conditioned on.
+`--table`, `--backend`, `--dt`, `--integrator`, `--binomial` and
+`--allow-degenerate-rates` mean what they mean for `simulate` and `pfilter`.
+`--time-format` checks each `--data` file's time column against the format given
+and refuses one it does not hold; the reads after it detect the format from the
+column, so it does not silence W326.
 
 The point is repeated `--n-draws` times (default 200), each copy under its own
 seed derived from `--seed`, and every request pools over the copies as it pools
@@ -621,17 +628,17 @@ pose a fixed point are refused with a run handle, whose problem holds its model,
 data and numerics. The other refusals are those of a posterior prediction:
 one-step on ODE or Gillespie, a forecast on ODE or Gillespie, `--particles`
 where no filter runs, `--design` and `--covariate` outside a forecast.
-`--origin` and `--data-held-out` are refused with a model file: a fixed point is
-conditioned on its own `--data` through `--holdout-after`, and the rows after
-the cut are kept as target rows without their values.
+`--data-held-out` is refused with a model file: a fixed point takes its data
+through `--data`, cut by `--origin` or `--holdout-after`.
 
 ### Score a prediction
 
 `camdl score` scores a stored prediction against the outcomes of the rows it
-predicted. It takes the prediction's handle and one outcome file per stream
-source, and nothing else: the prediction's parameter source, requests, reach,
-particles and seed are in its identity. The score evaluates the stored
-prediction and assimilates no row.
+predicted. It takes the prediction's handle (or `--from-manifest PATH`, reading
+the one prediction listed in a `camdl predict --manifest` output manifest) and
+one outcome file per stream source, and nothing else: the prediction's parameter
+source, requests, reach, particles and seed are in its identity. The score
+evaluates the stored prediction and assimilates no row.
 
 ```bash
 camdl predict @sir --horizon "8 weeks" --label sir_fc
@@ -640,16 +647,16 @@ camdl score @sir_fc --data cases=london.tsv
 
 For a stored fit the outcome file is the file the fit was given, held-out rows
 included; for a fixed point it is the file the prediction was given, extended
-past `--holdout-after`. Every row the prediction conditioned on must be in it
-unchanged, or the score is refused naming the first row that differs.
-`--data-held-out STREAM=FILE` gives the rows after the conditioning rows alone,
-which the command joins to the stored conditioning rows, so both spellings of
-one outcome give one score. The draw weights of a reweighted prediction are the
-prediction's, recomputed with it; the score adds none. The score computes the
-prediction again, with each outcome of a target bound as a value the filter
-evaluates and does not assimilate, and checks that it writes the stored
-prediction's files byte for byte before storing anything, so a score costs about
-what its prediction cost.
+past `--holdout-after` or `--origin`. Every row the prediction conditioned on
+must be in it unchanged, or the score is refused naming the first row that
+differs. `--data-held-out STREAM=FILE` gives the rows after the conditioning
+rows alone, which the command joins to the stored conditioning rows, so both
+spellings of one outcome give one score. The draw weights of a reweighted
+prediction are the prediction's, recomputed with it; the score adds none. The
+score computes the prediction again, with each outcome of a target bound as a
+value the filter evaluates and does not assimilate, and checks that it writes
+the stored prediction's files byte for byte before storing anything, so a score
+costs about what its prediction cost.
 
 The score is stored inside the prediction, at `scores/score-<12 hex>/`. A
 free-forward or one-step score writes `scored_rows.tsv` (one row per scored data

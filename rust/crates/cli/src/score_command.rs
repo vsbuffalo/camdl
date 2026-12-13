@@ -49,9 +49,12 @@ pub(crate) const SCORE_SCHEMA: &str = "camdl.score/v9";
 /// `camdl score PREDICTION`.
 pub(crate) fn cmd_score(inv: crate::args::ScoreInvocation) {
     let out = crate::out::Out::new(false);
+    // `--from-manifest` is read before `--manifest` is claimed, since the two
+    // can name one file.
+    let from_manifest = inv.args.from_manifest.as_deref().map(crate::resolve_file::FromManifest::read);
     let (declared, execution, exports, request, given) = store::Inputs::split(inv).into_parts();
     let (args,) = declared.into_parts();
-    let (prediction, data, held_out) = args.into_parts();
+    let (prediction, _from_manifest, data, held_out) = args.into_parts();
     let (exports,) = exports.into_parts();
     let (output, manifest, link_root) = exports.into_parts();
     let (request,) = request.into_parts();
@@ -65,8 +68,13 @@ pub(crate) fn cmd_score(inv: crate::args::ScoreInvocation) {
     }
     let link_root = crate::link_tree::link_root(link_root.as_deref());
     let bindings = crate::bindings::claim(&out, manifest.as_deref(), link_root, link_label.as_deref());
+    let root_default = crate::camdl_store::root_of(&request);
+    let prediction = match &from_manifest {
+        Some(m) => m.prediction(&root_default).unwrap_or_else(|e| out.fail(format!("error: {e}"))),
+        None => prediction.unwrap_or_else(|| out.fail("error: a stored prediction or --from-manifest PATH is required")),
+    };
     // A prediction named by its folder is in the store holding the folder.
-    let root = crate::fit_store::store_holding(Path::new(&prediction)).unwrap_or_else(|| crate::camdl_store::root_of(&request));
+    let root = crate::fit_store::store_holding(Path::new(&prediction)).unwrap_or(root_default);
     crate::fit_store::set_reader_root(root.clone());
     let store = crate::camdl_store::open_existing(&root)
         .unwrap_or_else(|| out.fail(format!("error: {prediction} names a stored prediction, and there is no run store at {}", root.display())));
@@ -478,9 +486,13 @@ fn describe_cell(row: &ObservedRow) -> String {
 /// `-o DIR`: a copy of each of the score's result files.
 fn export(out: &crate::out::Out, stored: &store::Stored<crate::fit_store::Score>, dir: &Path) {
     let fail = |e: String| -> ! { out.fail(format!("error: -o {}: {e}", dir.display())) };
+    std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(format!("cannot create {}: {e}", dir.display())));
     for name in stored.result_files() {
         let bytes = crate::camdl_store::read_stored(stored, name).unwrap_or_else(|e| fail(e));
         let path: PathBuf = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap_or_else(|e| fail(format!("cannot create {}: {e}", parent.display())));
+        }
         std::fs::write(&path, bytes).unwrap_or_else(|e| fail(format!("cannot write {}: {e}", path.display())));
     }
     out.say(format_args!("score: exported the score's files to {}", dir.display()));

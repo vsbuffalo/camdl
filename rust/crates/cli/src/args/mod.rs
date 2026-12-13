@@ -1432,7 +1432,7 @@ Examples:
   # through 2026-03-01: bands of process and observation noise only
   # (treatment plug_in), stored at prediction/<model>-<id>/<requests>-<id>/
   camdl predict seir.camdl --params mle.toml --data cases=cases.tsv \\
-      --holdout-after 2026-03-01 --horizon '4 weeks'
+      --origin 2026-03-01 --horizon '4 weeks'
 
 Outputs, stored inside the run at predict/<requests>-<id>/, where
 <requests> names the one request made (free_forward, one_step or forecast),
@@ -1670,13 +1670,16 @@ pub struct PredictFlags {
     #[input(identity, vary = crate::input_fixtures::predict_horizon)]
     pub horizon: Option<String>,
 
-    /// Forecast from TIME rather than from the end of the fit's training
-    /// rows: a number in the model's time unit, or a date under the model's
-    /// `origin`. TIME must be the end of some row of the rows the forecast
-    /// conditions on, which `--data` or `--data-held-out` supplies past the
-    /// training rows; the filter runs through every row ending at or before
-    /// it and reads no row after it. Requires `--horizon`; refused for a
-    /// fixed point given with a model file.
+    /// Forecast from TIME rather than from the end of the training rows: a
+    /// number in the model's time unit, or a date under the model's `origin`.
+    /// TIME must be the end of some row of the bound data; the filter runs
+    /// through every row ending at or before it and reads no row after it.
+    /// On a stored fit, rows past the training rows are supplied with `--data`
+    /// or `--data-held-out`. On a fixed point given with a model file, TIME
+    /// cuts the `--data` rows without declaring a training extent
+    /// (`training_extent = unknown`) unless `--holdout-after` is also given
+    /// (in which case TIME must be at or after `--holdout-after`). Requires
+    /// `--horizon`.
     #[arg(long, value_name = "TIME")]
     #[input(identity, vary = crate::input_fixtures::predict_origin)]
     pub origin: Option<String>,
@@ -2097,15 +2100,24 @@ every row the prediction conditioned on, unchanged.
 pub struct ScoreArgs {
     /// The stored prediction: the @label of the `camdl predict` that made it,
     /// a run-id prefix or its folder.
-    #[arg(value_name = "PREDICTION")]
+    #[arg(value_name = "PREDICTION", required_unless_present = "from_manifest")]
     #[input(identity)]
-    pub prediction: String,
+    pub prediction: Option<String>,
+
+    /// Score the one prediction listed in the output manifest at PATH, in
+    /// place of PREDICTION, as its run id names it (run spec §2.10). The
+    /// prediction is looked up in the run store `--store` names, and each of
+    /// its files must have the SHA-256 the manifest records. A manifest that
+    /// lists no prediction, or several, is refused.
+    #[arg(long, value_name = "PATH", conflicts_with = "prediction")]
+    #[input(identity, vary = crate::input_fixtures::other_manifest)]
+    pub from_manifest: Option<PathBuf>,
 
     /// An outcome file, `STREAM=FILE` for each stream source (repeatable):
     /// for a stored fit, the file the fit was given, held-out rows included;
     /// for a fixed point, the file the prediction was given, extended past
-    /// `--holdout-after`. A stream with no outcome file is scored on the rows
-    /// the prediction conditioned on only.
+    /// `--holdout-after` or `--origin`. A stream with no outcome file is
+    /// scored on the rows the prediction conditioned on only.
     #[arg(long = "data", value_name = "STREAM=FILE", required_unless_present = "data_held_out")]
     #[input(identity)]
     pub data: Vec<String>,

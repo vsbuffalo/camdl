@@ -925,29 +925,32 @@ there.
 rows: a number in the model's time unit, or a date under the model's `origin`.
 TIME must be the end of some row of some bound stream, a row whose value is `NA`
 included, of the training rows and the rows `--data` or `--data-held-out`
-supplies after them; the filter runs through every row ending at or before it
-and reads no row after it, so a row after the origin is in neither the
-prediction's identity nor any file it writes. Refused, each with its reason:
-`--origin` without `--horizon`; an origin before the end of the training rows;
-an origin at which no row ends, naming the observation boundaries on either
-side; an origin after the last row given; an observation anchor (`last_obs`);
-and `--origin` on a fixed point given with a model file, which conditions only
-on its own data through `--holdout-after`. An origin at the end of the training
-rows is the forecast from the end of the training rows, with its identity. The
-rows after the training rows condition each draw's state, and under
-`--parameter-update reweight`, the default, they also weight the draws: draw m's
-log importance ratio is the sum of its own filter's log-likelihood increments at
-the stops after the training extent T, through the origin, Pareto-smoothed as a
-one-step prediction's are (§2.2.2). A draw whose filter gives such a row zero
-likelihood has weight exactly 0, and its targets are read from its filter with
-every value from that row on withheld, so that its samples are finite; a zero on
-a training row, a loss of every particle and every weight zero fail the
-forecast, and so does a zero after T under `fixed` or at a fixed point. Under
-`--parameter-update fixed` every draw keeps an equal weight. `forecast.json`
-records the weights and their diagnostics (`conditioning_rows.draw_weights`),
-`weights.tsv` the reweighted origin's ratios and weights, the tables'
-`weights_reliable` whether the diagnostics passed, and `forecast-samples.tsv`
-each sample's `weight`.
+supplies after them (or, for a fixed point given with a model file, the rows
+`--data` binds); the filter runs through every row ending at or before it and
+reads no row after it, so a row after the origin is in neither the prediction's
+identity nor any file it writes. On a fixed point without `--holdout-after`,
+`--origin` cuts conditioning at TIME and leaves the training extent unknown (no
+training cutoff is declared); with `--holdout-after`, `--origin` must be at or
+after the cutoff and conditions on the rows between the cutoff and TIME.
+Refused, each with its reason: `--origin` without `--horizon`; an origin before
+the end of the training rows (or before a fixed point's `--holdout-after`); an
+origin at which no row ends, naming the observation boundaries on either side;
+an origin after the last row given; and an observation anchor (`last_obs`). An
+origin at the end of the training rows is the forecast from the end of the
+training rows, with its identity. The rows after the training rows condition
+each draw's state, and under `--parameter-update reweight`, the default, they
+also weight the draws: draw m's log importance ratio is the sum of its own
+filter's log-likelihood increments at the stops after the training extent T,
+through the origin, Pareto-smoothed as a one-step prediction's are (§2.2.2). A
+draw whose filter gives such a row zero likelihood has weight exactly 0, and its
+targets are read from its filter with every value from that row on withheld, so
+that its samples are finite; a zero on a training row, a loss of every particle
+and every weight zero fail the forecast, and so does a zero after T under
+`fixed` or at a fixed point. Under `--parameter-update fixed` every draw keeps
+an equal weight. `forecast.json` records the weights and their diagnostics
+(`conditioning_rows.draw_weights`), `weights.tsv` the reweighted origin's ratios
+and weights, the tables' `weights_reliable` whether the diagnostics passed, and
+`forecast-samples.tsv` each sample's `weight`.
 
 `--state-source` says how each draw's latent state at a forecast's origin is
 computed. `filter`, the default, runs a bootstrap particle filter per draw
@@ -2919,18 +2922,21 @@ stores; a command that reads a stored fit lists the fit's `model_source` and
   wrote, apart from `camdl` and `label`, which are the importing build's and the
   import's own.
 
-#### Reading a fit run from a manifest
+#### Reading a stored result from a manifest
 
-`--from-manifest PATH` makes a command that reads a stored fit run read the one
-`fit_run` the output manifest at PATH lists, by its run id, so a workflow step
-reads the result an earlier step's manifest names:
+`--from-manifest PATH` makes a command that reads a stored fit run or prediction
+read the one `fit_run` (or, for `score`, the one `prediction`) the output
+manifest at PATH lists, by its run id, so a workflow step reads the result an
+earlier step's manifest names:
 
 ```bash
 camdl fit run fits/m4w_mh.toml --label m4w_mh --manifest build/fits/m4w_mh.json
 camdl predict --from-manifest build/fits/m4w_mh.json --condition filter --manifest build/predictions/m4w_mh.json
+camdl score --from-manifest build/predictions/m4w_mh.json --data cases=cases.tsv --manifest build/scores/m4w_mh.json
 ```
 
-- `predict`: in place of the `RUN` handle.
+- `predict`: in place of the `RUN` handle (reads the one `fit_run`).
+- `score`: in place of the `PREDICTION` handle (reads the one `prediction`).
 - `simulate`: in place of `--fit <run>`, as with `--draws posterior`.
 - `profile`: in place of `--fit`; the profile is of the run's fit problem.
 - `pfilter`: in place of `--fit` and a parameters file. The run's problem is
@@ -2948,9 +2954,9 @@ What is refused, each with exit 1 and before anything is stored:
 
 - a manifest of another schema or version, as `camdl path --manifest` refuses
   it, naming the version found and the version read;
-- a manifest that lists no `fit_run`, or several, naming how many;
-- a fit run the run store does not hold completed, naming its run id and the
-  store;
+- a manifest that lists no `fit_run` (or `prediction`, for `score`), or several,
+  naming how many;
+- a run the run store does not hold completed, naming its run id and the store;
 - a result file whose digest or size differs from the manifest's, naming the
   file and both digests, and a result file the manifest does not list;
 - for `pfilter`, a run that stores no `mle_params`, such as a PGAS or MH run,
