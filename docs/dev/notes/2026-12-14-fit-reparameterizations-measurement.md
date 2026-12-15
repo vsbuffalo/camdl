@@ -28,10 +28,44 @@ three independent seeds (`42`, `43`, `44`).
 
 ### 1a. PMMH (`chain_binomial`, 4 chains × 1,500 iters, 300 burn-in, 200 particles)
 
-Config overrides relative to
-`rust/crates/cli/tests/fixtures/reparameterization/fit.toml`: move `R0 = 4.0`
-and `rho = 0.5` to `[fixed]`, set `chains = 4`, `iterations = 1500`,
-`burn_in = 300`.
+The fit file, `fit_2p_pmmh.toml`, placed beside the fixture's `model.camdl` and
+`cases.tsv`:
+
+```toml
+store = "results"
+
+[model]
+camdl = "model.camdl"
+
+[data.observations]
+cases = "cases.tsv"
+
+[estimate]
+d_E = { start = 8.0, prior = { log_normal = { mu = 2.14, sigma = 0.18 } } }
+d_I = { start = 5.0, prior = { log_normal = { mu = 1.61, sigma = 0.30 } } }
+
+[fixed]
+N0 = 100000
+R0 = 4.0
+rho = 0.5
+
+[method]
+algorithm = "pmmh"
+backend = "chain_binomial"
+chains = 4
+particles = 200
+iterations = 1500
+burn_in = 300
+starts = "single"
+
+[method.proposal]
+d_E = 0.08
+d_I = 0.08
+
+[method.proposal.generation_time]
+G = 0.03
+f = 0.25
+```
 
 Commands:
 
@@ -51,15 +85,26 @@ camdl fit run fit_2p_pmmh.toml --reparameterization generation_time --seed <42|4
 | `generation_time`          |   44 |     11.70 |     1.0042 |     1.0169 |       224.5 |       169.3 |     -90.475 |
 | **`generation_time` mean** |    — | **11.68** | **1.0115** | **1.0241** |   **215.0** |   **168.0** | **-90.421** |
 
-Across all three seeds, `generation_time` converges more tightly (`R̂ ≤ 1.028` on
-every seed vs. `1.035–1.066` canonical) and increases bulk ESS by **2.5×** for
-`d_E` (`85.5 → 215.0`) and **2.1×** for `d_I` (`81.3 → 168.0`) with no wall-time
-penalty (`11.68 s` vs. `12.38 s`).
+On every seed `generation_time` has the larger bulk ESS and the smaller `R̂`
+(`R̂ ≤ 1.028` vs. `1.035–1.066` canonical). The mean bulk ESS is 2.5 times the
+canonical value for `d_E` (`85.5 → 215.0`) and 2.1 times for `d_I`
+(`81.3 → 168.0`), at the same wall time (`11.68 s` vs. `12.38 s`). The canonical
+runs have `R̂` above 1.01 and about 60 to 100 effective draws from 4,800 kept
+iterations, so their ESS estimates are themselves imprecise; the ratio is best
+read as roughly 2, with the direction consistent across the three seeds.
 
 ### 1b. ODE MH (`ode`, 4 chains × 4,000 iters, 1,000 burn-in)
 
-Same `[estimate]` / `[fixed]` as §1a, with `algorithm = "mh"`,
-`backend = "ode"`, `chains = 4`, `iterations = 4000`, `burn_in = 1000`.
+The fit file, `fit_2p_mh.toml`, is the file of §1a with its `algorithm`,
+`backend`, `chains`, `particles`, `iterations` and `burn_in` lines replaced by:
+
+```toml
+algorithm = "mh"
+backend = "ode"
+chains = 4
+iterations = 4000
+burn_in = 1000
+```
 
 Commands:
 
@@ -77,8 +122,12 @@ camdl fit run fit_2p_mh.toml --reparameterization generation_time --seed <42|43|
 | `generation_time` |   43 |     0.98 |    1.0035 |    1.0026 |     1,060.6 |     1,063.4 |    -149.872 |
 | `generation_time` |   44 |     0.76 |    1.0020 |    1.0020 |     1,125.2 |     1,152.5 |    -149.871 |
 
-Both parameterizations converge tightly (`R̂ ≤ 1.0035`, `ESS ≈ 1,000`) to the
-same mode (`-149.871`) across all three seeds.
+Both parameterizations converge (`R̂ ≤ 1.0035`, `ESS ≈ 1,000`) to the same mode
+(`-149.871`) on all three seeds, and their ESS values do not differ beyond the
+seed-to-seed spread. The deterministic likelihood already mixes well in the
+canonical parameters at these proposal scales, so this table shows that the map
+leaves the ODE posterior's mode and sampling efficiency unchanged; it is not
+evidence of a mixing gain.
 
 ## 2. ODE likelihood optimization (4-parameter fixture, 2 chains, `max_evals = 200`, single start)
 
