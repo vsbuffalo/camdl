@@ -1361,7 +1361,7 @@ fn invalid_candidate_parameter_handling_forward_pf_pmmh_and_if2() {
         }
     };
     let pmmh_res = run_pmmh(
-        &est,
+        &sim::inference::parameter_plan::ParameterPlan::scalar(&est),
         &priors,
         &cm.default_params,
         &[],
@@ -1827,7 +1827,7 @@ fn london_45_cohort_plus_adult_consumes_3_correlated_outputs() {
         }
     };
     let pmmh_res = run_pmmh(
-        &est,
+        &sim::inference::parameter_plan::ParameterPlan::scalar(&est),
         &[Prior::Fixed(Density::Uniform {
             lower: 0.0,
             upper: 1.0,

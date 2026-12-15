@@ -192,7 +192,7 @@ fn test_pmmh_posterior_covers_truth() {
         burn_in: 500,
     };
 
-    let result = run_pmmh(&if2_params, &priors, &base_params, &[], &config, &eval_loglik, 42, None, None, String::new()).unwrap();
+    let result = run_pmmh(&sim::inference::parameter_plan::ParameterPlan::scalar(&if2_params), &priors, &base_params, &[], &config, &eval_loglik, 42, None, None, String::new()).unwrap();
 
     // Extract μ samples (index 0 in param vector)
     let mu_samples: Vec<f64> = result.steps.iter().map(|s| s.params[0]).collect();
@@ -237,8 +237,8 @@ fn test_pmmh_determinism() {
         burn_in: 0,
     };
 
-    let r1 = run_pmmh(&if2_params, &priors, &base_params, &[], &config, &eval_loglik, 42, None, None, String::new()).unwrap();
-    let r2 = run_pmmh(&if2_params, &priors, &base_params, &[], &config, &eval_loglik, 42, None, None, String::new()).unwrap();
+    let r1 = run_pmmh(&sim::inference::parameter_plan::ParameterPlan::scalar(&if2_params), &priors, &base_params, &[], &config, &eval_loglik, 42, None, None, String::new()).unwrap();
+    let r2 = run_pmmh(&sim::inference::parameter_plan::ParameterPlan::scalar(&if2_params), &priors, &base_params, &[], &config, &eval_loglik, 42, None, None, String::new()).unwrap();
 
     assert_eq!(r1.steps.len(), r2.steps.len());
     for (s1, s2) in r1.steps.iter().zip(r2.steps.iter()) {
@@ -273,7 +273,7 @@ fn test_pmmh_acceptance_rate() {
         burn_in: 0,
     };
 
-    let result = run_pmmh(&if2_params, &priors, &base_params, &[], &config, &eval_loglik, 42, None, None, String::new()).unwrap();
+    let result = run_pmmh(&sim::inference::parameter_plan::ParameterPlan::scalar(&if2_params), &priors, &base_params, &[], &config, &eval_loglik, 42, None, None, String::new()).unwrap();
 
     assert!(result.acceptance_rate > 0.05,
         "acceptance rate {:.3} too low (chain stuck)", result.acceptance_rate);
@@ -306,7 +306,7 @@ fn test_pmmh_flat_prior_finds_near_mle() {
         burn_in: 500,
     };
 
-    let result = run_pmmh(&if2_params, &priors, &base_params, &[], &config, &eval_loglik, 42, None, None, String::new()).unwrap();
+    let result = run_pmmh(&sim::inference::parameter_plan::ParameterPlan::scalar(&if2_params), &priors, &base_params, &[], &config, &eval_loglik, 42, None, None, String::new()).unwrap();
 
     // MAP should be close to true μ=0.01
     let map_mu = result.map_params[0];
@@ -340,7 +340,7 @@ fn test_pmmh_adaptive_improves_acceptance() {
         burn_in: 0,
     };
 
-    let result = run_pmmh(&if2_params, &priors, &base_params, &[], &config, &eval_loglik, 42, None, None, String::new()).unwrap();
+    let result = run_pmmh(&sim::inference::parameter_plan::ParameterPlan::scalar(&if2_params), &priors, &base_params, &[], &config, &eval_loglik, 42, None, None, String::new()).unwrap();
 
     // Compute acceptance rate in the second half (after adaptation kicks in)
     let half = result.steps.len() / 2;
@@ -400,8 +400,8 @@ fn test_pmmh_different_seeds_differ() {
         burn_in: 0,
     };
 
-    let r1 = run_pmmh(&if2_params, &priors, &base_params, &[], &config, &eval_loglik, 1, None, None, String::new()).unwrap();
-    let r2 = run_pmmh(&if2_params, &priors, &base_params, &[], &config, &eval_loglik, 2, None, None, String::new()).unwrap();
+    let r1 = run_pmmh(&sim::inference::parameter_plan::ParameterPlan::scalar(&if2_params), &priors, &base_params, &[], &config, &eval_loglik, 1, None, None, String::new()).unwrap();
+    let r2 = run_pmmh(&sim::inference::parameter_plan::ParameterPlan::scalar(&if2_params), &priors, &base_params, &[], &config, &eval_loglik, 2, None, None, String::new()).unwrap();
 
     // At least some steps should differ
     let any_differ = r1.steps.iter().zip(r2.steps.iter())
@@ -428,7 +428,7 @@ fn pmmh_surfaces_structural_eval_error() {
         Err(SimError::Validation("structural: model cannot run".into()))
     };
     let result = run_pmmh(
-        &if2_params, &priors, &base_params, &[], &config,
+        &sim::inference::parameter_plan::ParameterPlan::scalar(&if2_params), &priors, &base_params, &[], &config,
         &eval, 42, None, None, String::new(),
     );
     assert!(
@@ -456,7 +456,7 @@ fn pmmh_tolerates_ruled_out_neg_inf() {
         Ok(f64::NEG_INFINITY)
     };
     let result = run_pmmh(
-        &if2_params, &priors, &base_params, &[], &config,
+        &sim::inference::parameter_plan::ParameterPlan::scalar(&if2_params), &priors, &base_params, &[], &config,
         &eval, 42, None, None, String::new(),
     );
     assert!(result.is_ok(), "Ok(−∞) is a valid ruled-out loglik, must not error");
@@ -482,7 +482,7 @@ fn run_counting_post_burn(
         }
     };
     let result = run_pmmh(
-        &[mu_param()], &[Prior::Fixed(sim::inference::prior::Density::Flat)], &[0.01], &[],
+        &sim::inference::parameter_plan::ParameterPlan::scalar(&[mu_param()]), &[Prior::Fixed(sim::inference::prior::Density::Flat)], &[0.01], &[],
         config, &eval, 7, Some(&on_step), resume, String::new(),
     ).unwrap();
     (result, accepted.get())

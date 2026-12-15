@@ -763,7 +763,7 @@ fn pmmh_without_a_likelihood_draws_the_truncated_priors() {
         for p in &est {
             base[p.index] = p.initial;
         }
-        let r = run_pmmh(&est, &priors, &base, &[], &config, &zero, seed, None, None,
+        let r = run_pmmh(&sim::inference::parameter_plan::ParameterPlan::scalar(&est), &priors, &base, &[], &config, &zero, seed, None, None,
             "nuts-validity-pmmh".into()).expect("PMMH run");
         let acc = r.steps.iter().filter(|s| s.accepted).count() as f64 / r.steps.len() as f64;
         eprintln!("truncated PMMH chain {seed}: acceptance {acc:.3}");

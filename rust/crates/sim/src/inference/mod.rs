@@ -27,6 +27,7 @@ pub mod multi_stream_obs;
 pub mod chain_binomial_process;
 pub mod prior;
 pub mod hierarchical;
+pub mod parameter_plan;  // z ↔ model parameters for one resolved fit
 pub mod pmmh;
 pub mod pgas;
 pub mod pgas_grad;

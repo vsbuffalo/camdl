@@ -141,7 +141,7 @@ fn run_from(
     };
 
     let result = run_pmmh(
-        &if2_params,
+        &sim::inference::parameter_plan::ParameterPlan::scalar(&if2_params),
         &priors,
         &base_params,
         &[],

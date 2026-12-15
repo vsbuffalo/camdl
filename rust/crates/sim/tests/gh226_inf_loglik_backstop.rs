@@ -63,7 +63,7 @@ fn all_inf_surface_is_degenerate_and_flagged() {
     let eval_inf = |_: &[f64], _: u64| -> Result<f64, SimError> { Ok(f64::NEG_INFINITY) };
 
     let result = run_pmmh(
-        &if2_params, &priors, &base_params, &[], &cfg,
+        &sim::inference::parameter_plan::ParameterPlan::scalar(&if2_params), &priors, &base_params, &[], &cfg,
         &eval_inf, 42, None, None, String::new(),
     )
     .expect("run_pmmh still returns Ok for a degenerate all-(-inf) surface (raw sampler result)");
@@ -93,7 +93,7 @@ fn finite_surface_reaches_a_finite_anchor() {
     let eval_finite = |_: &[f64], _: u64| -> Result<f64, SimError> { Ok(-42.0) };
 
     let result = run_pmmh(
-        &if2_params, &priors, &base_params, &[], &cfg,
+        &sim::inference::parameter_plan::ParameterPlan::scalar(&if2_params), &priors, &base_params, &[], &cfg,
         &eval_finite, 42, None, None, String::new(),
     )
     .expect("run_pmmh returns Ok for a finite surface");

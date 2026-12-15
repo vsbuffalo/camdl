@@ -772,7 +772,7 @@ pub fn run_method(
             // as `Ok(−∞)` and is a rejected proposal, so `run_pmmh` `Err`s
             // only on a structural error.
             let result = run_pmmh(
-                &config.estimated_params, &priors, &start_vec,
+                &sim::inference::parameter_plan::ParameterPlan::scalar(&config.estimated_params), &priors, &start_vec,
                 &config.param_names,
                 &pmmh_config, eval_loglik.as_ref(), chain_seed,
                 Some(&progress_cb), resume_states[chain_id].clone(), config_hash.clone(),

@@ -19,7 +19,7 @@
 use serde::{Serialize, Deserialize};
 use crate::rng::StatefulRng;
 use crate::error::SimError;
-use super::types::{EstimatedParam, restore_z_values};
+use super::parameter_plan::ParameterPlan;
 pub use super::prior::Prior;
 
 // ── Configuration ──────────────────────────────────────────────────
@@ -537,7 +537,7 @@ mod adaptive_scale_tests {
 // hierarchical prior resolution. When no hierarchical priors are in
 // `priors`, this slice can be empty and no lookups happen.
 pub fn run_pmmh(
-    if2_params: &[EstimatedParam],
+    plan: &ParameterPlan,
     priors: &[Prior],
     base_params: &[f64],
     param_names: &[String],
@@ -548,9 +548,9 @@ pub fn run_pmmh(
     resume_from: Option<PMMHResumeState>,
     config_hash: String,
 ) -> Result<PMMHResult, SimError> {
-    let d = if2_params.len();
-    assert_eq!(d, priors.len(), "priors must match if2_params length");
-    assert_eq!(d, config.proposal_sd.len(), "proposal_sd must match if2_params length");
+    let d = plan.n_active();
+    assert_eq!(plan.n_free(), priors.len(), "one prior per free parameter");
+    assert_eq!(d, config.proposal_sd.len(), "one proposal SD per active variable");
     // Whether any prior is hierarchical — determines if we need to
     // build an env. Zero-cost when the model has no hierarchical
     // priors (common case).
@@ -585,15 +585,12 @@ pub fn run_pmmh(
         map_loglik = state.map_loglik;
         map_log_posterior = state.map_log_posterior;
 
-        current_transformed = restore_z_values(
-            &state.param_names, &state.transformed, if2_params, &current_params,
-        );
+        current_transformed =
+            plan.restore(&state.param_names, &state.transformed, &current_params);
 
-        // Enforce bounds on restored params
-        for (i, spec) in if2_params.iter().enumerate() {
-            let clamped = spec.from_transformed(current_transformed[i]);
-            current_params[spec.index] = clamped;
-        }
+        // The model point is the decoding of the restored z, so that the two
+        // agree where a saved parameter sat outside its domain.
+        plan.decode(&current_transformed, &mut current_params);
 
         // Derive RNG from seed ^ completed_steps for continuation
         rng = StatefulRng::new(seed ^ start_step as u64);
@@ -605,11 +602,9 @@ pub fn run_pmmh(
         // Current state on transformed scale
         // A start exactly on a bound has no finite z; the fit refuses one
         // before it gets here.
-        debug_assert!(!if2_params.iter().any(|p| p.transform.on_an_end(current_params[p.index])),
+        debug_assert!(!plan.on_an_end(&current_params),
             "a PMMH chain started exactly on a bound");
-        current_transformed = if2_params.iter()
-            .map(|p| p.to_transformed(current_params[p.index]))
-            .collect();
+        current_transformed = plan.encode(&current_params);
 
         // Initial PF evaluation
         current_ll = eval_loglik(&current_params, seed.wrapping_add(0))?;
@@ -618,9 +613,9 @@ pub fn run_pmmh(
                 names: param_names,
                 values: &current_params,
             };
-            current_log_prior = if2_params.iter().zip(priors.iter())
-                .zip(current_transformed.iter())
-                .map(|((p, prior), &z)| prior.log_density_env(&p.prior_point(z), &env))
+            current_log_prior = priors.iter()
+                .zip(plan.prior_points(&current_transformed).iter())
+                .map(|(prior, point)| prior.log_density_env(point, &env))
                 .sum();
         }
 
@@ -642,10 +637,10 @@ pub fn run_pmmh(
         n_accepted_post_burn = 0;
     }
 
-    let mut current_log_jacobian: f64 = if2_params.iter()
-        .zip(current_transformed.iter())
-        .map(|(p, &z)| p.log_jacobian(z))
-        .sum();
+    // The log determinants at the current point. Decoding into a scratch
+    // copy leaves `current_params` as the chain holds it.
+    let mut current_log_jacobian: f64 =
+        plan.decode(&current_transformed, &mut current_params.clone()).log_det();
 
     let mut steps = Vec::new();
     // How often the Robbins–Monro scale sat at the bottom of its compact
@@ -698,11 +693,10 @@ pub fn run_pmmh(
             .map(|(&z, &dz)| z + dz)
             .collect();
 
-        // Back to natural scale
+        // The model point of the proposal, and its log determinants.
         let mut proposed_params = current_params.clone();
-        for (i, spec) in if2_params.iter().enumerate() {
-            proposed_params[spec.index] = spec.from_transformed(proposed_transformed[i]);
-        }
+        let proposed_log_jacobian: f64 =
+            plan.decode(&proposed_transformed, &mut proposed_params).log_det();
 
         // Log prior at proposed params (env-aware for hierarchical priors;
         // plain variants ignore the env).
@@ -711,21 +705,15 @@ pub fn run_pmmh(
                 names: param_names,
                 values: &proposed_params,
             };
-            if2_params.iter().zip(priors.iter())
-                .zip(proposed_transformed.iter())
-                .map(|((p, prior), &z)| prior.log_density_env(&p.prior_point(z), &env))
+            priors.iter()
+                .zip(plan.prior_points(&proposed_transformed).iter())
+                .map(|(prior, point)| prior.log_density_env(point, &env))
                 .sum()
         };
 
         // Evaluate the PF at the proposal
         let pf_seed = seed.wrapping_add(step as u64 + 1);
         let proposed_ll = eval_loglik(&proposed_params, pf_seed)?;
-
-        // Jacobian correction
-        let proposed_log_jacobian: f64 = if2_params.iter()
-            .zip(proposed_transformed.iter())
-            .map(|(p, &z)| p.log_jacobian(z))
-            .sum();
 
         // MH acceptance ratio (log scale)
         let log_alpha = (proposed_ll + proposed_log_prior + proposed_log_jacobian)
@@ -817,7 +805,7 @@ pub fn run_pmmh(
         completed_steps: config.n_steps,
         params: current_params.clone(),
         transformed: current_transformed,
-        param_names: if2_params.iter().map(|p| p.name.clone()).collect(),
+        param_names: plan.active_names(),
         current_ll,
         current_log_prior,
         n_accepted,
