@@ -685,7 +685,14 @@ fn format_text(
         had_provenance_failure |= report.provenance_failed();
         entries.push(LeafEntry::completed(resolved, &report));
         let view = View::Summary(SummaryView { explain: args.explain, version_lead });
-        sections.push(render_report(&MethodOutcome::Completed(report), view));
+        let mut rendered = render_report(&MethodOutcome::Completed(report), view);
+        if let Some(reparam_names) = crate::fit_store::read_method_reparameterizations(&resolved.method_dir) {
+            rendered.push(crate::out::paint::Line(vec![crate::out::paint::Span::plain(format!(
+                "  reparameterizations: {}",
+                reparam_names.join(", ")
+            ))]));
+        }
+        sections.push(rendered);
     }
 
     if methods.len() > 1 {

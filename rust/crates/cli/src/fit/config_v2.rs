@@ -703,6 +703,172 @@ impl<'de> Deserialize<'de> for PerturbationSpec {
     }
 }
 
+/// One `[method.proposal]` entry: either a scalar parameter's proposal SD in z
+/// (`R0 = 0.1`), or a sub-table of coordinate proposal SDs for a declared
+/// reparameterization map (`[method.proposal.total_and_share]`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ProposalEntry {
+    Scalar(sim::inference::types::ZSd),
+    Map(IndexMap<String, sim::inference::types::ZSd>),
+}
+
+impl<'de> Deserialize<'de> for ProposalEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use sim::inference::types::ZSd;
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = ProposalEntry;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a proposal SD in z (a number), or a map sub-table of coordinate SDs")
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(ProposalEntry::Scalar(ZSd::new(v).map_err(E::custom)?))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                self.visit_f64(v as f64)
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                self.visit_f64(v as f64)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut out = IndexMap::new();
+                while let Some((k, v)) = map.next_entry::<String, ZSd>()? {
+                    out.insert(k, v);
+                }
+                Ok(ProposalEntry::Map(out))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// One `[method.perturbation]` entry: either a scalar parameter's
+/// [`PerturbationSpec`] (`beta = 0.05` or `I0 = { sd = 0.174, initial_state = true }`),
+/// or a sub-table of coordinate [`PerturbationSpec`]s for a declared
+/// reparameterization map (`[method.perturbation.total_and_share]`).
+///
+/// A single-key table `{ sd = <num> }` can mean either a scalar parameter's
+/// `{ sd = <num> }` or a map sub-table with a coordinate named `sd`;
+/// [`PerturbationEntry::SingleSd`] defers that disambiguation to step
+/// resolution once the model's declared maps are known.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PerturbationEntry {
+    Scalar(PerturbationSpec),
+    Map(IndexMap<String, PerturbationSpec>),
+    SingleSd(sim::inference::types::ZSd),
+}
+
+impl PerturbationEntry {
+    /// Extract as a scalar [`PerturbationSpec`] when this entry belongs to a
+    /// scalar parameter (not a map sub-table).
+    pub fn as_scalar(&self) -> Option<PerturbationSpec> {
+        match self {
+            PerturbationEntry::Scalar(s) => Some(s.clone()),
+            PerturbationEntry::SingleSd(sd) => Some(PerturbationSpec { sd: Some(*sd), initial_state: false }),
+            PerturbationEntry::Map(_) => None,
+        }
+    }
+
+    /// Mutable access to a scalar [`PerturbationSpec`], converting `SingleSd`
+    /// in place when needed.
+    #[cfg(test)]
+    pub fn as_scalar_mut(&mut self) -> Option<&mut PerturbationSpec> {
+        if let PerturbationEntry::SingleSd(sd) = *self {
+            *self = PerturbationEntry::Scalar(PerturbationSpec { sd: Some(sd), initial_state: false });
+        }
+        match self {
+            PerturbationEntry::Scalar(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for PerturbationEntry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            PerturbationEntry::Scalar(spec) => spec.serialize(serializer),
+            PerturbationEntry::SingleSd(sd) => {
+                PerturbationSpec { sd: Some(*sd), initial_state: false }.serialize(serializer)
+            }
+            PerturbationEntry::Map(coords) => coords.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PerturbationEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use sim::inference::types::ZSd;
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = PerturbationEntry;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an SD in z (a number), a scalar perturbation table (`sd` / `initial_state`), or a map sub-table")
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(PerturbationEntry::Scalar(PerturbationSpec {
+                    sd: Some(ZSd::new(v).map_err(E::custom)?),
+                    initial_state: false,
+                }))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                self.visit_f64(v as f64)
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                self.visit_f64(v as f64)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut raw: IndexMap<String, serde_json::Value> = IndexMap::new();
+                while let Some((k, v)) = map.next_entry::<String, serde_json::Value>()? {
+                    raw.insert(k, v);
+                }
+                if raw.is_empty() {
+                    return Ok(PerturbationEntry::Scalar(PerturbationSpec {
+                        sd: None,
+                        initial_state: false,
+                    }));
+                }
+                // Any entry with a boolean `initial_state` is unambiguously a scalar PerturbationSpec.
+                if raw.get("initial_state").is_some_and(|v| v.is_boolean()) {
+                    let mut out = PerturbationSpec { sd: None, initial_state: false };
+                    for (k, v) in raw {
+                        match k.as_str() {
+                            "sd" => {
+                                let num = v.as_f64().ok_or_else(|| serde::de::Error::custom("`sd` must be a number"))?;
+                                out.sd = Some(ZSd::new(num).map_err(serde::de::Error::custom)?);
+                            }
+                            "initial_state" => {
+                                out.initial_state = v.as_bool().unwrap();
+                            }
+                            other => {
+                                return Err(serde::de::Error::unknown_field(other, &["sd", "initial_state"]));
+                            }
+                        }
+                    }
+                    return Ok(PerturbationEntry::Scalar(out));
+                }
+                // Single-key `{ sd = <num> }` may be scalar or map coordinate named `sd`.
+                if raw.len() == 1 {
+                    if let Some(v) = raw.get("sd").and_then(|v| v.as_f64()) {
+                        return Ok(PerturbationEntry::SingleSd(
+                            ZSd::new(v).map_err(serde::de::Error::custom)?,
+                        ));
+                    }
+                }
+                // Otherwise parse as a map sub-table of `coord -> PerturbationSpec`.
+                let mut coords = IndexMap::with_capacity(raw.len());
+                for (k, v) in raw {
+                    let spec: PerturbationSpec = serde_json::from_value(v)
+                        .map_err(|e| serde::de::Error::custom(format!("coordinate `{k}`: {e}")))?;
+                    coords.insert(k, spec);
+                }
+                Ok(PerturbationEntry::Map(coords))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
 // A `[estimate.<name>.prior]` distribution is `ir::parameter::PriorDist`,
 // the externally tagged enum the OCaml compiler emits for in-model `~`
 // priors (`{ log_normal = { mu = 0, sigma = 1 } }`), so a fit-toml prior and
@@ -1071,12 +1237,13 @@ pub enum Algorithm {
         /// only when `btrs`, for the reasons on `Algorithm::PGAS.binomial`.
         #[serde(default, skip_serializing_if = "is_btpe")]
         binomial: sim::rng::BinomialAlgorithm,
-        /// `[method.perturbation]`: per estimated parameter, its random-walk
-        /// SD in z and whether it sets only the initial state. A name left
-        /// out takes the map's default IF2 step and is perturbed before
-        /// every observation (`fit::steps::resolve_steps`).
+        /// `[method.perturbation]`: per estimated parameter (or map sub-table
+        /// `[method.perturbation.<map>]`), its random-walk SD in z and whether
+        /// it sets only the initial state. A name left out takes the map's
+        /// default IF2 step and is perturbed before every observation
+        /// (`fit::steps::resolve_steps`).
         #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-        perturbation: IndexMap<String, PerturbationSpec>,
+        perturbation: IndexMap<String, PerturbationEntry>,
     },
 
     #[serde(rename = "pgas")]
@@ -1190,11 +1357,12 @@ pub enum Algorithm {
         /// only when `btrs`, for the reasons on `Algorithm::PGAS.binomial`.
         #[serde(default, skip_serializing_if = "is_btpe")]
         binomial: sim::rng::BinomialAlgorithm,
-        /// `[method.proposal]`: per estimated parameter, the initial
-        /// proposal SD in z, used as written. A name left out takes the
-        /// map's default MH step (`fit::steps::resolve_steps`).
+        /// `[method.proposal]`: per estimated parameter (or map sub-table
+        /// `[method.proposal.<map>]`), the initial proposal SD in z, used as
+        /// written. A name left out takes the map's default MH step
+        /// (`fit::steps::resolve_steps`).
         #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-        proposal: IndexMap<String, sim::inference::types::ZSd>,
+        proposal: IndexMap<String, ProposalEntry>,
         /// `prior_only`, as under `pgas`.
         #[serde(default, skip_serializing_if = "PriorOnlyPolicy::is_warn")]
         prior_only: PriorOnlyPolicy,
@@ -1247,7 +1415,7 @@ pub enum Algorithm {
         dt_check: DtCheckConfig,
         /// `[method.proposal]`, as under `pmmh`.
         #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-        proposal: IndexMap<String, sim::inference::types::ZSd>,
+        proposal: IndexMap<String, ProposalEntry>,
         /// `prior_only`, as under `pgas`.
         #[serde(default, skip_serializing_if = "PriorOnlyPolicy::is_warn")]
         prior_only: PriorOnlyPolicy,
@@ -1335,6 +1503,11 @@ pub struct Method {
     /// Where the chains begin. See [`ChainStarts`] for the wire form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starts: Option<ChainStarts>,
+    /// Selected reparameterization map names, declared in the model's
+    /// `reparameterizations { }` block. Overridden by `--reparameterization`
+    /// or `--no-reparameterizations` on `fit run`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reparameterizations: Vec<String>,
 }
 
 impl Method {
@@ -2764,6 +2937,7 @@ fn validate_method_keys(contents: &str, method: &Method) -> Result<(), String> {
         .and_then(|v| v.as_object().map(|o| o.keys().cloned().collect()))
         .unwrap_or_default();
     known.insert("starts".into());
+    known.insert("reparameterizations".into());
     // Serialized only off their default; still legitimate keys.
     if matches!(
         method.algorithm,
@@ -4084,7 +4258,8 @@ pub(crate) fn format_dataset_dir(idx: usize) -> String {
 impl Method {
     fn identity_payload(&self) -> serde_json::Value {
         use store::Identity;
-        let (method, _) = crate::fit_store::MethodIdentity::of(self, &no_steps(&self.algorithm)).expect("a finite method keys");
+        let (method, _) = crate::fit_store::MethodIdentity::of(self, &no_steps(&self.algorithm), &[])
+            .expect("a finite method keys");
         let mut v = serde_json::json!({ "method": method.record() });
         if let Ok(rule) = self.starts() {
             v["starts"] = rule.identity_value();
@@ -4099,8 +4274,8 @@ impl Method {
 fn no_steps(a: &Algorithm) -> crate::fit::steps::ResolvedSteps {
     use crate::fit::steps::ResolvedSteps as S;
     match a {
-        Algorithm::IF2 { .. } => S::If2 { params: IndexMap::new(), simplex: Vec::new() },
-        Algorithm::PMMH { .. } | Algorithm::Mh { .. } => S::Proposal(IndexMap::new()),
+        Algorithm::IF2 { .. } => S::If2 { params: IndexMap::new(), simplex: Vec::new(), unused: Vec::new() },
+        Algorithm::PMMH { .. } | Algorithm::Mh { .. } => S::Proposal { active: IndexMap::new(), unused: Vec::new() },
         _ => S::None,
     }
 }
@@ -4110,8 +4285,12 @@ fn no_steps(a: &Algorithm) -> crate::fit::steps::ResolvedSteps {
 #[cfg(test)]
 impl Algorithm {
     fn run_length(&self) -> u64 {
-        let m = Method { algorithm: self.clone(), starts: Some(crate::fit::starts::ChainStarts::from_prior()) };
-        crate::fit_store::MethodIdentity::of(&m, &no_steps(self)).expect("a finite method keys").1
+        let m = Method {
+            algorithm: self.clone(),
+            starts: Some(crate::fit::starts::ChainStarts::from_prior()),
+            reparameterizations: Vec::new(),
+        };
+        crate::fit_store::MethodIdentity::of(&m, &no_steps(self), &[]).expect("a finite method keys").1
     }
 
     fn cas_n_trajectories(&self) -> usize {
@@ -4665,19 +4844,23 @@ starts     = "{starts}"
                 None => out.push(prefix.to_string()),
             }
         }
-        let key = |m: &Method| MethodIdentity::of(m, &no_steps(&m.algorithm)).expect("a finite method keys").0.key();
+        let key = |m: &Method| MethodIdentity::of(m, &no_steps(&m.algorithm), &[]).expect("a finite method keys").0.key();
         for algo in [F::If2, F::Pgas, F::Pmmh, F::Mh, F::NlSbplx, F::NlBobyqa, F::NlLbfgs] {
             let base = base_method_for(algo);
-            let (identity, _) = MethodIdentity::of(&base, &no_steps(&base.algorithm)).unwrap();
+            let (identity, _) = MethodIdentity::of(&base, &no_steps(&base.algorithm), &[]).unwrap();
             let record = serde_json::to_value(identity.record()).unwrap();
             let (variant, fields) = record.as_object().unwrap().iter().next().unwrap();
             assert_eq!(identity.record().algorithm(), algo.as_str(), "{variant}");
             let mut expected = Vec::new();
             leaves("", fields, &mut expected);
-            // The resolved steps are keyed from `fit::steps::ResolvedSteps`,
-            // not from a field of the method, and are tested with it
-            // (`fit_store/tests.rs`).
-            expected.retain(|f| !["perturbation", "simplex", "proposal"].iter().any(|s| f.starts_with(s)));
+            // The resolved steps and selected reparameterizations are keyed
+            // from `ResolvedSteps` / `model.reparameterizations`, not from a
+            // field of `Algorithm`, and are tested in `fit_store/tests.rs`.
+            expected.retain(|f| {
+                !["perturbation", "simplex", "proposal", "reparameterizations"]
+                    .iter()
+                    .any(|s| f.starts_with(s))
+            });
             expected.sort();
             let cases = cases(algo);
             let mut named: Vec<String> = cases.iter().map(|(n, _)| n.to_string()).collect();
@@ -8468,6 +8651,7 @@ decibans_thresh = 100.0
                 prior_only: PriorOnlyPolicy::Warn,
             },
             starts: Some(ChainStarts::uniform_unconstrained()),
+            reparameterizations: Vec::new(),
         }
     }
 
@@ -8484,6 +8668,7 @@ decibans_thresh = 100.0
                 prior_only: PriorOnlyPolicy::Warn,
             },
             starts: Some(ChainStarts::uniform_unconstrained()),
+            reparameterizations: Vec::new(),
         }
     }
 
@@ -8690,7 +8875,7 @@ decibans_thresh = 100.0
     fn identity_payload_is_byte_stable_against_recompiles() {
         let method = make_pgas_method(1000);
         let payload_str = serde_json::to_string(&method.identity_payload()).unwrap();
-        let expected = r#"{"method":{"Pgas":{"ancestor_sampling":true,"backend":"ChainBinomial","binomial":"Btpe","burn_in":200,"chains":4,"csmc_sweeps_per_nuts":1,"dense_mass":true,"max_tree_depth":10,"n_trajectories":200,"particles":100,"thin":2,"trajectory_warmup":0,"use_nuts":true}},"starts":"uniform_unconstrained"}"#;
+        let expected = r#"{"method":{"Pgas":{"ancestor_sampling":true,"backend":"ChainBinomial","binomial":"Btpe","burn_in":200,"chains":4,"csmc_sweeps_per_nuts":1,"dense_mass":true,"max_tree_depth":10,"n_trajectories":200,"particles":100,"reparameterizations":[],"thin":2,"trajectory_warmup":0,"use_nuts":true}},"starts":"uniform_unconstrained"}"#;
         assert_eq!(payload_str, expected,
             "the PGAS method identity's record changed, which re-keys every \
              PGAS run; if that is intended, update this constant and say so \
@@ -8702,7 +8887,7 @@ decibans_thresh = 100.0
     fn pmmh_identity_payload_byte_stable() {
         let method = make_pmmh_method(1000);
         let payload_str = serde_json::to_string(&method.identity_payload()).unwrap();
-        let expected = r#"{"method":{"Pmmh":{"adapt":true,"adapt_start":300,"backend":"ChainBinomial","binomial":"Btpe","burn_in":200,"chains":4,"particles":100,"proposal":{},"thin":2}},"starts":"uniform_unconstrained"}"#;
+        let expected = r#"{"method":{"Pmmh":{"adapt":true,"adapt_start":300,"backend":"ChainBinomial","binomial":"Btpe","burn_in":200,"chains":4,"particles":100,"proposal":{},"reparameterizations":[],"thin":2}},"starts":"uniform_unconstrained"}"#;
         assert_eq!(payload_str, expected,
             "the PMMH method identity's record changed, which re-keys every \
              PMMH run; if that is intended, update this constant and say so \
@@ -8723,7 +8908,11 @@ decibans_thresh = 100.0
     }
 
     fn if2_method(algorithm: Algorithm) -> Method {
-        Method { algorithm, starts: Some(ChainStarts::uniform_unconstrained()) }
+        Method {
+            algorithm,
+            starts: Some(ChainStarts::uniform_unconstrained()),
+            reparameterizations: Vec::new(),
+        }
     }
 
     #[test]

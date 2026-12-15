@@ -127,7 +127,13 @@ prediction.
 `check` and `inspect` (and `camdl dev compile`) delegate to `camdlc` — type- and
 dimension-check a `.camdl` model, print its compiled structure, and compile it
 to IR. `check` reports diagnostics (errors / warnings / lints);
-`inspect --summary` prints the structural overview.
+`inspect --summary` prints the structural overview, and
+`inspect --reparameterization [NAME]` lists declared reparameterizations or
+shows a map's symbolic Jacobian and second-derivative coverage.
+`camdl eval
+MODEL --reparameterization NAME --params ...` checks the map
+numerically (round-trip residual, `log |det J|`, central-FD Jacobian check, and
+unit-free conditioning) at a parameter point before fitting.
 
 ## Which methods go through `fit run`
 
@@ -259,6 +265,8 @@ starts = { from_posterior = "@coarse" } # one draw of @coarse's posterior per ch
 
 ```bash
 camdl fit run fit.toml                              # the file's one [method]
+camdl fit run fit.toml --reparameterization MAP     # override [method] reparameterizations
+camdl fit run fit.toml --no-reparameterizations     # force canonical coordinates (mutex with above)
 camdl fit run fit.toml --starts from_prior          # override where the chains begin
 camdl fit run fit.toml --resume <base-run-id>       # extend a completed run
 camdl fit summary @label                            # Â or R̂ / verdict / MLE table

@@ -1240,26 +1240,58 @@ struct MethodToml {
 /// estimated parameter's value in z: `[method.perturbation]` under IF2,
 /// `[method.proposal]` under PMMH and MH.
 fn with_resolved_steps(method: &Method, id: &MethodIdentity) -> Result<Method, String> {
-    use config_v2::{Algorithm as A, PerturbationSpec};
+    use config_v2::{Algorithm as A, PerturbationEntry, PerturbationSpec, ProposalEntry};
     use sim::inference::types::ZSd;
     let z = |f: Finite| ZSd::new(f.get()).map_err(|e| format!("internal error: a stored step {e}"));
     let mut out = method.clone();
     match (&mut out.algorithm, id) {
         (A::IF2 { perturbation, .. }, MethodIdentity::If2(i)) => {
-            let mut table = IndexMap::new();
+            let mut scalars: IndexMap<String, PerturbationEntry> = IndexMap::new();
+            let mut maps: IndexMap<String, IndexMap<String, PerturbationSpec>> = IndexMap::new();
             for (name, p) in &i.perturbation {
                 let initial_state = p.at == method::PerturbAtIdentity::TimeZeroOnly;
-                table.insert(name.clone(), PerturbationSpec { sd: Some(z(p.sd)?), initial_state });
+                let spec = PerturbationSpec { sd: Some(z(p.sd)?), initial_state };
+                if let Some((m, c)) = name.split_once('.') {
+                    maps.entry(m.to_string()).or_default().insert(c.to_string(), spec);
+                } else {
+                    scalars.insert(name.clone(), PerturbationEntry::Scalar(spec));
+                }
             }
             for (name, sd) in i.simplex.iter().flatten() {
-                table.insert(name.clone(), PerturbationSpec { sd: Some(z(*sd)?), initial_state: false });
+                scalars.insert(
+                    name.clone(),
+                    PerturbationEntry::Scalar(PerturbationSpec { sd: Some(z(*sd)?), initial_state: false }),
+                );
             }
-            table.sort_keys();
+            scalars.sort_keys();
+            maps.sort_keys();
+            let mut table = scalars;
+            for (m, mut coords) in maps {
+                coords.sort_keys();
+                table.insert(m, PerturbationEntry::Map(coords));
+            }
             *perturbation = table;
         }
         (A::PMMH { proposal, .. }, MethodIdentity::Pmmh(method::PmmhIdentity { proposal: ids, .. }))
         | (A::Mh { proposal, .. }, MethodIdentity::Mh(method::MhIdentity { proposal: ids, .. })) => {
-            *proposal = ids.iter().map(|(n, sd)| Ok((n.clone(), z(*sd)?))).collect::<Result<_, String>>()?;
+            let mut scalars: IndexMap<String, ProposalEntry> = IndexMap::new();
+            let mut maps: IndexMap<String, IndexMap<String, ZSd>> = IndexMap::new();
+            for (name, sd) in ids {
+                let sd = z(*sd)?;
+                if let Some((m, c)) = name.split_once('.') {
+                    maps.entry(m.to_string()).or_default().insert(c.to_string(), sd);
+                } else {
+                    scalars.insert(name.clone(), ProposalEntry::Scalar(sd));
+                }
+            }
+            scalars.sort_keys();
+            maps.sort_keys();
+            let mut table = scalars;
+            for (m, mut coords) in maps {
+                coords.sort_keys();
+                table.insert(m, ProposalEntry::Map(coords));
+            }
+            *proposal = table;
         }
         _ => {}
     }
@@ -1296,6 +1328,22 @@ fn read_method_toml(text: &str) -> Result<MethodToml, String> {
         crate::out::detached().say(format_args!("{notice}"));
     }
     raw.try_into().map_err(|e| format!("{METHOD_FILE}: {e}"))
+}
+
+/// Read selected reparameterization names from a stored leaf's typed
+/// `method.toml` (`None` when none were selected or the file is absent).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "`fit summary` reads `method.toml` from the resolved leaf directory through the store's typed `MethodToml` parser"
+)]
+pub(crate) fn read_method_reparameterizations(method_dir: &Path) -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(method_dir.join(METHOD_FILE)).ok()?;
+    let doc = read_method_toml(&text).ok()?;
+    if doc.method.reparameterizations.is_empty() {
+        None
+    } else {
+        Some(doc.method.reparameterizations)
+    }
 }
 
 /// The `[predict]` table of the fit file the run `run` keeps

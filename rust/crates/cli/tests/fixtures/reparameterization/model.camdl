@@ -1,0 +1,90 @@
+# Small four-stage SEIR fixture for fit reparameterizations (§7).
+time_unit = 'days
+
+compartments { S, E, I1, I2, I3, I4, R }
+
+parameters {
+  d_E : duration ~ log_normal(mu = log(8.5 'days), sigma = 0.18)
+  d_I : duration ~ log_normal(mu = log(5 'days), sigma = 0.30)
+  R0  : positive in [1, 20]
+  rho : probability
+  N0  : count
+}
+
+let I_tot = I1 + I2 + I3 + I4
+let N = S + E + I_tot + R
+let beta = R0 / d_I
+
+transitions {
+  exposure : S  --> E  @ beta * S * I_tot / N
+  onset    : E  --> I1 @ (1 / d_E) * E
+  stage12  : I1 --> I2 @ (4 / d_I) * I1
+  stage23  : I2 --> I3 @ (4 / d_I) * I2
+  stage34  : I3 --> I4 @ (4 / d_I) * I3
+  recovery : I4 --> R  @ (4 / d_I) * I4
+}
+
+init {
+  S = N0 - 100
+  E = 40
+  I1 = 15
+  I2 = 15
+  I3 = 15
+  I4 = 15
+  R = 0
+}
+
+observations {
+  cases {
+    columns       { time : time, cases : count }
+    covers        = closing_at(time, 7 'days)
+    projected     = incidence(onset)
+    emit_schedule = every 7 'days
+    cases         ~ poisson(rate = rho * projected)
+  }
+}
+
+simulate { from = 0 'days  to = 140 'days  dt = 1 'days }
+
+reparameterizations {
+  #' Sample the two durations as their sum and the latent stage's share of it.
+  total_and_share {
+    replaces = [d_E, d_I]
+
+    coordinates {
+      total : duration
+      share : probability
+    }
+
+    to_model {
+      d_E = total * share
+      d_I = total * (1 - share)
+    }
+
+    from_model {
+      total = d_E + d_I
+      share = d_E / (d_E + d_I)
+    }
+  }
+
+  #' Sample the mean generation interval and the latent stage's share of it.
+  generation_time {
+    replaces = [d_E, d_I]
+
+    coordinates {
+      #' mean intrinsic generation interval
+      G : duration
+      f : probability
+    }
+
+    to_model {
+      d_E = G * f
+      d_I = G * (1 - f) / 0.625
+    }
+
+    from_model {
+      G = d_E + 0.625 * d_I
+      f = d_E / G
+    }
+  }
+}

@@ -81,6 +81,8 @@ pub(crate) fn cmd_fit_run(inv: crate::args::FitRunInvocation) {
         no_ancestor_sampling,
         no_adapt,
         adapt_start,
+        reparameterization,
+        no_reparameterizations,
     ) = method.into_parts();
     let crate::args::FitRunInvocationExecution { args: run_execution, no_ir_cache } = &execution;
     let compile = crate::util::CompileSettings::resolve(no_licm, *no_ir_cache);
@@ -114,6 +116,8 @@ pub(crate) fn cmd_fit_run(inv: crate::args::FitRunInvocation) {
             no_ancestor_sampling,
             no_adapt,
             adapt_start,
+            reparameterization,
+            no_reparameterizations,
         },
         allow_nonconverged_source: run_execution.allow_nonconverged_source,
         parallel: run_execution.parallel,
@@ -454,10 +458,10 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
     let start_input = resolved_starts.source.as_ref().map(|s| s.input.clone()).unwrap_or(StartInput::None);
     let starts_identity = StartSource::of(&method, &config.problem.estimate, start_input)
         .unwrap_or_else(|e| out.fail(format!("error: {e}")));
-    // Every estimated parameter's step for this method, once: from the
-    // method's table and each parameter's domain, which no sweep point or
-    // dataset changes. The run is keyed by it and runs with it.
-    let steps = crate::fit::steps::resolve_for(&method.algorithm, &config.problem, &model)
+    // Every active variable's step for this method, once: from the
+    // method's table, selected reparameterizations, and each parameter's domain,
+    // which no sweep point or dataset changes. The run is keyed by it and runs with it.
+    let steps = crate::fit::steps::resolve_for(&method, &config.problem, &model)
         .unwrap_or_else(|e| out.fail(format!("error: {fit_path}: {e}")));
     // Where each estimated parameter enters the model, against what the
     // method does with it: IF2's timing, and whether the method reads
@@ -483,7 +487,8 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
         _ => None,
     };
     let run_files = PlannedMethod::of(&method.algorithm).files(chain_count(&method.algorithm), starts_ext.as_deref());
-    let (method_identity, length) = MethodIdentity::of(&method, &steps).unwrap_or_else(|e| out.fail(format!("error: {e}")));
+    let (method_identity, length) = MethodIdentity::of(&method, &steps, &model.reparameterizations)
+        .unwrap_or_else(|e| out.fail(format!("error: {e}")));
 
     // ── The problems: each stored, then checked against the rows it trains on ──
     let mut posed: Vec<PosedCell<'_>> = Vec::new();
@@ -509,9 +514,33 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
             .unwrap_or_else(|e| out.fail(format!("error: {fit_path}: {e}")));
         // The one place `fit run` says which rows train; the build is the one
         // each method's runner makes.
-        let window = crate::fit::runner::FitRunConfig::build(
-            &cell.problem, Some(&method.algorithm), &steps, 1, 1, 1, 1.0, 1, fit_seeds[0], false,
-        ).ok();
+        let window_caps = match &method.algorithm {
+            Algorithm::PMMH { .. } | Algorithm::Mh { .. } => {
+                sim::inference::parameter_plan::PlanCapabilities::PMMH_OR_MH
+            }
+            Algorithm::PGAS { use_nuts: true, .. } => {
+                sim::inference::parameter_plan::PlanCapabilities::GRADIENT_SAMPLER
+            }
+            Algorithm::PGAS { use_nuts: false, .. } => {
+                sim::inference::parameter_plan::PlanCapabilities::PGAS_MH
+            }
+            _ => sim::inference::parameter_plan::PlanCapabilities::LIKELIHOOD_ONLY,
+        };
+        let window = crate::fit::runner::FitRunConfig::build_with_reparams(
+            &cell.problem,
+            Some(&method.algorithm),
+            &steps,
+            &method.reparameterizations,
+            window_caps,
+            1,
+            1,
+            1,
+            1.0,
+            1,
+            fit_seeds[0],
+            false,
+        )
+        .ok();
         if let Some(w) = &window {
             w.partition_lines.say();
             // A rate that reads a forcing past its range at every step is
@@ -1028,7 +1057,13 @@ fn compute_run(out: &mut Out, rc: RunCompute<'_>) -> Result<(), String> {
         "best_loglik": ran.best_loglik,
         "best_chain": ran.best_chain,
         "steps": steps.record(&step_points),
+        "reparameterizations": method.reparameterizations,
     });
+    if !ran.reparameterization_validation.is_empty() {
+        inputs["reparameterization_validation"] =
+            serde_json::to_value(&ran.reparameterization_validation)
+                .unwrap_or(serde_json::Value::Null);
+    }
     // The forcing override, and the forcings it held, as the record of the
     // command that ran under it.
     forcing.record_in(&mut inputs);

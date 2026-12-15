@@ -19,7 +19,7 @@
 use serde::{Serialize, Deserialize};
 use crate::rng::StatefulRng;
 use crate::error::SimError;
-use super::parameter_plan::ParameterPlan;
+use super::parameter_plan::{DecodeOutcome, ParameterPlan};
 pub use super::prior::Prior;
 
 // ── Configuration ──────────────────────────────────────────────────
@@ -124,6 +124,10 @@ pub struct PMMHResult {
     /// dimension ([`target_acceptance`]). The adaptation chases it only when
     /// `adapt = true`.
     pub target_accept: f64,
+    /// Number of proposals rejected before prior/filter evaluation because a
+    /// joint-mapped target decoded outside its narrower fit box (exact
+    /// rejection; 0 when no selected map has boxed targets).
+    pub n_out_of_box_rejections: usize,
 }
 
 /// Serializable chain state for `--resume`. Saved to `chain_N/resume_state.bin`
@@ -133,6 +137,9 @@ pub struct PMMHResult {
 pub struct PMMHResumeState {
     /// Config hash — only resume if the statistical problem matches.
     pub config_hash: String,
+    /// Parameterization plan fingerprint — exact resume requires a matching
+    /// selection of reparameterizations and active variable ordering.
+    pub plan_fingerprint: String,
     /// Number of MCMC steps completed (resume starts from here).
     pub completed_steps: usize,
     /// Current parameter values (natural scale, full model param vector).
@@ -151,6 +158,8 @@ pub struct PMMHResumeState {
     /// [`PMMHResult::acceptance_rate`], whose denominator counts every
     /// post-burn-in step of the chain, those of the run it resumes included.
     pub n_accepted_post_burn: usize,
+    /// Cumulative out-of-box rejections across this chain's steps.
+    pub n_out_of_box_rejections: usize,
     /// Adaptive proposal state (None if adapt=false).
     pub adaptive: Option<AdaptiveProposal>,
     /// MAP parameter values.
@@ -571,13 +580,24 @@ pub fn run_pmmh(
     let mut adaptive: Option<AdaptiveProposal>;
     let mut n_accepted: usize;
     let mut n_accepted_post_burn: usize;
+    let mut n_out_of_box_rejections: usize;
     let mut rng: StatefulRng;
 
+    let current_fingerprint = plan.fingerprint();
+
     if let Some(state) = resume_from {
+        if state.plan_fingerprint != current_fingerprint {
+            return Err(SimError::Validation(format!(
+                "cannot exact-resume PMMH/MH chain with a different parameterization plan \
+                 (saved: {}, current: {}); start a fresh run from the saved canonical point instead",
+                state.plan_fingerprint, current_fingerprint
+            )));
+        }
         start_step = state.completed_steps;
         current_params = state.params;
         n_accepted = state.n_accepted;
         n_accepted_post_burn = state.n_accepted_post_burn;
+        n_out_of_box_rejections = state.n_out_of_box_rejections;
         current_ll = state.current_ll;
         current_log_prior = state.current_log_prior;
         adaptive = state.adaptive;
@@ -590,7 +610,28 @@ pub fn run_pmmh(
 
         // The model point is the decoding of the restored z, so that the two
         // agree where a saved parameter sat outside its domain.
-        plan.decode(&current_transformed, &mut current_params);
+        match plan
+            .decode_checked(&current_transformed, &mut current_params)
+            .map_err(SimError::Validation)?
+        {
+            DecodeOutcome::Valid(_) => {
+                if plan.has_joint_blocks() {
+                    plan.check_round_trip(&current_transformed, &current_params)
+                        .map_err(SimError::Validation)?;
+                }
+            }
+            DecodeOutcome::OutOfBox { map_name, target_name, value, bounds } => {
+                return Err(SimError::Validation(format!(
+                    "resumed state decodes `{map_name}.{target_name}` = {value} outside its box [{}, {}]",
+                    bounds.0, bounds.1
+                )));
+            }
+            DecodeOutcome::CoordinateOverflow => {
+                return Err(SimError::Validation(
+                    "resumed state coordinates saturated float64 bounds".to_string(),
+                ));
+            }
+        }
 
         // Derive RNG from seed ^ completed_steps for continuation
         rng = StatefulRng::new(seed ^ start_step as u64);
@@ -604,7 +645,9 @@ pub fn run_pmmh(
         // before it gets here.
         debug_assert!(!plan.on_an_end(&current_params),
             "a PMMH chain started exactly on a bound");
-        current_transformed = plan.encode(&current_params);
+        current_transformed = plan
+            .try_encode(&current_params)
+            .map_err(SimError::Validation)?;
 
         // Initial PF evaluation
         current_ll = eval_loglik(&current_params, seed.wrapping_add(0))?;
@@ -614,7 +657,7 @@ pub fn run_pmmh(
                 values: &current_params,
             };
             current_log_prior = priors.iter()
-                .zip(plan.prior_points(&current_transformed).iter())
+                .zip(plan.prior_points_at(&current_transformed, &current_params).iter())
                 .map(|(prior, point)| prior.log_density_env(point, &env))
                 .sum();
         }
@@ -635,12 +678,28 @@ pub fn run_pmmh(
 
         n_accepted = 0;
         n_accepted_post_burn = 0;
+        n_out_of_box_rejections = 0;
     }
 
     // The log determinants at the current point. Decoding into a scratch
     // copy leaves `current_params` as the chain holds it.
-    let mut current_log_jacobian: f64 =
-        plan.decode(&current_transformed, &mut current_params.clone()).log_det();
+    let mut current_log_jacobian: f64 = match plan
+        .decode_checked(&current_transformed, &mut current_params.clone())
+        .map_err(SimError::Validation)?
+    {
+        DecodeOutcome::Valid(mp) => mp.log_det(),
+        DecodeOutcome::OutOfBox { map_name, target_name, value, bounds } => {
+            return Err(SimError::Validation(format!(
+                "chain start decodes `{map_name}.{target_name}` = {value} outside its box [{}, {}]",
+                bounds.0, bounds.1
+            )));
+        }
+        DecodeOutcome::CoordinateOverflow => {
+            return Err(SimError::Validation(
+                "chain start coordinates saturated float64 bounds".to_string(),
+            ));
+        }
+    };
 
     let mut steps = Vec::new();
     // How often the Robbins–Monro scale sat at the bottom of its compact
@@ -695,31 +754,56 @@ pub fn run_pmmh(
 
         // The model point of the proposal, and its log determinants.
         let mut proposed_params = current_params.clone();
-        let proposed_log_jacobian: f64 =
-            plan.decode(&proposed_transformed, &mut proposed_params).log_det();
+        let decode_res = plan
+            .decode_checked(&proposed_transformed, &mut proposed_params)
+            .map_err(SimError::Validation)?;
 
-        // Log prior at proposed params (env-aware for hierarchical priors;
-        // plain variants ignore the env).
-        let proposed_log_prior: f64 = {
-            let env = crate::inference::hierarchical::NamedParams {
-                names: param_names,
-                values: &proposed_params,
-            };
-            priors.iter()
-                .zip(plan.prior_points(&proposed_transformed).iter())
-                .map(|(prior, point)| prior.log_density_env(point, &env))
-                .sum()
+        let (accepted, proposed_ll, proposed_log_prior, proposed_log_jacobian) = match decode_res {
+            DecodeOutcome::OutOfBox { .. } => {
+                // Exact rejection before prior and particle-filter evaluation.
+                // Later steps derive their PF seed from `seed + step + 1`, so
+                // skipping this evaluation leaves the seed schedule unchanged.
+                n_out_of_box_rejections += 1;
+                (false, f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY)
+            }
+            DecodeOutcome::CoordinateOverflow => {
+                // Proposal saturated float64 coordinate bounds (zero density);
+                // reject without running the filter.
+                (false, f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY)
+            }
+            DecodeOutcome::Valid(mp) => {
+                let proposed_log_jacobian = mp.log_det();
+
+                // Log prior at proposed params (env-aware for hierarchical priors;
+                // plain variants ignore the env).
+                let proposed_log_prior: f64 = {
+                    let env = crate::inference::hierarchical::NamedParams {
+                        names: param_names,
+                        values: &proposed_params,
+                    };
+                    priors.iter()
+                        .zip(plan.prior_points_at(&proposed_transformed, &proposed_params).iter())
+                        .map(|(prior, point)| prior.log_density_env(point, &env))
+                        .sum()
+                };
+
+                // For joint plans, reject zero prior density before running the filter.
+                if plan.has_joint_blocks() && proposed_log_prior == f64::NEG_INFINITY {
+                    (false, f64::NEG_INFINITY, proposed_log_prior, proposed_log_jacobian)
+                } else {
+                    // Evaluate the PF at the proposal
+                    let pf_seed = seed.wrapping_add(step as u64 + 1);
+                    let proposed_ll = eval_loglik(&proposed_params, pf_seed)?;
+
+                    // MH acceptance ratio (log scale)
+                    let log_alpha = (proposed_ll + proposed_log_prior + proposed_log_jacobian)
+                                  - (current_ll + current_log_prior + current_log_jacobian);
+
+                    let acc = super::mh_accept(log_alpha, rng.uniform().ln());
+                    (acc, proposed_ll, proposed_log_prior, proposed_log_jacobian)
+                }
+            }
         };
-
-        // Evaluate the PF at the proposal
-        let pf_seed = seed.wrapping_add(step as u64 + 1);
-        let proposed_ll = eval_loglik(&proposed_params, pf_seed)?;
-
-        // MH acceptance ratio (log scale)
-        let log_alpha = (proposed_ll + proposed_log_prior + proposed_log_jacobian)
-                      - (current_ll + current_log_prior + current_log_jacobian);
-
-        let accepted = super::mh_accept(log_alpha, rng.uniform().ln());
 
         // Robbins–Monro update of the global proposal scale from this
         // accept/reject outcome. Runs from the first warm-up step (independent
@@ -736,6 +820,10 @@ pub fn run_pmmh(
         }
 
         if accepted {
+            if plan.has_joint_blocks() {
+                plan.check_round_trip(&proposed_transformed, &proposed_params)
+                    .map_err(SimError::Validation)?;
+            }
             current_params.copy_from_slice(&proposed_params);
             current_transformed.copy_from_slice(&proposed_transformed);
             current_ll = proposed_ll;
@@ -802,6 +890,7 @@ pub fn run_pmmh(
 
     let resume_state = PMMHResumeState {
         config_hash,
+        plan_fingerprint: current_fingerprint,
         completed_steps: config.n_steps,
         params: current_params.clone(),
         transformed: current_transformed,
@@ -810,6 +899,7 @@ pub fn run_pmmh(
         current_log_prior,
         n_accepted,
         n_accepted_post_burn,
+        n_out_of_box_rejections,
         adaptive,
         map_params: map_params.clone(),
         map_loglik,
@@ -852,6 +942,7 @@ pub fn run_pmmh(
         final_scale,
         warmup_steps: adapt_steps,
         target_accept: target_acceptance(d),
+        n_out_of_box_rejections,
         steps,
         acceptance_rate,
         n_steps: config.n_steps,

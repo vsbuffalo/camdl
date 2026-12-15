@@ -266,6 +266,11 @@ pub(crate) fn fit_resume() -> Option<String> {
     Some("@base".into())
 }
 
+/// A declared reparameterization map name for the input-class harness.
+pub(crate) fn fit_reparameterization() -> Vec<String> {
+    vec!["total_and_share".into()]
+}
+
 /// Without and with `--allow-nonconverged-source`, starting from a draws
 /// file named directly, which carries no verdict to lift.
 pub(crate) fn fit_allow_nonconverged_source() -> (FitRunArgs, FitRunArgs) {

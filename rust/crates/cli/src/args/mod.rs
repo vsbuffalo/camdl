@@ -1185,6 +1185,26 @@ pub struct FitMethodFlags {
     #[arg(long, value_name = "N")]
     #[input(identity)]
     pub adapt_start: Option<usize>,
+
+    // ── Reparameterization selection (all methods) ──────────
+
+    /// Select a declared reparameterization map (repeatable; replaces
+    /// `[method] reparameterizations` in the fit file). Mutually exclusive
+    /// with `--no-reparameterizations`.
+    #[arg(
+        long = "reparameterization",
+        value_name = "NAME",
+        conflicts_with = "no_reparameterizations"
+    )]
+    #[input(identity, vary = crate::input_fixtures::fit_reparameterization)]
+    pub reparameterization: Vec<String>,
+
+    /// Run without any reparameterization map, overriding
+    /// `[method] reparameterizations` in the fit file. Mutually exclusive
+    /// with `--reparameterization`.
+    #[arg(long = "no-reparameterizations", conflicts_with = "reparameterization")]
+    #[input(identity)]
+    pub no_reparameterizations: bool,
 }
 
 /// One `camdl fit run` as its inputs reach the store: the command's
@@ -3153,6 +3173,9 @@ Examples:
 
   # Evaluate correlated noise process allocations and implied correlations
   camdl eval sir_correlated_noise.camdl --noise env --params p.toml
+
+  # Evaluate a declared reparameterization map and its Jacobian at a point
+  camdl eval seir.camdl --reparameterization generation_time --params start.toml
 "))]
 pub struct EvalArgs {
     /// IR JSON or .camdl model file
@@ -3167,7 +3190,7 @@ pub struct EvalArgs {
     /// Names to evaluate, comma-separated: forcings, parameters, lets (a
     /// cell of an indexed let by its cell name, `N_young`) and series
     /// quantities that read no compartment
-    #[arg(long, value_delimiter = ',', required_unless_present_any = ["define", "noise"])]
+    #[arg(long, value_delimiter = ',', required_unless_present_any = ["define", "noise", "reparameterization"])]
     pub expr: Vec<String>,
 
     /// A definition to evaluate, `NAME = EXPR` (repeatable): an expression
@@ -3182,15 +3205,28 @@ pub struct EvalArgs {
     /// component variance fractions, row sums, and the implied correlation
     /// matrix. Pass `--noise` for all declared processes or `--noise NAME`
     /// for one process. Non-time-grid mode (conflicts with --expr, --define,
-    /// --from, --to, --every, --at).
+    /// --reparameterization, --from, --to, --every, --at).
     #[arg(
         long,
         num_args = 0..=1,
         default_missing_value = "",
         value_name = "NAME",
-        conflicts_with_all = ["expr", "define", "from", "to", "every", "at"]
+        conflicts_with_all = ["expr", "define", "reparameterization", "from", "to", "every", "at"]
     )]
     pub noise: Option<String>,
+
+    /// Evaluate a declared reparameterization map at the supplied parameter
+    /// values: prints coordinates `q`, unconstrained `z`, round-trip errors,
+    /// determinant sign, joint `log|det J|`, scalar constraint corrections,
+    /// combined `log|det|`, unit-free reciprocal condition number, and
+    /// reported model parameters. Non-time-grid mode (conflicts with --expr,
+    /// --define, --noise, --from, --to, --every, --at).
+    #[arg(
+        long,
+        value_name = "NAME",
+        conflicts_with_all = ["expr", "define", "noise", "from", "to", "every", "at"]
+    )]
+    pub reparameterization: Option<String>,
 
     /// Time grid start
     #[arg(long, default_value_t = 0.0, conflicts_with = "at")]

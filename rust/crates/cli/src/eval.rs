@@ -235,6 +235,11 @@ pub fn cmd_eval(a: &crate::args::EvalArgs, compile: crate::util::CompileSettings
         return;
     }
 
+    if let Some(ref map_name) = a.reparameterization {
+        eval_reparameterization(&model, &compiled, &params, map_name, &out, a.output.as_ref());
+        return;
+    }
+
     let mut resolved: Vec<(String, Expr)> = Vec::new();
     // A define's name is the text before its `=` (or before the `:` of a
     // kind); camdlc has checked that the definition is one scalar `let`.
@@ -500,5 +505,193 @@ fn eval_noise(
 
     if let Some(path) = output_path {
         out.say(format_args!("eval written to {}", path.display()));
+    }
+}
+
+/// Evaluate and report a declared reparameterization map at the supplied
+/// parameter values (`camdl eval --reparameterization NAME`).
+fn eval_reparameterization(
+    model: &ir::Model,
+    compiled: &CompiledModel,
+    params: &[f64],
+    map_name: &str,
+    out: &crate::out::Out,
+    output_path: Option<&std::path::PathBuf>,
+) {
+    use ir::parameter::ParamKind;
+    use sim::inference::reparam::{is_narrower_box, kind_domain, CompiledJointMap};
+    use std::collections::HashMap;
+    use std::io::Write;
+
+    if model.reparameterizations.is_empty() {
+        out.fail("error: model declares no reparameterizations (`reparameterizations {}`)".to_string());
+    }
+    let Some(rp) = model.reparameterizations.iter().find(|r| r.name == map_name) else {
+        let avail: Vec<&str> = model.reparameterizations.iter().map(|r| r.name.as_str()).collect();
+        out.fail(format!(
+            "error: unknown reparameterization '{map_name}'. Declared reparameterizations: {}",
+            avail.join(", ")
+        ));
+    };
+
+    let constants: HashMap<&str, f64> = model
+        .constants
+        .iter()
+        .map(|c| (c.name.as_str(), c.value))
+        .collect();
+
+    let mut target_kinds = Vec::with_capacity(rp.targets.len());
+    let mut target_boxes = Vec::with_capacity(rp.targets.len());
+    let mut target_boxed = Vec::with_capacity(rp.targets.len());
+    let mut theta_target = Vec::with_capacity(rp.targets.len());
+    for tname in &rp.targets {
+        let p = model
+            .parameters
+            .iter()
+            .find(|p| p.name == *tname)
+            .unwrap_or_else(|| out.fail(format!("error: target parameter '{tname}' not found in model")));
+        let kind = p.param_kind.unwrap_or(ParamKind::Real);
+        let (klo, khi) = kind_domain(kind);
+        let (lo, hi) = p.bounds().unwrap_or((klo, khi));
+        target_kinds.push(kind);
+        target_boxes.push((lo, hi));
+        target_boxed.push(is_narrower_box(kind, lo, hi));
+        let &idx = compiled
+            .param_index
+            .get(tname.as_str())
+            .unwrap_or_else(|| out.fail(format!("error: target parameter '{tname}' missing from compiled index")));
+        theta_target.push(params[idx]);
+    }
+
+    let joint = CompiledJointMap::compile(rp, &constants, target_kinds, target_boxes.clone())
+        .unwrap_or_else(|e| out.fail(format!("error: cannot compile reparameterization '{map_name}': {e}")));
+    let report = joint
+        .eval_point_report(&theta_target)
+        .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+
+    let mut w: Box<dyn Write> = match output_path {
+        Some(path) => {
+            let f = std::fs::File::create(path)
+                .unwrap_or_else(|e| out.fail(format!("cannot create {}: {}", path.display(), e)));
+            Box::new(std::io::BufWriter::new(f))
+        }
+        None => Box::new(std::io::BufWriter::new(out.data())),
+    };
+
+    writeln!(w, "Reparameterization: {}", report.map_name).unwrap();
+    writeln!(w).unwrap();
+    writeln!(w, "Model parameters (input -> reported via to_model(q)):").unwrap();
+    for i in 0..report.targets.len() {
+        let (lo, hi) = target_boxes[i];
+        let boxed = target_boxed[i];
+        let in_box = report.model_input[i] > lo && report.model_input[i] < hi;
+        let box_str = if boxed {
+            format!("  box=[{lo}, {hi}] ({})", if in_box { "inside" } else { "OUTSIDE" })
+        } else {
+            String::new()
+        };
+        writeln!(
+            w,
+            "  {:<16} input = {}  reported = {}{box_str}",
+            report.targets[i],
+            FmtVal(report.model_input[i]),
+            FmtVal(report.model_round_trip[i]),
+        )
+        .unwrap();
+    }
+
+    writeln!(w).unwrap();
+    writeln!(w, "Coordinates (q = from_model(theta), z = C^-1(q)):").unwrap();
+    for i in 0..report.coordinates.len() {
+        writeln!(
+            w,
+            "  {:<16} q = {}  z = {}  log|d q/d z| = {:.10}",
+            report.coordinates[i],
+            FmtVal(report.q[i]),
+            FmtVal(report.z[i]),
+            report.log_det_constraints[i],
+        )
+        .unwrap();
+    }
+
+    writeln!(w).unwrap();
+    writeln!(w, "Round-trip errors:").unwrap();
+    writeln!(w, "  forward  max|to_model(from_model(theta)) - theta| = {:.3e}", report.model_round_trip_err).unwrap();
+    writeln!(w, "  reverse  max|from_model(to_model(q)) - q|         = {:.3e}", report.q_round_trip_err).unwrap();
+
+    writeln!(w).unwrap();
+    writeln!(w, "Determinants and reference measures:").unwrap();
+    let sign_str = if report.det_sign >= 0 { "+1" } else { "-1" };
+    writeln!(w, "  Sign of joint determinant det(d theta / d q): {sign_str}").unwrap();
+    writeln!(
+        w,
+        "  Joint log|det J|        (Lebesgue theta w.r.t. coordinate q): {:.10}  (|det J| = {})",
+        report.log_abs_det_joint,
+        FmtVal(report.log_abs_det_joint.exp()),
+    )
+    .unwrap();
+    let sum_scalar: f64 = report.log_det_constraints.iter().sum();
+    writeln!(
+        w,
+        "  Sum scalar log|C'(z)|   (coordinate q w.r.t. unconstrained z): {:.10}",
+        sum_scalar,
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "  Combined log|det dθ/dz| (Lebesgue theta w.r.t. unconstrained z): {:.10}  (|det| = {})",
+        report.log_abs_det_combined,
+        FmtVal(report.log_abs_det_combined.exp()),
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "  Unit-free rcond(S):     {:.3e}",
+        report.unit_free_rcond,
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "  Central-FD max |S_fd-S|: {:.3e}",
+        report.fd_max_err,
+    )
+    .unwrap();
+
+    writeln!(w).unwrap();
+    let k = report.targets.len();
+    writeln!(w, "Jacobian J = d theta / d q ({k}x{k}):").unwrap();
+    let col_w = 14usize;
+    write!(w, "  {:16}", "").unwrap();
+    for c in &report.coordinates {
+        write!(w, "{c:>col_w$}").unwrap();
+    }
+    writeln!(w).unwrap();
+    for r in 0..k {
+        write!(w, "  {:<16}", report.targets[r]).unwrap();
+        for c in 0..k {
+            write!(w, "{:>col_w$.6}", report.jacobian[r * k + c]).unwrap();
+        }
+        writeln!(w).unwrap();
+    }
+
+    drop(w);
+    if let Some(path) = output_path {
+        out.say(format_args!("eval written to {}", path.display()));
+    }
+}
+
+struct FmtVal(f64);
+
+impl std::fmt::Display for FmtVal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let v = self.0;
+        if !v.is_finite() || v == 0.0 {
+            return write!(f, "{v}");
+        }
+        if v.abs() >= 1e-4 && v.abs() < 1e7 {
+            write!(f, "{v:.10}")
+        } else {
+            write!(f, "{v:.6e}")
+        }
     }
 }

@@ -286,6 +286,44 @@ pub fn draw_proposed_theta(
     theta
 }
 
+/// Plan-aware version of [`draw_proposed_theta`]: bit-identical to
+/// [`draw_proposed_theta`] for scalar plans, and proposes in active coordinate
+/// `z` space when joint reparameterization maps are selected. Returns `Err`
+/// on a map fault or if no in-box proposal can be drawn at the initial scales
+/// (never silently falling back to the unmoved base point).
+pub fn draw_proposed_theta_with_plan(
+    base: &[f64],
+    specs: &[EstimatedParam],
+    plan: &sim::inference::parameter_plan::ParameterPlan,
+    proposal_sd: &[f64],
+    seed: u64,
+) -> Result<Vec<f64>, String> {
+    if !plan.has_joint_blocks() {
+        return Ok(draw_proposed_theta(base, specs, proposal_sd, seed));
+    }
+    let z0 = plan.try_encode(base)?;
+    let mut rng = StatefulRng::new(seed ^ THETA_PRIME_STREAM);
+    let mut theta = base.to_vec();
+    for _ in 0..128 {
+        let z_prop: Vec<f64> = z0
+            .iter()
+            .enumerate()
+            .map(|(i, &z)| z + proposal_sd.get(i).copied().unwrap_or(0.0) * rng.normal())
+            .collect();
+        theta.copy_from_slice(base);
+        match plan.decode_checked(&z_prop, &mut theta)? {
+            sim::inference::parameter_plan::DecodeOutcome::Valid(_) => return Ok(theta),
+            sim::inference::parameter_plan::DecodeOutcome::OutOfBox { .. }
+            | sim::inference::parameter_plan::DecodeOutcome::CoordinateOverflow => {}
+        }
+    }
+    Err(
+        "pmmh: could not draw an in-box proposal θ' for the PF-noise preflight in 128 attempts; \
+         reduce initial [method.proposal] step sizes or widen target boxes"
+            .to_string(),
+    )
+}
+
 /// Evaluate `NOISE_PAIRS` pairs of `log L̂`, under the scheme this method runs.
 ///
 /// Returns `(base_lls, proposed_lls)`, parallel and in pair order. Errors are

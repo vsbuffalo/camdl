@@ -99,10 +99,50 @@ pub(crate) struct DtCheckIdentity {
     pub combine: Option<Combine>,
 }
 
+/// Canonical semantic identity of one selected reparameterization map: its
+/// name and the canonical JSON of its IR definition (targets, coordinates,
+/// `to_model`, `from_model`, `jacobian`, `second_derivatives`). Doc comments
+/// live outside `ir::Model` and never enter this identity.
+#[derive(store::Identity, Clone, Debug, PartialEq, Eq)]
+#[identity(tag = "fit_reparameterization", version = 1)]
+pub(crate) struct ReparameterizationIdentity {
+    pub name: String,
+    pub definition: String,
+}
+
+impl ReparameterizationIdentity {
+    /// Resolve `selected` map names against `model_maps` in canonical order
+    /// (sorted by map name, since disjoint active maps form a set whose
+    /// execution order is determined by earliest target rather than listing
+    /// order). Unselected maps declared in the model never enter the returned
+    /// vector.
+    pub fn of_selected(
+        selected: &[String],
+        model_maps: &[ir::reparam::Reparameterization],
+    ) -> Result<Vec<Self>, String> {
+        let mut out = Vec::with_capacity(selected.len());
+        for name in selected {
+            let rp = model_maps.iter().find(|r| r.name == *name).ok_or_else(|| {
+                format!("internal error: selected reparameterization `{name}` not found in model")
+            })?;
+            let val = serde_json::to_value(rp).map_err(|e| format!("reparameterization `{name}`: {e}"))?;
+            let canon = crate::canonical_json::canonical(&val);
+            let definition = serde_json::to_string(&canon)
+                .map_err(|e| format!("reparameterization `{name}`: {e}"))?;
+            out.push(ReparameterizationIdentity {
+                name: name.clone(),
+                definition,
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+}
+
 /// An IF2 method. IF2 cannot be extended: `iterations` sets its cooling
 /// schedule, so it is a setting, not a length.
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "fit_method_if2", version = 1)]
+#[identity(tag = "fit_method_if2", version = 2)]
 pub(crate) struct If2Identity {
     pub backend: Backend,
     pub chains: u64,
@@ -115,12 +155,14 @@ pub(crate) struct If2Identity {
     pub gate: GateIdentity,
     pub dt_check: DtCheckIdentity,
     pub binomial: Binomial,
-    /// Every estimated parameter's resolved perturbation, by name; a simplex
-    /// member is not here but in `simplex`.
+    /// Every active variable's resolved perturbation, by name (`param` or
+    /// `map.coord`); a simplex member is not here but in `simplex`.
     pub perturbation: BTreeMap<String, PerturbationIdentity>,
     /// One map per `[[simplex_groups]]` entry: each member's SD on the
     /// group's log-ratio coordinate.
     pub simplex: Vec<BTreeMap<String, Finite>>,
+    /// Selected reparameterization maps, in resolved order (empty when none).
+    pub reparameterizations: Vec<ReparameterizationIdentity>,
 }
 
 /// IF2's perturbation of one parameter: its SD in z and its timing.
@@ -157,7 +199,7 @@ impl PerturbationIdentity {
 
 /// A PGAS method, without its length (`sweeps`).
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "fit_method_pgas", version = 2)]
+#[identity(tag = "fit_method_pgas", version = 3)]
 pub(crate) struct PgasIdentity {
     pub backend: Backend,
     pub chains: u64,
@@ -174,11 +216,13 @@ pub(crate) struct PgasIdentity {
     pub dense_mass: bool,
     pub use_nuts: bool,
     pub ancestor_sampling: bool,
+    /// Selected reparameterization maps, in resolved order (empty when none).
+    pub reparameterizations: Vec<ReparameterizationIdentity>,
 }
 
 /// A PMMH method, without its length (`iterations`).
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "fit_method_pmmh", version = 1)]
+#[identity(tag = "fit_method_pmmh", version = 2)]
 pub(crate) struct PmmhIdentity {
     pub backend: Backend,
     pub chains: u64,
@@ -188,15 +232,17 @@ pub(crate) struct PmmhIdentity {
     pub adapt: bool,
     pub adapt_start: u64,
     pub binomial: Binomial,
-    /// Every estimated parameter's resolved initial proposal SD in z, by
-    /// name: the SD the sampler starts with.
+    /// Every active variable's resolved initial proposal SD in z, by name
+    /// (`param` or `map.coord`): the SD the sampler starts with.
     pub proposal: BTreeMap<String, Finite>,
+    /// Selected reparameterization maps, in resolved order (empty when none).
+    pub reparameterizations: Vec<ReparameterizationIdentity>,
 }
 
 /// An MH method on the deterministic likelihood, without its length
 /// (`iterations`).
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "fit_method_mh", version = 1)]
+#[identity(tag = "fit_method_mh", version = 2)]
 pub(crate) struct MhIdentity {
     pub backend: Backend,
     pub chains: u64,
@@ -209,11 +255,13 @@ pub(crate) struct MhIdentity {
     pub dt_check: DtCheckIdentity,
     /// As [`PmmhIdentity::proposal`].
     pub proposal: BTreeMap<String, Finite>,
+    /// Selected reparameterization maps, in resolved order (empty when none).
+    pub reparameterizations: Vec<ReparameterizationIdentity>,
 }
 
 /// One of the three NLopt methods; the [`MethodIdentity`] variant says which.
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "fit_method_nlopt", version = 1)]
+#[identity(tag = "fit_method_nlopt", version = 2)]
 pub(crate) struct NloptIdentity {
     pub backend: Backend,
     pub chains: u64,
@@ -222,28 +270,37 @@ pub(crate) struct NloptIdentity {
     pub max_evals: u64,
     pub gate: GateIdentity,
     pub dt_check: DtCheckIdentity,
+    /// Selected reparameterization maps, in resolved order (empty when none).
+    pub reparameterizations: Vec<ReparameterizationIdentity>,
 }
 
 impl MethodIdentity {
     /// The identity of `method` and its length, 0 for a method that cannot be
-    /// extended, with `steps` its resolved per-parameter steps
-    /// ([`crate::fit::steps::resolve_steps`] of the same method). A NaN or
-    /// infinite setting is refused with a message naming it.
+    /// extended, with `steps` its resolved per-variable steps
+    /// ([`crate::fit::steps::resolve_steps_with_reparams`] of the same method)
+    /// and `model_maps` the model's declared reparameterizations (only the
+    /// maps named in `method.reparameterizations` enter the identity).
+    /// A NaN or infinite setting is refused with a message naming it.
     ///
     /// Each `config_v2::Algorithm` variant is taken apart with no `..`, so a
     /// field added to one does not compile until it is placed in the identity
     /// here or left out by name. The written step tables are left out: the
     /// identity holds `steps`, so a step written at its default and an
     /// omitted one key the same.
-    pub fn of(method: &Method, steps: &ResolvedSteps) -> Result<(MethodIdentity, u64), String> {
+    pub fn of(
+        method: &Method,
+        steps: &ResolvedSteps,
+        model_maps: &[ir::reparam::Reparameterization],
+    ) -> Result<(MethodIdentity, u64), String> {
         use config_v2::Algorithm as A;
-        let Method { algorithm, starts: _ } = method;
+        let Method { algorithm, starts: _, reparameterizations } = method;
+        let reparams = ReparameterizationIdentity::of_selected(reparameterizations, model_maps)?;
         Ok(match algorithm {
             A::IF2 {
                 backend, chains, particles, iterations, cooling, cooling_target_iters,
                 loglik_eval, gate, dt_check, binomial, perturbation: _,
             } => {
-                let ResolvedSteps::If2 { params, simplex } = steps else {
+                let ResolvedSteps::If2 { params, simplex, unused: _ } = steps else {
                     return Err(steps_mismatch("if2"));
                 };
                 let config_v2::LoglikEvalConfig { n_particles, n_replicates, combine } = loglik_eval;
@@ -273,6 +330,7 @@ impl MethodIdentity {
                         .iter()
                         .map(|g| g.iter().map(|(name, r)| (name.clone(), z_sd(r.sd))).collect())
                         .collect(),
+                    reparameterizations: reparams,
                 };
                 (MethodIdentity::If2(id), 0)
             }
@@ -297,6 +355,7 @@ impl MethodIdentity {
                     dense_mass: *dense_mass,
                     use_nuts: *use_nuts,
                     ancestor_sampling: *ancestor_sampling,
+                    reparameterizations: reparams,
                 };
                 (MethodIdentity::Pgas(id), count(*sweeps))
             }
@@ -315,6 +374,7 @@ impl MethodIdentity {
                     adapt_start: count(*adapt_start),
                     binomial: (*binomial).into(),
                     proposal: proposal_of(steps, "pmmh")?,
+                    reparameterizations: reparams,
                 };
                 (MethodIdentity::Pmmh(id), count(*iterations))
             }
@@ -333,12 +393,13 @@ impl MethodIdentity {
                     burnin_dt: burnin_dt.map(|b| finite("burnin_dt", b)).transpose()?,
                     dt_check: DtCheckIdentity::of(dt_check)?,
                     proposal: proposal_of(steps, "mh")?,
+                    reparameterizations: reparams,
                 };
                 (MethodIdentity::Mh(id), count(*iterations))
             }
-            A::NlSbplx(c) => (MethodIdentity::NlSbplx(NloptIdentity::of(c)?), 0),
-            A::NlBobyqa(c) => (MethodIdentity::NlBobyqa(NloptIdentity::of(c)?), 0),
-            A::NlLbfgs(c) => (MethodIdentity::NlLbfgs(NloptIdentity::of(c)?), 0),
+            A::NlSbplx(c) => (MethodIdentity::NlSbplx(NloptIdentity::of(c, reparams)?), 0),
+            A::NlBobyqa(c) => (MethodIdentity::NlBobyqa(NloptIdentity::of(c, reparams)?), 0),
+            A::NlLbfgs(c) => (MethodIdentity::NlLbfgs(NloptIdentity::of(c, reparams)?), 0),
         })
     }
 }
@@ -368,7 +429,10 @@ impl DtCheckIdentity {
 }
 
 impl NloptIdentity {
-    fn of(c: &config_v2::NloptConfig) -> Result<NloptIdentity, String> {
+    fn of(
+        c: &config_v2::NloptConfig,
+        reparameterizations: Vec<ReparameterizationIdentity>,
+    ) -> Result<NloptIdentity, String> {
         let config_v2::NloptConfig { backend, chains, tolerance, max_evals, gate, dt_check } = c;
         Ok(NloptIdentity {
             backend: (*backend).into(),
@@ -377,6 +441,7 @@ impl NloptIdentity {
             max_evals: count(*max_evals),
             gate: GateIdentity::of(gate)?,
             dt_check: DtCheckIdentity::of(dt_check)?,
+            reparameterizations,
         })
     }
 }
@@ -398,10 +463,12 @@ impl MethodIdentityRecord {
     }
 }
 
-/// The resolved proposal SDs of a PMMH or MH method, by name.
+/// The resolved proposal SDs of a PMMH or MH method, by active variable name.
 fn proposal_of(steps: &ResolvedSteps, method: &str) -> Result<BTreeMap<String, Finite>, String> {
     match steps {
-        ResolvedSteps::Proposal(map) => Ok(map.iter().map(|(name, r)| (name.clone(), z_sd(r.sd))).collect()),
+        ResolvedSteps::Proposal { active, .. } => {
+            Ok(active.iter().map(|(name, r)| (name.clone(), z_sd(r.sd))).collect())
+        }
         _ => Err(steps_mismatch(method)),
     }
 }

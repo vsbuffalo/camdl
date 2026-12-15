@@ -308,6 +308,14 @@ pub(crate) fn resolve(
     // did), else the profile's defaults. Recorded in the method identity
     // either way.
     let fit_method = fit.as_ref().and_then(|f| f.config.inference.method.as_ref());
+    if let Some(m) = fit_method {
+        if !m.reparameterizations.is_empty() {
+            out.say(format_args!(
+                "profile: ignoring [method] reparameterizations ([{}]); profile --fit optimizes in canonical parameters",
+                m.reparameterizations.join(", ")
+            ));
+        }
+    }
     let (tolerance, max_evals, from_fit) = crate::profile::nlopt_cell_budget(fit_method.map(|m| &m.algorithm));
     // Where each cell's chains begin: `--starts <spec>` (the rule grammar and
     // typed `ChainStarts` `fit run` takes), else the fit's `[method]

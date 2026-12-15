@@ -87,6 +87,12 @@ fn method(name: &str) -> &'static str {
 fn fixture_files() -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = vec![
         ("sir.camdl".into(), SIR.into()),
+        (
+            "sir_reparam.camdl".into(),
+            format!(
+                "{SIR}\nreparameterizations {{\n  total_and_share {{\n    replaces = [beta, gamma]\n    coordinates {{\n      total : rate\n      share : probability\n    }}\n    to_model {{\n      beta  = total * share\n      gamma = total * (1 - share)\n    }}\n    from_model {{\n      total = beta + gamma\n      share = beta / (beta + gamma)\n    }}\n  }}\n}}\n"
+            ),
+        ),
         // An instant stream beside the counts, which `--emit-every` can thin.
         (
             "sir_prevalent.camdl".into(),
@@ -114,6 +120,14 @@ fn fixture_files() -> Vec<(String, String)> {
     for (name, m) in METHODS {
         v.push((format!("fit_{name}.toml"), problem("sir.ir.json", 0.5) + m));
     }
+    v.push((
+        "fit_pmmh_reparam_none.toml".into(),
+        problem("sir_reparam.ir.json", 0.5) + method("pmmh"),
+    ));
+    v.push((
+        "fit_pmmh_reparam.toml".into(),
+        problem("sir_reparam.ir.json", 0.5) + method("pmmh") + "reparameterizations = [\"total_and_share\"]\n",
+    ));
     v
 }
 
@@ -145,7 +159,7 @@ fn fixture() -> &'static Fixture {
         for (name, text) in fixture_files() {
             std::fs::write(dir.join(name), text).unwrap();
         }
-        for stem in ["sir", "sir_prevalent"] {
+        for stem in ["sir", "sir_prevalent", "sir_reparam"] {
             let out = Command::new(&camdlc).env_clear().arg(dir.join(format!("{stem}.camdl"))).output().unwrap();
             assert!(out.status.success(), "camdlc {stem}.camdl: {}", String::from_utf8_lossy(&out.stderr));
             std::fs::write(dir.join(format!("{stem}.ir.json")), out.stdout).unwrap();
@@ -228,6 +242,8 @@ fn argv(inv: &FitRunInvocation) -> Vec<String> {
                 no_ancestor_sampling,
                 no_adapt,
                 adapt_start,
+                reparameterization,
+                no_reparameterizations,
             },
         allow_nonconverged_source,
         parallel,
@@ -276,6 +292,9 @@ fn argv(inv: &FitRunInvocation) -> Vec<String> {
     opt("--csmc-sweeps-per-nuts", csmc_sweeps_per_nuts.map(|x| x.to_string()));
     opt("--n-trajectories", n_trajectories.map(|x| x.to_string()));
     opt("--adapt-start", adapt_start.map(|x| x.to_string()));
+    for r in reparameterization {
+        opt("--reparameterization", Some(r.clone()));
+    }
     opt("--parallel", Some(parallel.to_string()));
     opt("--label", label.clone());
     opt("--store", store.as_ref().map(|p| p.to_string_lossy().into_owned()));
@@ -293,6 +312,7 @@ fn argv(inv: &FitRunInvocation) -> Vec<String> {
     flag(*no_nuts, "--no-nuts");
     flag(*no_ancestor_sampling, "--no-ancestor-sampling");
     flag(*no_adapt, "--no-adapt");
+    flag(*no_reparameterizations, "--no-reparameterizations");
     flag(*allow_nonconverged_source, "--allow-nonconverged-source");
     flag(*force, "--force");
     flag(*no_licm, "--no-licm");
@@ -412,6 +432,8 @@ impl Harness {
             "max_tree_depth" | "trajectory_warmup" | "csmc_sweeps_per_nuts" | "n_trajectories" | "diagonal_mass"
             | "no_nuts" | "no_ancestor_sampling" => fit_from(&["fit_pgas.toml"]),
             "no_adapt" | "adapt_start" => fit_from(&["fit_pmmh.toml"]),
+            "reparameterization" => fit_from(&["fit_pmmh_reparam_none.toml"]),
+            "no_reparameterizations" => fit_from(&["fit_pmmh_reparam.toml"]),
             "emit_every" => fit_from(&["fit_synthetic.toml"]),
             // The subset is judged by its own R̂, which a fixture this short
             // need not pass: the verdict is lifted on both sides.

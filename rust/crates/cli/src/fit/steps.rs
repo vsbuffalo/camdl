@@ -14,11 +14,11 @@
 //! The rules are `docs/dev/proposals/2026-10-29-method-scoped-settings.md`
 //! §4.4.
 
-use indexmap::IndexMap;
-use sim::inference::if2::EstimatedParam;
+use indexmap::{IndexMap, IndexSet};
+use sim::inference::reparam::transform_for_kind;
 use sim::inference::types::{If2Step, PerturbAt, Perturbation, Transform, ZSd, SIMPLEX_LOG_RATIO_STEP};
 
-use super::config_v2::{self, Algorithm, EstimateSpecV2};
+use super::config_v2::{self, Algorithm, EstimateSpecV2, Method, PerturbationEntry, PerturbationSpec, ProposalEntry};
 
 /// Whether a step was written in its table or is the map's default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +42,10 @@ pub struct ResolvedProposal {
     pub from: StepFrom,
 }
 
-/// Every estimated parameter's step for one method, in `[estimate]` order.
+/// Every active variable's step for one method, in sampler order (either
+/// `[estimate]` order when no reparameterization is selected, or with each
+/// selected map's coordinates replacing its targets at the position of its
+/// earliest target).
 #[derive(Clone, Debug, PartialEq)]
 pub enum ResolvedSteps {
     If2 {
@@ -50,9 +53,17 @@ pub enum ResolvedSteps {
         /// One map per `[[simplex_groups]]` entry, members in declaration
         /// order: each member's SD on the group's log-ratio coordinate.
         simplex: Vec<IndexMap<String, ResolvedProposal>>,
+        /// Step entries written for replaced parameters or unselected declared
+        /// maps, left unread under this selection and shown in the launch table.
+        unused: Vec<String>,
     },
     /// `pmmh` and `mh`.
-    Proposal(IndexMap<String, ResolvedProposal>),
+    Proposal {
+        active: IndexMap<String, ResolvedProposal>,
+        /// Step entries written for replaced parameters or unselected declared
+        /// maps, left unread under this selection and shown in the launch table.
+        unused: Vec<String>,
+    },
     /// `pgas`, `pfilter` and the `nl-*` optimizers, which take no
     /// per-parameter step.
     None,
@@ -71,6 +82,8 @@ pub enum StepError {
     InitialStateOnSimplexMember { name: String, group: usize },
     /// `beta = {}`: an entry with no SD and no flag.
     EmptyEntry { name: String },
+    /// A reparameterization selection or step sub-table error.
+    Reparam(String),
 }
 
 impl std::fmt::Display for StepError {
@@ -101,6 +114,7 @@ impl std::fmt::Display for StepError {
                  which is what leaving the line out says. Delete it, or write `sd` or \
                  `initial_state = true`."
             ),
+            StepError::Reparam(msg) => f.write_str(msg),
         }
     }
 }
@@ -244,30 +258,187 @@ pub(crate) fn sig(x: f64, n: usize) -> String {
     format!("{x:.decimals$}")
 }
 
-/// The step of every name in `domains` under `algorithm`, from its table.
-///
-/// A written SD is used as written. A name left out, or an entry with no
-/// `sd`, takes [`Transform::default_if2_step`] under IF2 and
-/// [`Transform::default_mh_step`] under PMMH and MH; a simplex member under
-/// IF2 takes its group's default log-ratio step instead. Refused: a table
-/// entry for a name not in `domains`, an empty entry, `initial_state` on a
-/// simplex member, and a default asked of the identity map.
+/// Validate selected reparameterization names against `domains`, `simplex_groups`,
+/// and `model_maps` via [`sim::inference::parameter_plan::resolve_map_selection`],
+/// returning the active variable list in canonical sampler order, the set of
+/// replaced target parameter names, and the selected map names.
+fn active_variables(
+    domains: &IndexMap<String, Transform>,
+    simplex_groups: &[config_v2::SimplexGroup],
+    selected: &[String],
+    model_maps: &[ir::reparam::Reparameterization],
+) -> Result<(IndexMap<String, Transform>, IndexSet<String>, IndexSet<String>), StepError> {
+    let free_names: Vec<&str> = domains.keys().map(String::as_str).collect();
+    let resolved = sim::inference::parameter_plan::resolve_map_selection(
+        model_maps,
+        &free_names,
+        selected,
+    )
+    .map_err(StepError::Reparam)?;
+
+    let simplex_members: IndexSet<&str> = simplex_groups
+        .iter()
+        .flat_map(|g| g.params.iter().map(String::as_str))
+        .collect();
+    for &(_, rp) in &resolved.ordered_maps {
+        for t in &rp.targets {
+            if simplex_members.contains(t.as_str()) {
+                return Err(StepError::Reparam(format!(
+                    "reparameterization `{}` replaces `{t}`, which also belongs to a [[simplex_groups]] entry; \
+                     a simplex group cannot overlap a selected map's targets",
+                    rp.name
+                )));
+            }
+        }
+    }
+
+    let mut map_at_earliest: std::collections::HashMap<usize, &ir::reparam::Reparameterization> =
+        resolved.ordered_maps.iter().copied().collect();
+    let mut active: IndexMap<String, Transform> = IndexMap::new();
+    for (idx, (name, map)) in domains.iter().enumerate() {
+        if let Some(rp) = map_at_earliest.remove(&idx) {
+            for c in &rp.coordinates {
+                active.insert(format!("{}.{}", rp.name, c.name), transform_for_kind(c.kind));
+            }
+        } else if !resolved.claimed_free.contains(&idx) {
+            active.insert(name.clone(), *map);
+        }
+    }
+    let selected_set: IndexSet<String> = resolved
+        .ordered_maps
+        .iter()
+        .map(|(_, rp)| rp.name.clone())
+        .collect();
+    let replaced: IndexSet<String> = resolved.target_to_map.into_keys().collect();
+    Ok((active, replaced, selected_set))
+}
+
+/// Validate that a declared map referenced by `[method.<table>.<map>]` exists,
+/// has all its targets in `[estimate]`, and every coordinate key exists in it.
+fn validate_map_subtable<'a>(
+    table: &'static str,
+    map_name: &str,
+    coord_keys: impl Iterator<Item = &'a String>,
+    domains: &IndexMap<String, Transform>,
+    model_maps: &'a [ir::reparam::Reparameterization],
+) -> Result<&'a ir::reparam::Reparameterization, StepError> {
+    let Some(rp) = model_maps.iter().find(|r| r.name == map_name) else {
+        return Err(StepError::Reparam(format!(
+            "[method.{table}.{map_name}] names unknown reparameterization `{map_name}` \
+             (not declared in the model's `reparameterizations {{ }}`)"
+        )));
+    };
+    for t in &rp.targets {
+        if !domains.contains_key(t) {
+            return Err(StepError::Reparam(format!(
+                "[method.{table}.{map_name}] cannot be used because target `{t}` of map `{map_name}` \
+                 is not in [estimate]"
+            )));
+        }
+    }
+    for ck in coord_keys {
+        if !rp.coordinates.iter().any(|c| c.name == *ck) {
+            let avail: Vec<&str> = rp.coordinates.iter().map(|c| c.name.as_str()).collect();
+            return Err(StepError::Reparam(format!(
+                "[method.{table}.{map_name}] names unknown coordinate `{ck}`; \
+                 `{map_name}` declares coordinates: {}",
+                avail.join(", ")
+            )));
+        }
+    }
+    Ok(rp)
+}
+
+/// The step of every name in `domains` under `algorithm`, from its table
+/// (with no reparameterizations selected).
+#[cfg(test)]
 pub fn resolve_steps(
     algorithm: &Algorithm,
     domains: &IndexMap<String, Transform>,
     simplex_groups: &[config_v2::SimplexGroup],
 ) -> Result<ResolvedSteps, StepError> {
+    resolve_steps_with_reparams(algorithm, domains, simplex_groups, &[], &[])
+}
+
+/// The step of every active variable under `algorithm`, taking `selected`
+/// reparameterization maps from `model_maps` into account.
+pub fn resolve_steps_with_reparams(
+    algorithm: &Algorithm,
+    domains: &IndexMap<String, Transform>,
+    simplex_groups: &[config_v2::SimplexGroup],
+    selected: &[String],
+    model_maps: &[ir::reparam::Reparameterization],
+) -> Result<ResolvedSteps, StepError> {
+    let (active_domains, replaced, selected_set) =
+        active_variables(domains, simplex_groups, selected, model_maps)?;
+
     match algorithm {
         Algorithm::IF2 { perturbation, .. } => {
             const TABLE: &str = "perturbation";
-            not_estimated(TABLE, perturbation.keys(), domains)?;
-            if let Some((name, _)) = perturbation.iter().find(|(_, s)| s.sd.is_none() && !s.initial_state) {
-                return Err(StepError::EmptyEntry { name: name.clone() });
+            let mut active_written: IndexMap<String, PerturbationSpec> = IndexMap::new();
+            let mut unused: Vec<String> = Vec::new();
+            let mut simplex_written: IndexMap<String, PerturbationSpec> = IndexMap::new();
+
+            for (key, entry) in perturbation {
+                let is_declared_map = model_maps.iter().any(|r| r.name == *key);
+                match entry {
+                    PerturbationEntry::Scalar(spec) => {
+                        if !domains.contains_key(key) {
+                            return Err(StepError::NotEstimated { table: TABLE, name: key.clone() });
+                        }
+                        if spec.sd.is_none() && !spec.initial_state {
+                            return Err(StepError::EmptyEntry { name: key.clone() });
+                        }
+                        if replaced.contains(key) {
+                            unused.push(key.clone());
+                        } else {
+                            active_written.insert(key.clone(), spec.clone());
+                            simplex_written.insert(key.clone(), spec.clone());
+                        }
+                    }
+                    PerturbationEntry::SingleSd(sd) => {
+                        if domains.contains_key(key) {
+                            let spec = PerturbationSpec { sd: Some(*sd), initial_state: false };
+                            if replaced.contains(key) {
+                                unused.push(key.clone());
+                            } else {
+                                active_written.insert(key.clone(), spec.clone());
+                                simplex_written.insert(key.clone(), spec);
+                            }
+                        } else if is_declared_map {
+                            let mut coords = IndexMap::new();
+                            coords.insert("sd".to_string(), PerturbationSpec { sd: Some(*sd), initial_state: false });
+                            validate_map_subtable(TABLE, key, coords.keys(), domains, model_maps)?;
+                            if selected_set.contains(key) {
+                                active_written.insert(format!("{key}.sd"), PerturbationSpec { sd: Some(*sd), initial_state: false });
+                            } else {
+                                unused.push(format!("{key}.sd"));
+                            }
+                        } else {
+                            return Err(StepError::NotEstimated { table: TABLE, name: key.clone() });
+                        }
+                    }
+                    PerturbationEntry::Map(coords) => {
+                        validate_map_subtable(TABLE, key, coords.keys(), domains, model_maps)?;
+                        for (ck, spec) in coords {
+                            let full = format!("{key}.{ck}");
+                            if spec.sd.is_none() && !spec.initial_state {
+                                return Err(StepError::EmptyEntry { name: full });
+                            }
+                            if selected_set.contains(key) {
+                                active_written.insert(full, spec.clone());
+                            } else {
+                                unused.push(full);
+                            }
+                        }
+                    }
+                }
             }
+
             let group_of = |name: &str| simplex_groups.iter().position(|g| g.params.iter().any(|p| p == name));
             let mut params = IndexMap::new();
-            for (name, map) in domains {
-                let spec = perturbation.get(name);
+            for (name, map) in &active_domains {
+                let spec = active_written.get(name);
                 let from = if spec.and_then(|s| s.sd).is_some() { StepFrom::Written } else { StepFrom::Default };
                 let step = match group_of(name) {
                     Some(group) => {
@@ -300,7 +471,7 @@ pub fn resolve_steps(
                             if !domains.contains_key(name) {
                                 return Err(StepError::NotEstimated { table: TABLE, name: name.clone() });
                             }
-                            let resolved = match perturbation.get(name).and_then(|s| s.sd) {
+                            let resolved = match simplex_written.get(name).and_then(|s| s.sd) {
                                 Some(sd) => ResolvedProposal { sd, from: StepFrom::Written },
                                 None => ResolvedProposal { sd: simplex_member_default_step(), from: StepFrom::Default },
                             };
@@ -309,15 +480,43 @@ pub fn resolve_steps(
                         .collect::<Result<IndexMap<_, _>, StepError>>()
                 })
                 .collect::<Result<Vec<_>, StepError>>()?;
-            Ok(ResolvedSteps::If2 { params, simplex })
+            Ok(ResolvedSteps::If2 { params, simplex, unused })
         }
         Algorithm::PMMH { proposal, .. } | Algorithm::Mh { proposal, .. } => {
             const TABLE: &str = "proposal";
-            not_estimated(TABLE, proposal.keys(), domains)?;
-            let resolved = domains
+            let mut active_written: IndexMap<String, ZSd> = IndexMap::new();
+            let mut unused: Vec<String> = Vec::new();
+
+            for (key, entry) in proposal {
+                match entry {
+                    ProposalEntry::Scalar(sd) => {
+                        if !domains.contains_key(key) {
+                            return Err(StepError::NotEstimated { table: TABLE, name: key.clone() });
+                        }
+                        if replaced.contains(key) {
+                            unused.push(key.clone());
+                        } else {
+                            active_written.insert(key.clone(), *sd);
+                        }
+                    }
+                    ProposalEntry::Map(coords) => {
+                        validate_map_subtable(TABLE, key, coords.keys(), domains, model_maps)?;
+                        for (ck, sd) in coords {
+                            let full = format!("{key}.{ck}");
+                            if selected_set.contains(key) {
+                                active_written.insert(full, *sd);
+                            } else {
+                                unused.push(full);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let resolved = active_domains
                 .iter()
                 .map(|(name, map)| {
-                    let r = match proposal.get(name) {
+                    let r = match active_written.get(name) {
                         Some(&sd) => ResolvedProposal { sd, from: StepFrom::Written },
                         None => ResolvedProposal {
                             sd: default_step(TABLE, name, map, map.default_mh_step())?,
@@ -327,23 +526,12 @@ pub fn resolve_steps(
                     Ok((name.clone(), r))
                 })
                 .collect::<Result<IndexMap<_, _>, StepError>>()?;
-            Ok(ResolvedSteps::Proposal(resolved))
+            Ok(ResolvedSteps::Proposal { active: resolved, unused })
         }
         Algorithm::PGAS { .. }
         | Algorithm::NlSbplx(_)
         | Algorithm::NlBobyqa(_)
         | Algorithm::NlLbfgs(_) => Ok(ResolvedSteps::None),
-    }
-}
-
-fn not_estimated<'a>(
-    table: &'static str,
-    mut names: impl Iterator<Item = &'a String>,
-    domains: &IndexMap<String, Transform>,
-) -> Result<(), StepError> {
-    match names.find(|n| !domains.contains_key(*n)) {
-        Some(name) => Err(StepError::NotEstimated { table, name: name.clone() }),
-        None => Ok(()),
     }
 }
 
@@ -366,16 +554,16 @@ pub(crate) fn simplex_member_default_step() -> ZSd {
 }
 
 impl ResolvedSteps {
-    /// IF2's step for each of `order`, by name; `None` for a method that is
-    /// not IF2. A name the steps do not hold is an internal error.
-    pub fn if2_steps(&self, order: &[EstimatedParam]) -> Option<Result<Vec<If2Step>, String>> {
+    /// IF2's step for each active variable name in `order` (matches
+    /// `ParameterPlan::active_names()`).
+    pub fn if2_steps_names(&self, order: &[String]) -> Option<Result<Vec<If2Step>, String>> {
         let ResolvedSteps::If2 { params, .. } = self else { return None };
         Some(
             order
                 .iter()
-                .map(|p| {
-                    params.get(&p.name).map(|r| r.step).ok_or_else(|| {
-                        format!("internal error: no resolved IF2 step for `{}`", p.name)
+                .map(|name| {
+                    params.get(name).map(|r| r.step).ok_or_else(|| {
+                        format!("internal error: no resolved IF2 step for `{name}`")
                     })
                 })
                 .collect(),
@@ -389,28 +577,37 @@ impl ResolvedSteps {
         Some(simplex.iter().map(|g| g.values().map(|r| r.sd).collect()).collect())
     }
 
-    /// PMMH's or MH's initial proposal SD in z for each of `order`, by name;
-    /// `None` for a method that is not PMMH or MH.
-    pub fn proposal_sd(&self, order: &[EstimatedParam]) -> Option<Result<Vec<f64>, String>> {
-        let ResolvedSteps::Proposal(map) = self else { return None };
+    /// PMMH's or MH's initial proposal SD in z for each active variable name
+    /// in `order` (matches `ParameterPlan::active_names()`).
+    pub fn proposal_sd_names(&self, order: &[String]) -> Option<Result<Vec<f64>, String>> {
+        let ResolvedSteps::Proposal { active, .. } = self else { return None };
         Some(
             order
                 .iter()
-                .map(|p| {
-                    map.get(&p.name).map(|r| r.sd.get()).ok_or_else(|| {
-                        format!("internal error: no resolved proposal SD for `{}`", p.name)
+                .map(|name| {
+                    active.get(name).map(|r| r.sd.get()).ok_or_else(|| {
+                        format!("internal error: no resolved proposal SD for `{name}`")
                     })
                 })
                 .collect(),
         )
     }
 
-    /// The SD in z each parameter starts at, whether it was written, and
+    /// Step entries written in `[method.proposal]` or `[method.perturbation]`
+    /// that were left unread under the active reparameterization selection.
+    pub fn unused_entries(&self) -> &[String] {
+        match self {
+            ResolvedSteps::If2 { unused, .. } | ResolvedSteps::Proposal { unused, .. } => unused,
+            ResolvedSteps::None => &[],
+        }
+    }
+
+    /// The SD in z each active variable starts at, whether it was written, and
     /// IF2's timing where there is one, by name; empty for a method with no
     /// step. A simplex member's SD is its group's.
     pub fn launch_rows(&self) -> IndexMap<String, (f64, StepFrom, Option<PerturbAt>)> {
         match self {
-            ResolvedSteps::If2 { params, simplex } => params
+            ResolvedSteps::If2 { params, simplex, .. } => params
                 .iter()
                 .map(|(name, r)| {
                     let row = match r.step {
@@ -423,8 +620,8 @@ impl ResolvedSteps {
                     (name.clone(), row)
                 })
                 .collect(),
-            ResolvedSteps::Proposal(map) => {
-                map.iter().map(|(name, r)| (name.clone(), (r.sd.get(), r.from, None))).collect()
+            ResolvedSteps::Proposal { active, .. } => {
+                active.iter().map(|(name, r)| (name.clone(), (r.sd.get(), r.from, None))).collect()
             }
             ResolvedSteps::None => IndexMap::new(),
         }
@@ -461,7 +658,7 @@ impl ResolvedSteps {
             names.filter_map(|n| points.get(n).map(|(m, _)| (n.clone(), json!(m.tag())))).collect()
         };
         match self {
-            ResolvedSteps::If2 { params, simplex } => json!({
+            ResolvedSteps::If2 { params, simplex, unused } => json!({
                 "kind": "if2",
                 "map": maps(&mut params.keys()),
                 "perturbation": params.iter().filter_map(|(name, r)| match r.step {
@@ -475,15 +672,17 @@ impl ResolvedSteps {
                 "simplex": simplex.iter().map(|g| g.iter().map(|(name, r)|
                     (name.clone(), json!({ "sd_z": r.sd.get(), "from": from(r.from) })))
                     .collect::<serde_json::Map<_, _>>()).collect::<Vec<_>>(),
+                "unused": unused,
             }),
-            ResolvedSteps::Proposal(map) => json!({
+            ResolvedSteps::Proposal { active, unused } => json!({
                 "kind": "proposal",
-                "map": maps(&mut map.keys()),
-                "proposal": map.iter().map(|(name, r)| {
+                "map": maps(&mut active.keys()),
+                "proposal": active.iter().map(|(name, r)| {
                     let (start, natural) = at_start(name, r.sd.get());
                     (name.clone(), json!({ "sd_z": r.sd.get(), "start": start,
                         "natural_at_start": natural, "from": from(r.from) }))
                 }).collect::<serde_json::Map<_, _>>(),
+                "unused": unused,
             }),
             ResolvedSteps::None => json!({ "kind": "none" }),
         }
@@ -503,15 +702,22 @@ impl ResolvedSteps {
     }
 }
 
-/// The steps `algorithm` takes on `problem`, posed on `model`: [`domains`],
-/// then [`resolve_steps`], each refusal as the message the command prints.
+/// The steps `method` takes on `problem`, posed on `model`: [`domains`],
+/// then [`resolve_steps_with_reparams`], each refusal as the message the command prints.
 pub fn resolve_for(
-    algorithm: &Algorithm,
+    method: &Method,
     problem: &config_v2::Problem,
     model: &ir::Model,
 ) -> Result<ResolvedSteps, String> {
     let domains = domains(&problem.estimate, model)?;
-    resolve_steps(algorithm, &domains, &problem.simplex_groups).map_err(|e| e.to_string())
+    resolve_steps_with_reparams(
+        &method.algorithm,
+        &domains,
+        &problem.simplex_groups,
+        &method.reparameterizations,
+        &model.reparameterizations,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -549,10 +755,10 @@ mod tests {
     #[test]
     fn a_proposal_is_used_as_written_and_defaults_to_the_mh_step() {
         let steps = resolve_steps(&pmmh("[proposal]\nbeta = 0.3"), &beta_only(), &[]).unwrap();
-        let ResolvedSteps::Proposal(map) = &steps else { panic!("{steps:?}") };
+        let ResolvedSteps::Proposal { active: map, .. } = &steps else { panic!("{steps:?}") };
         assert_eq!((map["beta"].sd.get(), map["beta"].from), (0.3, StepFrom::Written));
         let steps = resolve_steps(&pmmh(""), &beta_only(), &[]).unwrap();
-        let ResolvedSteps::Proposal(map) = &steps else { panic!("{steps:?}") };
+        let ResolvedSteps::Proposal { active: map, .. } = &steps else { panic!("{steps:?}") };
         assert_eq!((map["beta"].sd.get(), map["beta"].from), (MH_DEFAULT_STEP, StepFrom::Default));
     }
 

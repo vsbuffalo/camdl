@@ -432,6 +432,9 @@ pub(crate) struct MethodRan {
     pub resume_boundary: Vec<usize>,
     /// A hint said under the `stored` line (IF2's best chain).
     pub stored_hint: Option<String>,
+    /// Per-map runtime validation stats (points checked, max round-trip error),
+    /// empty when no reparameterization was selected.
+    pub reparameterization_validation: Vec<sim::inference::reparam::MapValidationStats>,
 }
 
 /// Run `cx.method` on `cx.problem`, writing every file it makes into
@@ -447,8 +450,15 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
     let mut method_warmup: Vec<report::ChainWarmup> = Vec::new();
     let mut resume_boundary: Vec<usize> = Vec::new();
     let mut stored_hint: Option<String> = None;
+    let reparameterization_validation: Vec<sim::inference::reparam::MapValidationStats>;
     match &method.algorithm {
         Algorithm::IF2 { backend, chains, particles, iterations, cooling, cooling_target_iters, loglik_eval, gate, dt_check, .. } => {
+            if !method.reparameterizations.is_empty() {
+                abandon_method(
+                    out,
+                    "error: reparameterizations are not yet wired for algorithm = \"if2\"".into(),
+                );
+            }
             // clean_eval comes straight from the `[method]` table — it is part
             // of the run's identity (`If2Identity::loglik_eval`), so it has
             // no CLI override
@@ -460,9 +470,11 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             let effective_loglik_eval = loglik_eval.clone();
             let effective_gate = gate.clone();
 
-            let mut run_config = runner::FitRunConfig::build(
+            let mut run_config = runner::FitRunConfig::build_with_reparams(
                 sweep_config,
                 Some(&method.algorithm), steps,
+                &method.reparameterizations,
+                sim::inference::parameter_plan::PlanCapabilities::LIKELIHOOD_ONLY,
                 *chains, *particles, *iterations,
                 *cooling, *cooling_target_iters,
                 // gh#506: per-chain dispersion is the starts rule's job;
@@ -698,8 +710,15 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             method_best_chain = Some(chain_results.best_chain);
             stored_hint = Some(format!("best ll={:.1} (chain {}) in {:.1}s",
                 chain_results.best_loglik, chain_results.best_chain, elapsed.as_secs_f64()));
+            reparameterization_validation = run_config.parameter_plan.validation_stats().to_vec();
         }
         Algorithm::PGAS { .. } => {
+            if !method.reparameterizations.is_empty() {
+                abandon_method(
+                    out,
+                    "error: reparameterizations are not yet wired for algorithm = \"pgas\"".into(),
+                );
+            }
             let pgas_opts = pgas::PgasMethodOpts::from_algorithm(&method.algorithm)
                 .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
             // gh#540: no CLI overrides here. Every flag that reaches this
@@ -719,6 +738,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             ).unwrap_or_else(|e| {
                 abandon_method(out, format!("error running pgas: {e}"))
             });
+            reparameterization_validation = Vec::new();
             // Bubble loglik from fit_state.toml written by PGAS runner
             let fs = load_method_result_or_exit(out, method_name, files.folder());
             method_best_loglik = Some(fs.best_loglik);
@@ -727,7 +747,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
         Algorithm::PMMH { .. } => {
             let pmmh_opts = pmmh::PmmhMethodOpts::from_algorithm(&method.algorithm)
                 .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
-            (method_warmup, resume_boundary) = pmmh::run_method(
+            (method_warmup, resume_boundary, reparameterization_validation) = pmmh::run_method(
                 sweep_config,
                 method, steps,
                 files,
@@ -767,7 +787,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             // was taken, and the field is in `MhIdentity` (the
             // result is stored in fit_state.toml.dt_check).
             let mh_dt_check = dt_check.clone();
-            (method_warmup, resume_boundary) = pmmh::run_method(
+            (method_warmup, resume_boundary, reparameterization_validation) = pmmh::run_method(
                 sweep_config,
                 method, steps,
                 files,
@@ -811,6 +831,14 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 // stored in fit_state.toml.dt_check).
                 let nl_dt_check = nl_cfg.dt_check.clone();
 
+                if !method.reparameterizations.is_empty() {
+                    abandon_method(
+                        out,
+                        format!(
+                            "error: reparameterizations are not yet wired for algorithm = \"{method_name}\""
+                        ),
+                    );
+                }
                 nlopt_method::run_method(
                     out,
                     sweep_config,
@@ -826,6 +854,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                     abandon_method(out, format!("error running {method_name}: {e}"),
                     )
                 });
+                reparameterization_validation = Vec::new();
                 // Recorded as every other method's findings are. The
                 // optimiser raises none of the sampler diagnostics, so the
                 // file holds what the run pushed (possibly nothing): an
@@ -856,6 +885,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
         warmup: method_warmup,
         resume_boundary,
         stored_hint,
+        reparameterization_validation,
     }
 }
 
@@ -922,7 +952,7 @@ pub(crate) fn say_ic_free(out: &crate::out::Out, config: &config_v2::FitConfig, 
     }
     let perturb_only_at_t0: Vec<&str> = match config.inference.method.as_ref().map(|m| &m.algorithm) {
         Some(config_v2::Algorithm::IF2 { perturbation, .. }) => perturbation.iter()
-            .filter(|(_, spec)| spec.initial_state)
+            .filter(|(_, entry)| entry.as_scalar().is_some_and(|spec| spec.initial_state))
             .map(|(n, _)| n.as_str())
             .collect(),
         _ => Vec::new(),

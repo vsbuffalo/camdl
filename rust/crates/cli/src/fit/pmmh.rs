@@ -122,7 +122,7 @@ pub fn run_method(
     // The command's output handle: the checks the run shows are recorded on
     // it, and its findings go to the collector it holds.
     out: &mut crate::out::Out,
-) -> Result<(Vec<ChainWarmup>, Vec<usize>), String> {
+) -> Result<(Vec<ChainWarmup>, Vec<usize>, Vec<sim::inference::reparam::MapValidationStats>), String> {
     // This runner serves `pmmh` and `mh` + `ode`; every label it prints or
     // records is the method that ran, never the runner's name.
     let method_name = method.algorithm.method_name();
@@ -152,11 +152,13 @@ pub fn run_method(
         crate::run_meta::FitAlgorithm::Pmmh
     });
 
-    // Build FitRunConfig (reuse existing builder). iterations,
-    // cooling, cooling_target_iters are IF2-specific and never read
-    // by PMMH — pass harmless values.
-    let config = FitRunConfig::build(
+    // Build FitRunConfig once with the resolved reparameterization plan.
+    // PMMH and ODE MH support boxed targets via exact out-of-box rejection and
+    // do not require second derivatives.
+    let config = FitRunConfig::build_with_reparams(
         fit, Some(&method.algorithm), steps,
+        &method.reparameterizations,
+        sim::inference::parameter_plan::PlanCapabilities::PMMH_OR_MH,
         n_chains, n_particles, 1,
         1.0, 1,
         seed, false,
@@ -220,8 +222,11 @@ pub fn run_method(
         ode_dt
     };
 
-    // Build proposal SDs
-    let proposal_sd = build_proposal_sd(&config)?;
+    let param_plan = &config.parameter_plan;
+    let active_names = param_plan.active_names();
+
+    // Build proposal SDs in active variable order.
+    let proposal_sd = build_proposal_sd_for_plan(&config, &active_names)?;
 
     // Preflight: likelihood-noise check (skipped for ODE-MH — deterministic,
     // no PF). Measures the spread that governs acceptance and reports it
@@ -271,8 +276,8 @@ pub fn run_method(
         // scheme shares. One θ' is drawn and reused across the pairs so the
         // spread is estimator noise and not the curvature of the likelihood
         // surface — see `pf_noise::draw_proposed_theta`.
-        let proposed = pf_noise::draw_proposed_theta(
-            &base, &config.estimated_params, &proposal_sd, seed);
+        let proposed = pf_noise::draw_proposed_theta_with_plan(
+            &base, &config.estimated_params, param_plan, &proposal_sd, seed)?;
         let (base_lls, proposed_lls) = pf_noise::measure(
             &config, &base, &proposed, n_particles, pf_noise::NOISE_PAIRS, seed,
         ).map_err(|e| format!(
@@ -318,7 +323,7 @@ pub fn run_method(
         out.say(format_args!("{}", crate::out::paint::stderr().paint(&format!(
             "{method_name} results already exist in {}. Use --force to re-run or --resume to continue.",
             files.folder().display()), Style::Warn)));
-        return Ok((Vec::new(), Vec::new()));
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
 
     // The audit sidecar, captured before any step runs so a watcher can read
@@ -374,10 +379,12 @@ pub fn run_method(
                                 chain));
                         }
                         out.say(format_args!("  chain {}: resuming from step {}", chain, state.completed_steps));
-                        if let Some(gap) = sim::inference::types::z_restore_gaps(
-                            &state.param_names, &state.transformed, &config.estimated_params)
-                        {
-                            out.say(gap);
+                        if !param_plan.has_joint_blocks() {
+                            if let Some(gap) = sim::inference::types::z_restore_gaps(
+                                &state.param_names, &state.transformed, &config.estimated_params)
+                            {
+                                out.say(gap);
+                            }
                         }
                         states.push(Some(state));
                     }
@@ -412,10 +419,29 @@ pub fn run_method(
     let particles = if is_ode_mh { String::new() } else { format!(" × {n_particles} particles") };
     out.say(format_args!("\n{method_name}: {n_chains} chains × {n_steps} steps{particles}, \
                burn_in={burn_in}, thin={thin}, adapt={adapt}"));
+    if !method.reparameterizations.is_empty() {
+        out.say(format_args!("  reparameterizations: [{}]", method.reparameterizations.join(", ")));
+    }
+    let launch_rows = config.steps.launch_rows();
     out.say(format_args!("  proposal_sd (transformed): [{}]",
-        config.estimated_params.iter().zip(&proposal_sd)
-            .map(|(p, &sd)| format!("{}={:.4}", p.name, sd))
+        active_names.iter().zip(&proposal_sd)
+            .map(|(name, &sd)| {
+                let tag = launch_rows.get(name).map(|(_, from, _)| match from {
+                    super::steps::StepFrom::Written => "written",
+                    super::steps::StepFrom::Default => "default",
+                });
+                match tag {
+                    Some(t) if !method.reparameterizations.is_empty() => format!("{name}={sd:.4} ({t})"),
+                    _ => format!("{name}={sd:.4}"),
+                }
+            })
             .collect::<Vec<_>>().join(", ")));
+    if !config.steps.unused_entries().is_empty() {
+        out.say(format_args!(
+            "  unused proposal scales (left unread under this selection): [{}]",
+            config.steps.unused_entries().join(", ")
+        ));
+    }
 
     // One `Reporter` hands out a per-chain `Task` rendered as a coordinated
     // stack. The Reporter honors --progress (Pretty=bars, Plain=throttled
@@ -735,11 +761,11 @@ pub fn run_method(
                         names: &config.param_names,
                         values: params,
                     };
-                    let log_prior: f64 = config.estimated_params.iter().zip(priors.iter())
-                        .map(|(spec, prior)| {
-                            let z = spec.to_transformed(params[spec.index]);
-                            prior.log_density_env(&spec.prior_point(z), &env)
-                        })
+                    let prior_pts = param_plan.prior_points_from_model(params);
+                    let log_prior: f64 = prior_pts
+                        .iter()
+                        .zip(priors.iter())
+                        .map(|(pt, prior)| prior.log_density_env(pt, &env))
                         .sum();
                     let log_posterior = loglik + log_prior;
                     let accepted_str = if accepted { "1" } else { "0" };
@@ -772,7 +798,7 @@ pub fn run_method(
             // as `Ok(−∞)` and is a rejected proposal, so `run_pmmh` `Err`s
             // only on a structural error.
             let result = run_pmmh(
-                &sim::inference::parameter_plan::ParameterPlan::scalar(&config.estimated_params), &priors, &start_vec,
+                param_plan, &priors, &start_vec,
                 &config.param_names,
                 &pmmh_config, eval_loglik.as_ref(), chain_seed,
                 Some(&progress_cb), resume_states[chain_id].clone(), config_hash.clone(),
@@ -840,8 +866,8 @@ pub fn run_method(
     let warmup = chain_warmups(&results, adapt, resume, base_warmup);
     let plan = SamplingPlan {
         n_chains, n_steps, n_particles, burn_in, thin, adapt, series_len,
-        proposal_sd: config.estimated_params.iter().zip(&proposal_sd)
-            .map(|(p, &sd)| (p.name.clone(), sd))
+        proposal_sd: active_names.iter().zip(&proposal_sd)
+            .map(|(name, &sd)| (name.clone(), sd))
             .collect(),
     };
     // The steps each chain that ran took in this call: a resumed chain starts
@@ -1009,7 +1035,28 @@ pub fn run_method(
     } else {
         crate::run_meta::FitAlgorithm::Pmmh
     };
-    write_summary(files, &results, &config, &diagnostics, withheld.as_ref(), chain_logliks.as_ref(), algo, &warmup, &plan)?;
+    // Report per-chain out-of-box rejections beside acceptance rates when a
+    // selected map targets a boxed parameter or any rejection occurred (§5.2).
+    let total_oob: usize = results.iter().map(|(_, r)| r.n_out_of_box_rejections).sum();
+    if total_oob > 0 || param_plan.has_boxed_joint_target() {
+        let per_chain: Vec<String> = results
+            .iter()
+            .map(|(c, r)| {
+                let pct = if r.n_steps > 0 {
+                    100.0 * r.n_out_of_box_rejections as f64 / r.n_steps as f64
+                } else {
+                    0.0
+                };
+                format!("chain {}={} ({pct:.1}%)", ChainIndex(*c), r.n_out_of_box_rejections)
+            })
+            .collect();
+        out.say(format_args!("  out-of-box rejections: {}", per_chain.join(", ")));
+    }
+
+    write_summary(
+        files, &results, &config, &diagnostics, withheld.as_ref(), chain_logliks.as_ref(),
+        algo, &warmup, &plan, &method.reparameterizations, param_plan.validation_stats(),
+    )?;
     // The cost is wall time, a property of this execution rather than of the
     // result: it goes to the execution record (`fit::execution`), outside the
     // leaf's manifest.
@@ -1187,7 +1234,11 @@ pub fn run_method(
     // (`report::render`'s run-end view, from what is recorded here).
     super::write_diagnostics(&collector, files)?;
 
-    Ok((warmup, if resume { boundary } else { Vec::new() }))
+    Ok((
+        warmup,
+        if resume { boundary } else { Vec::new() },
+        param_plan.validation_stats().to_vec(),
+    ))
 }
 
 /// The `ScaleAtFloor` finding a chain's result raises: its scale sat at the
@@ -1210,12 +1261,16 @@ fn scale_far_from_optimum(chain: usize, r: &PMMHResult) -> Option<DiagnosticKind
         .then_some(DiagnosticKind::ScaleFarFromOptimum { chain_id: chain, final_scale: r.final_scale })
 }
 
-/// The initial PMMH / MH proposal SD in z of each estimated parameter, in
-/// `estimated_params` order: its `[method.proposal]` entry as written, else
-/// the map's default MH step (`fit::steps::resolve_steps`). The adaptive
-/// scheme (`adapt = true`) takes over from here.
-pub(crate) fn build_proposal_sd(config: &FitRunConfig) -> Result<Vec<f64>, String> {
-    config.steps.proposal_sd(&config.estimated_params)
+/// The initial PMMH / MH proposal SD in z of each active variable, in
+/// `active_names` order: its `[method.proposal]` (or `[method.proposal.<map>]`)
+/// entry as written, else the map's default MH step (`fit::steps::resolve_steps`).
+pub(crate) fn build_proposal_sd_for_plan(
+    config: &FitRunConfig,
+    active_names: &[String],
+) -> Result<Vec<f64>, String> {
+    config
+        .steps
+        .proposal_sd_names(active_names)
         .unwrap_or_else(|| Err("internal error: a pmmh or mh run without its resolved proposal".into()))
 }
 
@@ -1303,9 +1358,12 @@ fn write_summary(
     algo: crate::run_meta::FitAlgorithm,
     warmup: &[ChainWarmup],
     plan: &SamplingPlan,
+    reparameterizations: &[String],
+    validation_stats: &[sim::inference::reparam::MapValidationStats],
 ) -> Result<(), String> {
     let thin = plan.thin;
     let acceptance_rates: Vec<f64> = results.iter().map(|(_, r)| r.acceptance_rate).collect();
+    let out_of_box_rejections: Vec<usize> = results.iter().map(|(_, r)| r.n_out_of_box_rejections).collect();
 
     let (map_chain, map_result) = results.iter()
         .max_by(|a, b| a.1.map_log_posterior.total_cmp(&b.1.map_log_posterior))
@@ -1338,6 +1396,26 @@ fn write_summary(
         "warmup": warmup,
         "plan": plan,
     });
+    if !reparameterizations.is_empty() {
+        let obj = summary.as_object_mut().expect("json! built an object");
+        obj.insert(
+            "out_of_box_rejections".into(),
+            serde_json::to_value(&out_of_box_rejections)
+                .map_err(|e| format!("json error: {e}"))?,
+        );
+        obj.insert(
+            "reparameterizations".into(),
+            serde_json::to_value(reparameterizations)
+                .map_err(|e| format!("json error: {e}"))?,
+        );
+        if !validation_stats.is_empty() {
+            obj.insert(
+                "reparameterization_validation".into(),
+                serde_json::to_value(validation_stats)
+                    .map_err(|e| format!("json error: {e}"))?,
+            );
+        }
+    }
     // Every convergence key comes from one producer, so a statistic cannot be
     // live in this summary and silently absent from pgas's.
     summary.as_object_mut().expect("json! built an object")

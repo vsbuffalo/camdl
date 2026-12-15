@@ -1,0 +1,43 @@
+store = "results"
+
+[model]
+camdl = "model.camdl"
+
+[data.observations]
+cases = "cases.tsv"
+
+# The problem: partition, starts, bounds and priors, all in model names.
+[estimate]
+d_E = { start = 8.0, prior = { log_normal = { mu = 2.14, sigma = 0.18 } } }
+d_I = { start = 5.0, prior = { log_normal = { mu = 1.61, sigma = 0.30 } } }
+R0 = { start = 4.0, prior = { log_uniform = { lower = 1.0, upper = 20.0 } } }
+rho = { start = 0.5, prior = { beta = { alpha = 5.0, beta = 5.0 } } }
+
+[fixed]
+N0 = 100000
+
+# The inference.
+[method]
+algorithm = "pmmh"
+backend = "chain_binomial"
+chains = 2
+particles = 200
+iterations = 400
+burn_in = 100
+starts = "single"
+reparameterizations = ["total_and_share"]
+
+# Proposal SDs, in the unconstrained value of each active variable.
+[method.proposal]
+R0 = 0.1
+rho = 0.1
+d_E = 0.08            # read when no selected map replaces d_E
+d_I = 0.08            # read when no selected map replaces d_I
+
+[method.proposal.total_and_share]
+total = 0.03          # log total: about 3% per step
+share = 0.25          # logit share
+
+[method.proposal.generation_time]
+G = 0.03
+f = 0.25

@@ -1142,7 +1142,10 @@ fn run_profile(
     // table it would ignore is said once.
     let fit_perturbation: indexmap::IndexMap<String, crate::fit::config_v2::PerturbationSpec> =
         match fit.as_ref().and_then(|f| f.config.inference.method.as_ref()).map(|m| &m.algorithm) {
-            Some(crate::fit::config_v2::Algorithm::IF2 { perturbation, .. }) => perturbation.clone(),
+            Some(crate::fit::config_v2::Algorithm::IF2 { perturbation, .. }) => perturbation
+                .iter()
+                .filter_map(|(k, v)| v.as_scalar().map(|s| (k.clone(), s)))
+                .collect(),
             _ => indexmap::IndexMap::new(),
         };
     if !matches!(profile_algo, ProfileAlgo::If2) && !fit_perturbation.is_empty() {

@@ -16,6 +16,7 @@ use sim::{
     compiled_model::CompiledModel,
     inference::{
         if2::{run_if2_with_progress, IF2Config, EstimatedParam, IF2Result, If2Step, PerturbAt, Transform, ZSd},
+    parameter_plan::ParameterPlan,
         particle_filter::Observation,
         pmmh::Prior,
         prior::Density,
@@ -151,6 +152,9 @@ pub struct FitRunConfig {
     /// against current values.
     pub param_names: Vec<String>,
     pub estimated_params: Vec<EstimatedParam>,
+    /// Parameter plan mapping active sampler/optimizer coordinates to canonical
+    /// model parameters (scalar-only when no reparameterizations are selected).
+    pub parameter_plan: ParameterPlan,
     /// The method's resolved step for each estimated parameter, by name.
     /// IF2's are also in `if2_config.steps`; PMMH and MH start their
     /// proposals from these.
@@ -430,6 +434,37 @@ impl FitRunConfig {
         seed: u64,
         random_starts: bool,
     ) -> Result<Self, String> {
+        Self::build_with_reparams(
+            fit,
+            algorithm,
+            steps,
+            &[],
+            sim::inference::parameter_plan::PlanCapabilities::LIKELIHOOD_ONLY,
+            n_chains,
+            n_particles,
+            n_iterations,
+            cooling,
+            cooling_target_iters,
+            seed,
+            random_starts,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_with_reparams(
+        fit: &super::config_v2::Problem,
+        algorithm: Option<&super::config_v2::Algorithm>,
+        steps: &super::steps::ResolvedSteps,
+        reparameterizations: &[String],
+        caps: sim::inference::parameter_plan::PlanCapabilities,
+        n_chains: usize,
+        n_particles: usize,
+        n_iterations: usize,
+        cooling: f64,
+        cooling_target_iters: usize,
+        seed: u64,
+        random_starts: bool,
+    ) -> Result<Self, String> {
         // The model and its parameter values, through the one seam
         // `fit run`'s sidecar also reads ([`resolve_fit_parameters`]). The
         // notices are reported there, once per fit segment, not here — `build`
@@ -543,19 +578,32 @@ impl FitRunConfig {
 
         let ic_free = fit.likelihood_objective().skips_first_observation();
 
+        let parameter_plan = if reparameterizations.is_empty() {
+            ParameterPlan::scalar(&if2_params)
+        } else {
+            ParameterPlan::build(
+                &if2_params,
+                &model,
+                reparameterizations,
+                caps,
+            )?
+        };
+        let active_names = parameter_plan.active_names();
+
         // Only an IF2 run perturbs, and only IF2 keeps the simplex groups
         // (jointly, on their log-ratio coordinate); another method's config
         // carries neither, and treats a group's members as independent
         // parameters (validation warns that it does).
-        let (resolved_simplex_groups, if2_steps) = match (steps.if2_steps(&if2_params), steps.simplex_sds()) {
-            (Some(if2_steps), Some(sds)) => {
-                (resolve_simplex_groups(&fit.simplex_groups, &compiled.param_index, &sds)?, if2_steps?)
-            }
-            _ if matches!(algorithm, Some(super::config_v2::Algorithm::IF2 { .. })) => {
-                return Err("internal error: an IF2 run without its resolved steps".into());
-            }
-            _ => (Vec::new(), Vec::new()),
-        };
+        let (resolved_simplex_groups, if2_steps) =
+            match (steps.if2_steps_names(&active_names), steps.simplex_sds()) {
+                (Some(if2_steps), Some(sds)) => {
+                    (resolve_simplex_groups(&fit.simplex_groups, &compiled.param_index, &sds)?, if2_steps?)
+                }
+                _ if matches!(algorithm, Some(super::config_v2::Algorithm::IF2 { .. })) => {
+                    return Err("internal error: an IF2 run without its resolved steps".into());
+                }
+                _ => (Vec::new(), Vec::new()),
+            };
 
         let config = IF2Config {
             n_particles,
@@ -646,6 +694,7 @@ impl FitRunConfig {
             base_params,
             param_names,
             estimated_params: if2_params,
+            parameter_plan,
             steps: steps.clone(),
             step_points,
             observations,
@@ -1312,6 +1361,24 @@ pub fn print_preflight(
                 param: spec.name.clone(), rw_sd: z_sd,
             });
         }
+    }
+
+    if config.parameter_plan.has_joint_blocks() {
+        out.say("\nactive variables (reparameterized):");
+        for (name, &(z_sd, from, at)) in &rows {
+            let source = match from {
+                super::steps::StepFrom::Default => crate::out::paint::stderr().paint("default", Style::Warn),
+                super::steps::StepFrom::Written => "written".to_string(),
+            };
+            let t0 = if at == Some(PerturbAt::TimeZeroOnly) { "  t0 only" } else { "" };
+            out.say(format_args!("  {:28} step(z)={:.3} ({}){t0}", name, z_sd, source));
+        }
+    }
+    if !config.steps.unused_entries().is_empty() {
+        out.say(format_args!(
+            "  unused perturbation scales (left unread under this selection): [{}]",
+            config.steps.unused_entries().join(", ")
+        ));
     }
 
     if n_auto > 0 {
@@ -2892,10 +2959,11 @@ pub fn run_chains_with_per_chain_params(
              nothing about whether the data rule it out.",
             ChainIndex(k), config.loglik_eval.n_particles))?;
         if start_loglik.is_finite() {
-            // The step in z each parameter took at its start.
+            // The step in z each active variable took at its start.
             let rows = config.steps.launch_rows();
-            let steps: Vec<String> = config.estimated_params.iter()
-                .filter_map(|p| rows.get(&p.name).map(|(z, _, _)| format!("{}={:.3}", p.name, z)))
+            let steps: Vec<String> = rows
+                .iter()
+                .map(|(name, (z, _, _))| format!("{name}={z:.3}"))
                 .collect();
             collector.push(DiagnosticKind::PerturbedSwarmInfeasible {
                 start_loglik, steps: steps.clone(),
@@ -4818,7 +4886,12 @@ mod tests {
         if2: &super::super::config_v2::Algorithm,
     ) -> Result<FitRunConfig, String> {
         let (model, _) = crate::util::load_ir(fit.compiled_model().unwrap()).unwrap();
-        let steps = crate::fit::steps::resolve_for(if2, fit, &model)?;
+        let method = super::super::config_v2::Method {
+            algorithm: if2.clone(),
+            starts: None,
+            reparameterizations: Vec::new(),
+        };
+        let steps = crate::fit::steps::resolve_for(&method, fit, &model)?;
         FitRunConfig::build(fit, Some(if2), &steps, 1, 100, 1, 0.5, 50, 1, false)
     }
 
@@ -4980,7 +5053,12 @@ dt = 1.0
             "algorithm = \"pmmh\"\nbackend = \"chain_binomial\"\nchains = 1\n\
              particles = 10\niterations = 1\nbinomial = \"btrs\"\n").unwrap();
         let (model, _) = crate::util::load_ir(fit.compiled_model().unwrap()).unwrap();
-        let steps = crate::fit::steps::resolve_for(&pmmh, &fit, &model).expect("resolves");
+        let method = super::super::config_v2::Method {
+            algorithm: pmmh.clone(),
+            starts: None,
+            reparameterizations: Vec::new(),
+        };
+        let steps = crate::fit::steps::resolve_for(&method, &fit, &model).expect("resolves");
         let config = FitRunConfig::build(&fit, Some(&pmmh), &steps, 1, 10, 1, 0.5, 50, 1, false)
             .expect("builds");
         assert_eq!(config.smc_config().binomial, Btrs, "smc_config() must carry the method's sampler");
@@ -5038,7 +5116,7 @@ dt = 1.0
         let if2 = match if2 {
             super::super::config_v2::Algorithm::IF2 { mut perturbation, backend, chains, particles, iterations,
                 cooling, cooling_target_iters, loglik_eval, gate, dt_check, binomial } => {
-                perturbation.get_mut("I0").expect("I0's entry").sd = Some(written);
+                perturbation.get_mut("I0").expect("I0's entry").as_scalar_mut().expect("scalar").sd = Some(written);
                 super::super::config_v2::Algorithm::IF2 { perturbation, backend, chains, particles, iterations,
                     cooling, cooling_target_iters, loglik_eval, gate, dt_check, binomial }
             }

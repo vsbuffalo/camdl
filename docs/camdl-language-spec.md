@@ -6694,7 +6694,7 @@ manipulating a simulator's inputs. Each of its objects has a camdl counterpart:
 | **View V**               | the `[estimate]` and `[fixed]` tables of a `fit.toml` (§20.3)                      |
 | **Prior π(m)**           | `~` on a parameter declaration (§20.2)                                            |
 | **Transform T_V**        | derived per estimated parameter from its resolved bounds and declared kind (run spec §6.3) |
-| **Reparameterization R** | not supported as a separate input; a different parameterization is written in the model |
+| **Reparameterization R** | a named entry in `reparameterizations { }`, selected per fit via `[method] reparameterizations` or `--reparameterization` (§20.5) |
 | **Sim(m, c, s) → y**     | `camdl simulate`                                                                  |
 | **Sim_σ,V,T(z, s) → y**  | `camdl fit run`                                                                   |
 
@@ -6703,6 +6703,9 @@ The chain from inference coordinates to simulation output:
 ```
 z ∈ Z_V     inference engine proposes a vector
   │ T_V⁻¹   inverse transform (run spec §6.3)
+  ▼
+u           coordinate values (model parameters, or selected map coordinates)
+  │ R       optional reparameterization to_model (with |det J| in Bayesian samplers)
   ▼
 p ∈ P_V     free parameter values
   │ κ_V     fill in fixed values
@@ -6716,8 +6719,68 @@ m ∈ M       complete parameter set
 y ∈ Y       trajectory, observations
 ```
 
-The model file declares the parameter space, the priors and the scenarios. The
-point, the view, the scenario selected and the seed are chosen outside it.
+The model file declares the parameter space, the priors, the scenarios, and any
+named reparameterizations. The point, the view, the scenario, the active
+reparameterizations, and the seed are chosen outside it.
+
+### 20.5 Reparameterizations (`reparameterizations { }`)
+
+A model may declare one or more named bijective coordinate changes in a
+`reparameterizations { }` block to improve inference mixing when estimated
+parameters are strongly coupled in the posterior or likelihood. Each entry
+declares the model parameters it replaces, the replacement coordinates (each
+declared with a continuous parameter kind — `real`, `positive`, `rate`,
+`duration`, or `probability` — and an optional dimensional annotation where the
+kind allows one, as in §4; coordinates take no `in [lo, hi]` bounds and span
+the full range of their kind), the forward map `to_model { }` from coordinates
+to replaced model parameters, and the inverse map `from_model { }`:
+
+```camdl
+reparameterizations {
+  total_and_share {
+    replaces = [d_E, d_I]
+    coordinates {
+      total : duration
+      share : probability
+    }
+    to_model {
+      d_E = total * share
+      d_I = total * (1 - share)
+    }
+    from_model {
+      total = d_E + d_I
+      share = d_E / (d_E + d_I)
+    }
+  }
+}
+```
+
+Rules and guarantees:
+
+- **Model semantics are unchanged.** Adding or editing `reparameterizations { }`
+  does not change simulation trajectories, the compiled model's content hash,
+  the `FitProblem` identity, or the target posterior/MLE. Priors remain written
+  on model parameters, and all saved draws, summaries, and predictions are
+  reported in model parameters.
+- **Bijective and dimensionally consistent.** The number of coordinates must
+  equal `|replaces|`; every replaced parameter must be a scalar of a continuous
+  kind (`real`, `positive`, `rate`, `duration`, or `probability`, not `count`
+  or `instant`) declared in `parameters { }`; `to_model` and `from_model` are
+  pure scalar expressions (no compartments, forcings, or `t`), dimensionally
+  checked against the declared units, and must be mutual inverses. Outputs in
+  `to_model` or `from_model` may reference other outputs of the same block in
+  any line order — the compiler orders them by dependency (refusing cycles) and
+  differentiates the full composed map using the chain rule.
+- **Symbolic Jacobian and second derivatives.** `camdlc` compiles the symbolic
+  Jacobian `J = ∂θ/∂u` (for Bayesian change-of-variables `log |det J|`) and
+  sparse upper-triangular second derivatives `∂²θ_i / ∂u_j ∂u_k` (for gradient
+  methods such as `pgas` with NUTS).
+- **Per-fit selection.** Maps are inactive unless selected in `[method]`
+  (`reparameterizations = ["total_and_share"]`) or on the command line
+  (`camdl fit run --reparameterization total_and_share`, or
+  `--no-reparameterizations` to run in canonical coordinates). Two active maps
+  may not overlap in their `replaces` lists. See `docs/fit-toml.md` for step
+  tables, boxed-target behavior, and method support.
 
 ---
 
@@ -6739,8 +6802,10 @@ camdl inspect MODEL.camdl [OPTIONS]    # inspect compartments, transitions, etc.
 
 `check`, `inspect`, `render` and `dev compile` pass their arguments to
 `camdlc`. `inspect` takes `--summary`, `--dims`, `--compartments`,
-`--transitions`, `--tables` and `--forcings`; `camdlc --help` lists the
-compiler's own flags.
+`--transitions`, `--tables`, `--forcings` and `--reparameterization [NAME]`
+(listing declared maps or printing one map's coordinates, `to_model`,
+`from_model`, symbolic Jacobian, and second-derivative coverage);
+`camdlc --help` lists the compiler's own flags.
 
 ### 21.2 Simulation
 
@@ -6772,6 +6837,7 @@ Observation draws are written with `--obs`, `--obs-dir` or `--obs-only` (§12.4)
 ```bash
 camdl eval MODEL --params P.toml --expr "school,seas,R0" --from 0 --to 365 --every 1
 camdl eval MODEL --params P.toml --expr "school" --at 0,100,200,300
+camdl eval MODEL --params P.toml --reparameterization NAME
 ```
 
 `eval` evaluates forcings, parameters, `let` bindings and series quantities, by
@@ -6783,6 +6849,11 @@ compartment itself, since each needs a simulation. A cell of an indexed let is
 named `N_young`. A name that is none of these is refused with a message listing
 the names available. `--define 'NAME = EXPR'` adds an expression the model does
 not name, read in the model's scope and checked as a `let` of the model is.
+With `--reparameterization NAME` (mutually exclusive with `--expr`, `--define`,
+and time-grid flags), `eval` evaluates that reparameterization at the point
+supplied by `--params`/`--param`: it prints `u = from_model(θ)`, the round-trip
+residual `to_model(u) − θ`, `log |det J|`, the central-FD check against the
+symbolic Jacobian, and the unit-free reciprocal condition number.
 
 ### 21.4 Sweeps and scenario grids
 

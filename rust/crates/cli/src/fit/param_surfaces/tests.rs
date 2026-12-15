@@ -423,6 +423,7 @@ fn if2_steps(at: PerturbAt) -> ResolvedSteps {
     ResolvedSteps::If2 {
         params: [("I0".to_string(), ResolvedPerturbation { step, from: StepFrom::Default })].into_iter().collect(),
         simplex: vec![],
+        unused: vec![],
     }
 }
 

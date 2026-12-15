@@ -170,8 +170,8 @@ fn store_problem(o: &Opened, problem: &ResolvedProblem) -> Stored<FitProblem> {
 /// it: the steps resolved from `model`'s domains, then the method and starts.
 fn run_identity(model: &ir::Model, problem: &Stored<FitProblem>, config: &FitConfig) -> (FitRunIdentity, RunAttributes) {
     let method = config.inference.method.as_ref().unwrap();
-    let steps = crate::fit::steps::resolve_for(&method.algorithm, &config.problem, model).unwrap();
-    let (settings, length) = MethodIdentity::of(method, &steps).unwrap();
+    let steps = crate::fit::steps::resolve_for(method, &config.problem, model).unwrap();
+    let (settings, length) = MethodIdentity::of(method, &steps, &model.reparameterizations).unwrap();
     let attributes = RunAttributes { method: method.algorithm.method_name().to_string(), seed: 1 };
     let chain = ChainIdentity {
         problem: problem.dep_all(),
@@ -659,7 +659,7 @@ fn the_fixed_point_variant_re_keys_no_posterior_prediction() {
 /// step and its start; a problem read back carries neither.
 #[test]
 fn the_step_belongs_to_the_run() {
-    use crate::fit::config_v2::{Algorithm, PerturbationSpec};
+    use crate::fit::config_v2::Algorithm;
     let fx = fixture();
     let o = open();
     let a = fx.config(&fit_toml("file = \"wide.tsv\"", 0.02));
@@ -679,7 +679,7 @@ fn the_step_belongs_to_the_run() {
     assert!(fit.config.problem.estimate["gamma"].prior.is_some(), "the prior is the problem's");
     let method = fit.config.inference.method.as_ref().unwrap();
     let Algorithm::IF2 { perturbation, .. } = &method.algorithm else { panic!("an IF2 run") };
-    let sd = |name: &str| perturbation.get(name).and_then(|p: &PerturbationSpec| p.sd).map(|s| s.get());
+    let sd = |name: &str| perturbation.get(name).and_then(|p| p.as_scalar()).and_then(|p| p.sd).map(|s| s.get());
     // beta as written; gamma, left out, at its map's default (a positive
     // kind on [0.01, 0.5]: the log-interval default).
     assert_eq!((sd("beta"), sd("gamma")), (Some(0.08), Some(sim::inference::types::IF2_LOG_INTERVAL_STEP)));
@@ -824,9 +824,9 @@ fn a_method_length_is_outside_its_settings() {
         );
         toml::from_str(&text).unwrap()
     };
-    let steps = crate::fit::steps::ResolvedSteps::Proposal(Default::default());
-    let (a, la) = MethodIdentity::of(&parse(200), &steps).unwrap();
-    let (b, lb) = MethodIdentity::of(&parse(400), &steps).unwrap();
+    let steps = crate::fit::steps::ResolvedSteps::Proposal { active: Default::default(), unused: Vec::new() };
+    let (a, la) = MethodIdentity::of(&parse(200), &steps, &[]).unwrap();
+    let (b, lb) = MethodIdentity::of(&parse(400), &steps, &[]).unwrap();
     assert_eq!((la, lb), (200, 400));
     assert_eq!(a.key(), b.key());
     assert_eq!(a.record().algorithm(), "pmmh");
@@ -843,9 +843,9 @@ fn prior_only_is_outside_the_method_key() {
         );
         toml::from_str(&text).unwrap()
     };
-    let steps = crate::fit::steps::ResolvedSteps::Proposal(Default::default());
-    let (warn, _) = MethodIdentity::of(&parse("warn"), &steps).unwrap();
-    let (refuse, _) = MethodIdentity::of(&parse("refuse"), &steps).unwrap();
+    let steps = crate::fit::steps::ResolvedSteps::Proposal { active: Default::default(), unused: Vec::new() };
+    let (warn, _) = MethodIdentity::of(&parse("warn"), &steps, &[]).unwrap();
+    let (refuse, _) = MethodIdentity::of(&parse("refuse"), &steps, &[]).unwrap();
     assert_eq!(warn.key(), refuse.key());
 }
 
@@ -878,8 +878,8 @@ fn a_non_finite_method_setting_is_refused() {
              iterations = 2\ncooling = {cooling}\nstarts = \"from_prior\"\n"
         );
         let method: Method = toml::from_str(&text).unwrap();
-        let steps = crate::fit::steps::ResolvedSteps::If2 { params: Default::default(), simplex: Vec::new() };
-        assert!(MethodIdentity::of(&method, &steps).is_err(), "cooling = {cooling}");
+        let steps = crate::fit::steps::ResolvedSteps::If2 { params: Default::default(), simplex: Vec::new(), unused: Vec::new() };
+        assert!(MethodIdentity::of(&method, &steps, &[]).is_err(), "cooling = {cooling}");
         assert!(StartSource::of(&method, &Default::default(), StartInput::None).is_err(), "cooling = {cooling}");
     }
 }

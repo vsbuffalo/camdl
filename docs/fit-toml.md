@@ -344,10 +344,13 @@ beta = 0.5
 
 A `[method.perturbation]` entry is a bare SD, or a table with `sd` and
 `initial_state`; `I0 = { initial_state = true }` takes the default SD. A
-`[method.proposal]` entry is a bare SD. Each table may name only estimated
-parameters, and only its own method reads it: `[method.proposal]` under `if2`,
-or `[method.perturbation]` under any other method, is refused at load. `pgas`
-and the `nl-*` optimizers take no per-parameter step.
+`[method.proposal]` entry is a bare SD. Each table may name estimated parameters
+or a sub-table named after a model `reparameterizations { }` entry (for example
+`[method.proposal.total_and_share]` or `[method.perturbation.total_and_share]`
+with keys for that map's coordinates), and only its own method reads it:
+`[method.proposal]` under `if2`, or `[method.perturbation]` under any other
+method, is refused at load. `pgas` and the `nl-*` optimizers take no
+per-parameter step.
 
 A parameter the table leaves out takes a default chosen from its map. Under IF2
 the default is 1/20 in z on an `Interval` or `LogInterval` map and 1/5 on a
@@ -853,6 +856,64 @@ It is off by default; `burnin_dt = dt` is also off. A fit is refused, naming
 distinct run ids and never share a cached posterior. The other methods do not
 take it — the particle methods (`if2`, `pgas`, `pmmh`) simulate the warm-up
 stochastically, and the NLopt optimizers integrate at `dt` throughout.
+
+## Fit reparameterizations (`[method] reparameterizations`)
+
+When a model declares a `reparameterizations { }` block (language spec §20.5),
+any inference method can activate one or more non-overlapping maps in
+`[method]`:
+
+```toml
+[method]
+algorithm = "pmmh"
+backend = "chain_binomial"
+chains = 4
+particles = 500
+iterations = 20000
+reparameterizations = ["total_and_share"]
+
+[method.proposal.total_and_share]
+total = 0.20
+share = 0.25
+```
+
+- **Selection and CLI overrides.** `[method] reparameterizations` defaults to
+  `[]` (canonical coordinates). `camdl fit run` accepts
+  `--reparameterization NAME` (repeatable, replaces the config list) and
+  `--no-reparameterizations` (forces canonical coordinates); the two flags are
+  mutually exclusive.
+- **Problem vs method identity.** Reparameterizations belong to `[method]`, not
+  the problem: runs with different selections share the same `FitProblem` folder
+  and problem ID, while getting distinct method/run IDs so canonical and
+  reparameterized runs never collide in the cache.
+- **Step tables and unused scales.** Write coordinate steps under
+  `[method.proposal.<map>]` (`pmmh`/`mh`) or `[method.perturbation.<map>]`
+  (`if2`). Scales written for replaced parameters or inactive maps are ignored
+  for the active run (and reported as unused), so one `fit.toml` can be run with
+  `--reparameterization` or `--no-reparameterizations` without editing the file.
+- **Target constraints and simplex groups.** Every parameter in an active map's
+  `replaces` list must be in `[estimate]` (none in `[fixed]`), and under every
+  method an active map's targets may not overlap any `[[simplex_groups]]` entry.
+- **Boxed targets.** If any replaced parameter has tighter finite bounds than
+  its kind's natural domain (for example `sigma : rate in [14.45, 205]`), `pmmh`
+  and `mh` enforce the box by **exact out-of-box rejection** before running the
+  prior or filter (printing per-chain out-of-box rejection counts at run end and
+  recording them in `pmmh_summary.json` / `mh_summary.json`). `if2`, `nl-*`, and
+  `pgas` refuse boxed targets on an active reparameterization because their
+  kernels/gradients cannot handle a non-rectangular feasible region without
+  boundary bias; relax the box or sample with `pmmh`/`mh`.
+- **Target density by method.** Bayesian samplers (`pmmh`, `mh`, `pgas`) include
+  `log |det J|` (and its analytical gradient in NUTS) so they target the exact
+  same posterior in model parameters. Likelihood methods (`if2`, `nl-sbplx`,
+  `nl-bobyqa`, `nl-lbfgs`) optimize the likelihood alone with zero determinant
+  penalty, targeting the exact same MLE.
+- **Profiles.** `camdl profile --fit` reads only the problem half of a fit file:
+  it ignores `[method] reparameterizations` and optimizes in canonical
+  parameters, printing a one-line notice when the fit file selects maps.
+- **Warm starts and exact resume.** `starts = { from_posterior = ... }` warm
+  starts transfer seamlessly across parameterizations (draws are stored in model
+  parameters and mapped through `from_model`). Exact `--resume` requires the
+  same reparameterization plan and refuses a mismatch.
 
 ## How `fit.toml` relates to the model
 

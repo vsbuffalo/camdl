@@ -142,6 +142,8 @@ pub(crate) fn resolve(
         no_ancestor_sampling,
         no_adapt,
         adapt_start,
+        reparameterization,
+        no_reparameterizations,
     } = a.method.clone();
     let cli_overrides = crate::fit::config_v2::CliMethodOverrides {
         max_tree_depth,
@@ -251,6 +253,16 @@ pub(crate) fn resolve(
             method.starts = Some(
                 crate::fit::starts::apply_starts_chains(method.starts.clone(), subset, "fit")
                     .unwrap_or_else(|e| out.fail(format!("error: {e}"))));
+        }
+        // Reparameterization selection precedence (§7):
+        // 1. `--no-reparameterizations` selects none, whatever the file says.
+        // 2. `--reparameterization NAME` (once or more) replaces the file's list.
+        // 3. `[method] reparameterizations = [...]` in the fit file.
+        // 4. Default: none.
+        if no_reparameterizations {
+            method.reparameterizations.clear();
+        } else if !reparameterization.is_empty() {
+            method.reparameterizations = reparameterization;
         }
     }
 
