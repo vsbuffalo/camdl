@@ -61,6 +61,7 @@ let empty_model
     observations;
     parameters;
     constants = [];
+    reparameterizations = [];
     bindings = [];
     per_eval_bindings = [];
     initial_conditions = [];

@@ -107,6 +107,7 @@ fn overflow() -> Expr {
 fn model(rates: &[Expr], bindings: Vec<Binding>) -> Model {
     Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "gh1360".into(),
         version: "0.3".into(),

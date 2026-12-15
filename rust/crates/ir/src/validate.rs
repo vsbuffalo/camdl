@@ -180,6 +180,9 @@ pub enum ValidationError {
              successful simulation. Fix `simulate {{ from = … to = … }}` in the model \
              (or the scenario / `--to` override that set it)")]
     InvalidHorizon { t_start: f64, t_end: f64 },
+
+    #[error("reparameterization '{name}': {reason}")]
+    MalformedReparameterization { name: String, reason: String },
 }
 
 pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
@@ -439,6 +442,7 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
         check_expr(&tr.rate, &ctx, false, &mut errors);
     }
     check_noise_processes(model, &ctx, &mut errors);
+    check_reparameterizations(model, &ctx, &mut errors);
     check_gradient_forcing_basis(model, &mut errors);
     for eq in &model.ode_equations {
         check_expr(&eq.derivative, &ctx, false, &mut errors);
@@ -1278,6 +1282,202 @@ fn cartesian_levels(axes: &[crate::transition::NoiseAxis]) -> Vec<Vec<String>> {
         acc = next;
     }
     acc
+}
+
+fn check_map_expr(
+    map_name: &str,
+    where_: &str,
+    expr: &crate::reparam::MapExpr,
+    arity: usize,
+    max_shared: usize,
+    constants: &HashSet<&str>,
+    errors: &mut Vec<ValidationError>,
+) {
+    use crate::reparam::MapExpr;
+    match expr {
+        MapExpr::Const(v) => {
+            if !v.is_finite() {
+                errors.push(ValidationError::MalformedReparameterization {
+                    name: map_name.to_string(),
+                    reason: format!("{where_} contains non-finite constant {v}"),
+                });
+            }
+        }
+        MapExpr::Var(i) => {
+            if *i >= arity {
+                errors.push(ValidationError::MalformedReparameterization {
+                    name: map_name.to_string(),
+                    reason: format!("{where_} references out-of-range local variable {i} (arity {arity})"),
+                });
+            }
+        }
+        MapExpr::Shared(i) => {
+            if *i >= max_shared {
+                errors.push(ValidationError::MalformedReparameterization {
+                    name: map_name.to_string(),
+                    reason: format!("{where_} references out-of-range or forward shared slot {i} (limit {max_shared})"),
+                });
+            }
+        }
+        MapExpr::ConstRef(c) => {
+            if !constants.contains(c.as_str()) {
+                errors.push(ValidationError::MalformedReparameterization {
+                    name: map_name.to_string(),
+                    reason: format!("{where_} references unknown model constant '{c}'"),
+                });
+            }
+        }
+        MapExpr::BinOp(b) => {
+            check_map_expr(map_name, where_, &b.left, arity, max_shared, constants, errors);
+            check_map_expr(map_name, where_, &b.right, arity, max_shared, constants, errors);
+        }
+        MapExpr::UnOp(u) => check_map_expr(map_name, where_, &u.arg, arity, max_shared, constants, errors),
+        MapExpr::Cond(c) => {
+            check_map_expr(map_name, where_, &c.pred, arity, max_shared, constants, errors);
+            check_map_expr(map_name, where_, &c.then, arity, max_shared, constants, errors);
+            check_map_expr(map_name, where_, &c.else_, arity, max_shared, constants, errors);
+        }
+    }
+}
+
+fn check_reparameterizations(model: &Model, ctx: &RefCtx<'_>, errors: &mut Vec<ValidationError>) {
+    use crate::parameter::ParamKind;
+    use crate::reparam::{MapDerivative, MapSecondDerivEntry};
+    let is_disallowed_kind = |k: ParamKind| matches!(k, ParamKind::Count | ParamKind::Instant);
+    let param_kinds: std::collections::HashMap<&str, Option<ParamKind>> = model
+        .parameters
+        .iter()
+        .map(|p| (p.name.as_str(), p.param_kind))
+        .collect();
+    let noise_names: HashSet<&str> = model
+        .noise_processes
+        .iter()
+        .flat_map(|np| np.outputs().iter().map(|s| s.as_str()))
+        .collect();
+    let mut seen_maps: HashSet<&str> = HashSet::with_capacity(model.reparameterizations.len());
+    for rp in &model.reparameterizations {
+        let mut bad = |reason: String| {
+            errors.push(ValidationError::MalformedReparameterization {
+                name: rp.name.clone(),
+                reason,
+            });
+        };
+        if !seen_maps.insert(rp.name.as_str()) {
+            bad("is declared more than once".to_string());
+        }
+        if ctx.param_names.contains(rp.name.as_str()) {
+            bad("has the same name as a model parameter".to_string());
+        }
+        let k = rp.targets.len();
+        if k == 0 {
+            bad("lists no target parameters".to_string());
+        }
+        if rp.coordinates.len() != k {
+            bad(format!("has {} coordinates for {k} targets", rp.coordinates.len()));
+        }
+        let mut seen_targets: HashSet<&str> = HashSet::with_capacity(k);
+        for t in &rp.targets {
+            if !ctx.param_names.contains(t.as_str()) {
+                bad(format!("targets unknown parameter '{t}'"));
+            } else if let Some(Some(kind)) = param_kinds.get(t.as_str()) {
+                if is_disallowed_kind(*kind) {
+                    bad(format!("targets parameter '{t}' of disallowed kind '{}'", kind.as_str()));
+                }
+            }
+            if !seen_targets.insert(t.as_str()) {
+                bad(format!("targets parameter '{t}' more than once"));
+            }
+        }
+        let mut seen_coords: HashSet<&str> = HashSet::with_capacity(k);
+        for (idx, c) in rp.coordinates.iter().enumerate() {
+            if c.local_id != idx {
+                bad(format!("coordinate '{}' has local_id {} (expected {idx})", c.name, c.local_id));
+            }
+            if !seen_coords.insert(c.name.as_str()) {
+                bad(format!("declares coordinate '{}' more than once", c.name));
+            }
+            if is_disallowed_kind(c.kind) {
+                bad(format!("coordinate '{}' has disallowed kind '{}'", c.name, c.kind.as_str()));
+            }
+            if c.name == "t"
+                || c.name == "dt"
+                || ctx.param_names.contains(c.name.as_str())
+                || ctx.comp_names.contains(c.name.as_str())
+                || ctx.const_names.contains(c.name.as_str())
+                || ctx.table_names.contains(c.name.as_str())
+                || ctx.tf_names.contains(c.name.as_str())
+                || noise_names.contains(c.name.as_str())
+            {
+                bad(format!("coordinate '{}' collides with an existing model name", c.name));
+            }
+        }
+        if rp.to_model.len() != k {
+            bad(format!("has {} to_model expressions for {k} targets", rp.to_model.len()));
+        }
+        if rp.from_model.len() != k {
+            bad(format!("has {} from_model expressions for {k} coordinates", rp.from_model.len()));
+        }
+        if rp.jacobian.len() != k {
+            bad(format!("jacobian has {} rows (expected {k})", rp.jacobian.len()));
+        }
+        for (r, row) in rp.jacobian.iter().enumerate() {
+            if row.len() != k {
+                bad(format!("jacobian row {r} has {} columns (expected {k})", row.len()));
+            }
+        }
+        let mut seen_sd: HashSet<(usize, usize, usize)> = HashSet::with_capacity(rp.second_derivatives.len());
+        for sd in &rp.second_derivatives {
+            if sd.row >= k || sd.col >= k || sd.wrt >= k {
+                bad(format!(
+                    "second_derivative ({},{},{}) out of range (arity {k})",
+                    sd.row, sd.col, sd.wrt
+                ));
+            }
+            if sd.col > sd.wrt {
+                bad(format!(
+                    "second_derivative ({},{},{}) violates col <= wrt",
+                    sd.row, sd.col, sd.wrt
+                ));
+            }
+            if !seen_sd.insert((sd.row, sd.col, sd.wrt)) {
+                bad(format!("duplicate second_derivative ({},{},{})", sd.row, sd.col, sd.wrt));
+            }
+        }
+        let n_to_shared = rp.to_model_shared.len();
+        for (i, e) in rp.to_model_shared.iter().enumerate() {
+            check_map_expr(&rp.name, &format!("to_model_shared[{i}]"), e, k, i, ctx.const_names, errors);
+        }
+        let n_from_shared = rp.from_model_shared.len();
+        for (i, e) in rp.from_model_shared.iter().enumerate() {
+            check_map_expr(&rp.name, &format!("from_model_shared[{i}]"), e, k, i, ctx.const_names, errors);
+        }
+        for (i, e) in rp.to_model.iter().enumerate() {
+            check_map_expr(&rp.name, &format!("to_model[{i}]"), e, k, n_to_shared, ctx.const_names, errors);
+        }
+        for (i, e) in rp.from_model.iter().enumerate() {
+            check_map_expr(&rp.name, &format!("from_model[{i}]"), e, k, n_from_shared, ctx.const_names, errors);
+        }
+        for (r, row) in rp.jacobian.iter().enumerate() {
+            for (c, d) in row.iter().enumerate() {
+                if let MapDerivative::Expr(e) = d {
+                    check_map_expr(&rp.name, &format!("jacobian[{r}][{c}]"), e, k, n_to_shared, ctx.const_names, errors);
+                }
+            }
+        }
+        for sd in &rp.second_derivatives {
+            if let MapSecondDerivEntry::Expr(e) = &sd.deriv {
+                check_map_expr(
+                    &rp.name,
+                    &format!("second_derivative({},{},{})", sd.row, sd.col, sd.wrt),
+                    e,
+                    k,
+                    n_to_shared,
+                    ctx.const_names,
+                    errors,
+                );
+            }
+        }
+    }
 }
 
 fn check_noise_processes(model: &Model, ctx: &RefCtx<'_>, errors: &mut Vec<ValidationError>) {

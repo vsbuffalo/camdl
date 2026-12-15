@@ -58,6 +58,7 @@ fn pop(p: &str) -> Expr { Expr::Pop(PopExpr { pop: p.into() }) }
 fn balance_model() -> CompiledModel {
     let model = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "balance_conservation".into(),
         version: "0.3".into(),

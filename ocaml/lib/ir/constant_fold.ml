@@ -280,4 +280,62 @@ let fold_model (m : model) : model =
          so a table lookup surviving into an IC derivative collapses consistently
          with the rest of the model. *)
       ic_grad = List.map (fun (c, gm) -> (c, fold_grad_map fe gm)) m.ic_grad;
+      reparameterizations =
+        let rec fold_me (e : map_expr) : map_expr =
+          match e with
+          | MConst _ | MVar _ | MShared _ | MConstRef _ -> e
+          | MUnOp { op; arg } ->
+            let a = fold_me arg in
+            (match a with
+             | MConst v ->
+               let r = match op with
+                 | Neg -> -. v | Exp -> exp v | Log -> log v | Sqrt -> sqrt v
+                 | Abs -> abs_float v | Floor -> floor v | Ceil -> ceil v
+                 | Sin -> sin v | Cos -> cos v | Tanh -> tanh v
+               in
+               if Float.is_finite r then MConst r else MUnOp { op; arg = a }
+             | _ -> MUnOp { op; arg = a })
+          | MBinOp { op; left; right } ->
+            let l = fold_me left and r = fold_me right in
+            (match l, r with
+             | MConst a, MConst b ->
+               let res = match op with
+                 | Add -> a +. b | Sub -> a -. b | Mul -> a *. b | Div -> a /. b
+                 | Pow -> a ** b | Mod -> Float.rem a b | Min -> Float.min a b
+                 | Max -> Float.max a b
+                 | Eq -> if a = b then 1.0 else 0.0
+                 | Neq -> if a <> b then 1.0 else 0.0
+                 | Lt -> if a < b then 1.0 else 0.0
+                 | Gt -> if a > b then 1.0 else 0.0
+                 | Le -> if a <= b then 1.0 else 0.0
+                 | Ge -> if a >= b then 1.0 else 0.0
+               in
+               if Float.is_finite res then MConst res else MBinOp { op; left = l; right = r }
+             | _ -> MBinOp { op; left = l; right = r })
+          | MCond { pred; then_; else_ } ->
+            let p = fold_me pred and t = fold_me then_ and f = fold_me else_ in
+            (match p with
+             | MConst v -> if v > 0.0 then t else f
+             | _ -> MCond { pred = p; then_ = t; else_ = f })
+        in
+        List.map (fun (rp : reparameterization) ->
+          { rp with
+            rp_to_model_shared = List.map fold_me rp.rp_to_model_shared;
+            rp_to_model = List.map fold_me rp.rp_to_model;
+            rp_from_model_shared = List.map fold_me rp.rp_from_model_shared;
+            rp_from_model = List.map fold_me rp.rp_from_model;
+            rp_jacobian = List.map (List.map (function
+              | MZero -> MZero
+              | MExpr e ->
+                (match fold_me e with
+                 | MConst v when v = 0.0 -> MZero
+                 | e' -> MExpr e'))) rp.rp_jacobian;
+            rp_second_derivatives = List.filter_map (fun (sd : map_second_deriv) ->
+              match sd.msd_deriv with
+              | MSDUnsupported _ -> Some sd
+              | MSDExpr e ->
+                (match fold_me e with
+                 | MConst v when v = 0.0 -> None
+                 | e' -> Some { sd with msd_deriv = MSDExpr e' })) rp.rp_second_derivatives;
+          }) m.reparameterizations;
     }

@@ -10,6 +10,7 @@ use ir::model::{
 pub(crate) fn tiny_model() -> Model {
     Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "sir".into(),
         version: "1".into(),

@@ -30,6 +30,7 @@ use sim::{
 fn model_with_real_event() -> CompiledModel {
     let model = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "event_on_real".into(),
         version: "0.3".into(),

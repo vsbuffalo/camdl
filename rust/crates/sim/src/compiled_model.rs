@@ -4494,6 +4494,7 @@ mod tests {
             bindings: vec![],
             per_eval_bindings: vec![],
             initial_conditions: InitialConditions::constants([("S".into(), 10.0)]),
+            reparameterizations: vec![],
             ic_grad: Default::default(),
             output: OutputConfig {
                 times: OutputSchedule::AtTimes(vec![0.0, 5.0]),

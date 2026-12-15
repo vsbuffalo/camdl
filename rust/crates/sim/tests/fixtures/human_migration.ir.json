@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.54",
+  "ir_version": "0.55",
   "validated_by": "ocaml-compiler-v0.52",
   "model": {
     "name": "human_migration",
@@ -294,6 +294,7 @@
       {"name": "gamma", "value": {"mode": "estimated", "bounds": [0.01, 1.0], "prior": "flat", "transform": "identity"}, "param_kind": "rate", "param_dim": null},
       {"name": "m", "value": {"mode": "estimated", "bounds": [0.0, 1.0], "prior": "flat", "transform": "identity"}, "param_kind": "rate", "param_dim": null}
     ],
+    "reparameterizations": [],
     "initial_conditions": {
       "S_a": { "deterministic": { "const": 4990.0 } },
       "I_a": { "deterministic": { "const": 10.0 } },

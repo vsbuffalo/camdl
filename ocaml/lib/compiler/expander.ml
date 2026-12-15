@@ -301,6 +301,11 @@ type context = {
       (** The [quantities] declarations. *)
   mutable contrast_decls  : contrast_decl list;   (* counterfactual contrasts *)
       (** The [contrasts] declarations. *)
+  mutable reparam_decls   : reparam_decl list;    (* fit parameterizations *)
+      (** The [reparameterizations] declarations. *)
+  mutable reparam_dim_sites : Dim_sites.site list;
+      (** Pre-lowered [to_model]/[from_model] expression sites keeping
+          [UnitLiteral] nodes intact for {!Dimcheck}. *)
   mutable timepoint_decls : timepoint_decl list;  (* parsed, lowered for checking, not emitted *)
       (** The [timepoints] entries. Each time is judged as an instant
           position, so a mistake in one is reported, but the block is not
@@ -523,6 +528,8 @@ let empty_context ?(source_dir = "") ?(filename = "<input>") () = {
   reactive_decls       = [];
   quantity_decls       = [];
   contrast_decls       = [];
+  reparam_decls        = [];
+  reparam_dim_sites    = [];
   timepoint_decls      = [];
   lowered              = Hashtbl.create 64;
   diags                = Diagnostics.create ();
@@ -1490,6 +1497,19 @@ let contrast_loc ctx name =
   | Some c -> diag_loc_of_ast_ctx ctx c.cd_loc
   | None -> Diagnostics.no_loc
 
+let reparam_loc ctx name =
+  match List.find_opt (fun (r : reparam_decl) -> r.rp_name = name) ctx.reparam_decls with
+  | Some r -> diag_loc_of_ast_ctx ctx r.rp_loc
+  | None -> Diagnostics.no_loc
+
+let reparam_to_model_loc ctx map_name target_name =
+  match List.find_opt (fun (r : reparam_decl) -> r.rp_name = map_name) ctx.reparam_decls with
+  | None -> Diagnostics.no_loc
+  | Some r ->
+    (match List.find_opt (fun (a : map_assign) -> a.ma_lhs = target_name) r.rp_to_model with
+     | Some a -> diag_loc_of_ast_ctx ctx a.ma_loc
+     | None -> diag_loc_of_ast_ctx ctx r.rp_loc)
+
 (* Distinct external data files opened during expansion, as (as-written,
    resolved) pairs in first-seen order. Deduped by resolved path: the same
    file may be read once per stratum level (file-backed indexed forcings,
@@ -1637,6 +1657,7 @@ let collect_declarations ctx decls =
     | DReactiveInterventions rxs -> ctx.reactive_decls <- List.rev_append rxs ctx.reactive_decls
     | DQuantities qs     -> ctx.quantity_decls <- List.rev_append qs ctx.quantity_decls
     | DContrasts cs      -> ctx.contrast_decls <- List.rev_append cs ctx.contrast_decls
+    | DReparameterizations rps -> ctx.reparam_decls <- List.rev_append rps ctx.reparam_decls
   ) decls;
   (* Reverse all accumulated lists to restore declaration order *)
   ctx.dim_decls      <- List.rev ctx.dim_decls;
@@ -1656,6 +1677,7 @@ let collect_declarations ctx decls =
   ctx.event_decls    <- List.rev ctx.event_decls;
   ctx.quantity_decls <- List.rev ctx.quantity_decls;
   ctx.contrast_decls <- List.rev ctx.contrast_decls;
+  ctx.reparam_decls  <- List.rev ctx.reparam_decls;
   ctx.timepoint_decls <- List.rev ctx.timepoint_decls;
   ctx.orig_transitions <- ctx.transitions;
   ctx.written_rates <- List.filter_map (fun (t : transition_decl) ->
@@ -9855,6 +9877,18 @@ let build_doc_index ctx : Ir.doc_index =
       collect (fun (q : Ast.quantity_decl) -> q.qd_name) (fun q -> q.qd_doc) ctx.quantity_decls;
     Ir.di_noise =
       collect (fun (n : Ast.noise_decl) -> n.ndname) (fun n -> n.nddoc) ctx.noise_decls;
+    Ir.di_reparameterizations =
+      List.concat_map (fun (rp : Ast.reparam_decl) ->
+        let entry_doc = match ir_doc_of_ast rp.rp_doc with
+          | Some d -> [(rp.rp_name, d)]
+          | None -> []
+        in
+        let coord_docs = List.filter_map (fun (c : Ast.map_coord_decl) ->
+          match ir_doc_of_ast c.mc_doc with
+          | Some d -> Some (rp.rp_name ^ "." ^ c.mc_name, d)
+          | None -> None) rp.rp_coords
+        in
+        entry_doc @ coord_docs) ctx.reparam_decls;
   }
 
 let expand_parameters ctx =
@@ -18481,6 +18515,453 @@ let lower_define ctx (lb : let_binding) : (Ir.let_entry, Diagnostics.diagnostic 
       Ok { Ir.le_name = lb.lname; Ir.le_lowering = Ir.LetLowered e }
   end
 
+let expand_reparameterizations ctx ~(constants : Ir.constant list) : Ir.reparameterization list =
+  let scalar_params : (string, Ast.param_type) Hashtbl.t = Hashtbl.create 32 in
+  let indexed_params = Hashtbl.create 16 in
+  let all_param_names = Hashtbl.create 32 in
+  List.iter (function
+    | Ast.PScalar s ->
+      Hashtbl.replace scalar_params s.pname s.pkind;
+      Hashtbl.replace all_param_names s.pname ()
+    | Ast.PIndexed p ->
+      Hashtbl.replace indexed_params p.pname ();
+      Hashtbl.replace all_param_names p.pname ()
+  ) ctx.param_decls;
+  let is_disallowed_reparam_kind = function
+    | Ast.PCount -> Some "count"
+    | Ast.PInstant -> Some "instant"
+    | _ -> None
+  in
+  Hashtbl.iter (fun n _ -> Hashtbl.replace all_param_names n ()) ctx.expanded_param_tbl;
+  let const_set = Hashtbl.create 16 in
+  List.iter (fun (c : Ir.constant) -> Hashtbl.replace const_set c.c_name ()) constants;
+  let comp_set = Hashtbl.create 16 in
+  List.iter (fun (c : Ast.compartment_decl) -> Hashtbl.replace comp_set c.cname ()) ctx.comp_decls;
+  let let_set = Hashtbl.create 16 in
+  List.iter (fun (lb : Ast.let_binding) -> Hashtbl.replace let_set lb.lname ()) ctx.let_bindings;
+  let func_set = Hashtbl.create 16 in
+  List.iter (fun (f : Ast.func_decl) -> Hashtbl.replace func_set f.fname ()) ctx.func_decls;
+  let table_set = Hashtbl.create 16 in
+  List.iter (fun (t : Ast.table_decl) -> Hashtbl.replace table_set t.tname ()) ctx.table_decls;
+  let noise_set = Hashtbl.create 16 in
+  List.iter (fun (n : Ast.noise_decl) -> Hashtbl.replace noise_set n.ndname ()) ctx.noise_decls;
+
+  let seen_maps = Hashtbl.create (List.length ctx.reparam_decls) in
+  let dim_sites_rev = ref [] in
+
+  let results = List.filter_map (fun (rp : Ast.reparam_decl) ->
+    let ok = ref true in
+    let map_loc = diag_loc_of_ast_ctx ctx rp.rp_loc in
+    if Hashtbl.mem seen_maps rp.rp_name then begin
+      ok := false;
+      Diagnostics.error ctx.diags ~code:"E531" ~loc:map_loc
+        ~message:(Printf.sprintf "reparameterization `%s` is declared more than once" rp.rp_name)
+        ~hint:"give each reparameterization entry a unique name" ()
+    end else
+      Hashtbl.replace seen_maps rp.rp_name ();
+
+    if Hashtbl.mem all_param_names rp.rp_name then begin
+      ok := false;
+      Diagnostics.error ctx.diags ~code:"E531" ~loc:map_loc
+        ~message:(Printf.sprintf "reparameterization `%s` has the same name as a model parameter" rp.rp_name)
+        ~hint:"rename the reparameterization; map names and parameter names share `[method.proposal]` keys in fit.toml" ()
+    end;
+
+    let seen_targets = Hashtbl.create (List.length rp.rp_replaces) in
+    let target_names = List.map (fun (tname, tloc) ->
+      let loc = diag_loc_of_ast_ctx ctx tloc in
+      if Hashtbl.mem seen_targets tname then begin
+        ok := false;
+        Diagnostics.error ctx.diags ~code:"E531" ~loc
+          ~message:(Printf.sprintf "reparameterization `%s` lists target parameter `%s` more than once in `replaces`" rp.rp_name tname)
+          ~hint:"list each replaced parameter once" ()
+      end else
+        Hashtbl.replace seen_targets tname ();
+      if Hashtbl.mem indexed_params tname then begin
+        ok := false;
+        Diagnostics.error ctx.diags ~code:"E530" ~loc
+          ~message:(Printf.sprintf "reparameterization `%s` targets indexed parameter family `%s`, which is not supported" rp.rp_name tname)
+          ~hint:"reparameterizations currently apply only to scalar model parameters" ()
+      end else (match Hashtbl.find_opt scalar_params tname with
+      | None ->
+        ok := false;
+        let hint =
+          if Hashtbl.mem const_set tname then
+            Printf.sprintf "`%s` is a model constant (`let`), not a parameter" tname
+          else
+            "list only scalar parameters declared in `parameters { ... }`"
+        in
+        Diagnostics.error ctx.diags ~code:"E530" ~loc
+          ~message:(Printf.sprintf "reparameterization `%s` targets unknown scalar parameter `%s`" rp.rp_name tname)
+          ~hint ()
+      | Some tkind ->
+        (match is_disallowed_reparam_kind tkind with
+         | Some ks ->
+           ok := false;
+           Diagnostics.error ctx.diags ~code:"E530" ~loc
+             ~message:(Printf.sprintf "reparameterization `%s` targets `%s` of kind `%s`, which is not supported" rp.rp_name tname ks)
+             ~hint:"reparameterizations apply only to continuous kinds (`real`, `positive`, `rate`, `duration`, `probability`)" ()
+         | None -> ()));
+      tname
+    ) rp.rp_replaces in
+
+    let seen_coords = Hashtbl.create (List.length rp.rp_coords) in
+    let ir_coords = List.mapi (fun idx (c : Ast.map_coord_decl) ->
+      let loc = diag_loc_of_ast_ctx ctx c.mc_loc in
+      if Hashtbl.mem seen_coords c.mc_name then begin
+        ok := false;
+        Diagnostics.error ctx.diags ~code:"E531" ~loc
+          ~message:(Printf.sprintf "reparameterization `%s` declares coordinate `%s` more than once" rp.rp_name c.mc_name)
+          ~hint:"give each coordinate in the map a unique name" ()
+      end else
+        Hashtbl.replace seen_coords c.mc_name ();
+      (match is_disallowed_reparam_kind c.mc_kind with
+       | Some ks ->
+         ok := false;
+         Diagnostics.error ctx.diags ~code:"E531" ~loc
+           ~message:(Printf.sprintf "coordinate `%s` in reparameterization `%s` has kind `%s`, which is not supported"
+                       c.mc_name rp.rp_name ks)
+           ~hint:"coordinates must use a continuous kind (`real`, `positive`, `rate`, `duration`, `probability`)" ()
+       | None -> ());
+      (* One-namespace rule (E278): a coordinate cannot share a name with a
+         reserved time variable (`t`/`dt`), parameter, compartment, let,
+         forcing, table, or noise driver. *)
+      let collision =
+        if c.mc_name = "t" || c.mc_name = "dt" then Some "reserved time variable"
+        else if Hashtbl.mem all_param_names c.mc_name then Some "parameter"
+        else if Hashtbl.mem comp_set c.mc_name then Some "compartment"
+        else if Hashtbl.mem let_set c.mc_name then Some "let binding"
+        else if Hashtbl.mem func_set c.mc_name then Some "forcing"
+        else if Hashtbl.mem table_set c.mc_name then Some "table"
+        else if Hashtbl.mem noise_set c.mc_name then Some "noise driver"
+        else None
+      in
+      (match collision with
+       | Some what ->
+         ok := false;
+         Diagnostics.error ctx.diags ~code:"E278" ~loc
+           ~message:(Printf.sprintf "coordinate `%s` in reparameterization `%s` collides with existing %s `%s`"
+                       c.mc_name rp.rp_name what c.mc_name)
+           ~hint:"choose a coordinate name that does not shadow a model parameter, compartment, let, forcing, table, or noise driver" ()
+       | None -> ());
+      { Ir.mc_local_id = idx;
+        mc_name        = c.mc_name;
+        mc_kind        = ir_param_kind_of_ast c.mc_kind;
+        mc_dimension   = c.mc_dim; }
+    ) rp.rp_coords in
+
+    let k_targets = List.length target_names in
+    let k_coords = List.length ir_coords in
+    if k_targets <> k_coords then begin
+      ok := false;
+      Diagnostics.error ctx.diags ~code:"E532" ~loc:map_loc
+        ~message:(Printf.sprintf "reparameterization `%s` replaces %d parameter(s) but declares %d coordinate(s)"
+                    rp.rp_name k_targets k_coords)
+        ~hint:"a reparameterization must be square: declare one coordinate per replaced parameter" ()
+    end;
+
+    (* Resolve one assignment block (`to_model` or `from_model`), returning
+       raw pre-lowered IR expressions (for linear-size dimcheck preserving
+       [UnitLiteral] nodes) alongside lowered [map_expr] outputs and any
+       shared DAG bindings for dependent outputs. *)
+    let resolve_block ~block_name ~(inputs : string list) ~(outputs : string list)
+        (assigns : Ast.map_assign list) : (Ir.expr list * Ir.map_expr list * Ir.map_expr list) option =
+      let input_set = Hashtbl.create (List.length inputs) in
+      List.iter (fun n -> Hashtbl.replace input_set n ()) inputs;
+      let output_set = Hashtbl.create (List.length outputs) in
+      List.iter (fun n -> Hashtbl.replace output_set n ()) outputs;
+      let by_lhs : (string, Ast.map_assign) Hashtbl.t = Hashtbl.create (List.length outputs) in
+      let block_ok = ref true in
+      List.iter (fun (a : Ast.map_assign) ->
+        let loc = diag_loc_of_ast_ctx ctx a.ma_loc in
+        if not (Hashtbl.mem output_set a.ma_lhs) then begin
+          block_ok := false;
+          Diagnostics.error ctx.diags ~code:"E533" ~loc
+            ~message:(Printf.sprintf "`%s` in `%s` of reparameterization `%s` is not an output of this block (expected one of: %s)"
+                        a.ma_lhs block_name rp.rp_name (String.concat ", " outputs))
+            ~hint:(Printf.sprintf "assign each of [%s] exactly once in `%s`" (String.concat ", " outputs) block_name) ()
+        end else if Hashtbl.mem by_lhs a.ma_lhs then begin
+          block_ok := false;
+          Diagnostics.error ctx.diags ~code:"E533" ~loc
+            ~message:(Printf.sprintf "`%s` is assigned more than once in `%s` of reparameterization `%s`"
+                        a.ma_lhs block_name rp.rp_name)
+            ~hint:"keep a single assignment for each output" ()
+        end else
+          Hashtbl.replace by_lhs a.ma_lhs a
+      ) assigns;
+      List.iter (fun out_name ->
+        if not (Hashtbl.mem by_lhs out_name) then begin
+          block_ok := false;
+          Diagnostics.error ctx.diags ~code:"E533" ~loc:map_loc
+            ~message:(Printf.sprintf "`%s` of reparameterization `%s` does not assign `%s`"
+                        block_name rp.rp_name out_name)
+            ~hint:(Printf.sprintf "add `%s = ...` inside `%s`" out_name block_name) ()
+        end
+      ) outputs;
+      if not !block_ok then (ok := false; None)
+      else begin
+        let resolved_raw : (string, Ir.expr * string list) Hashtbl.t = Hashtbl.create (List.length outputs) in
+        List.iter (fun out_name ->
+          let a = Hashtbl.find by_lhs out_name in
+          let aloc = diag_loc_of_ast_ctx ctx a.ma_loc in
+          let deps = ref [] in
+          let rec lower (e : Ast.expr) : Ir.expr =
+            match e with
+            | EConst f -> Ir.Const f
+            | EUnit (f, u) ->
+              let scaled = unit_to_model_time ctx f u in
+              let (dim_p, dim_t) = unit_lit_to_dim u in
+              Ir.UnitLiteral { value = scaled; dim_p; dim_t; unit = unit_lit_to_string u }
+            | EIdent (n, iloc) ->
+              let loc = if iloc = dummy_loc then aloc else diag_loc_of_ast_ctx ctx iloc in
+              if Hashtbl.mem input_set n then
+                Ir.Param n
+              else if Hashtbl.mem output_set n then begin
+                if not (List.mem n !deps) then deps := n :: !deps;
+                Ir.Param n
+              end else if Hashtbl.mem const_set n then
+                Ir.ConstRef n
+              else begin
+                block_ok := false;
+                let why =
+                  if n = "t" || n = "dt" then "time (`t`/`dt`) is not allowed in a reparameterization"
+                  else if Hashtbl.mem comp_set n then Printf.sprintf "compartment `%s` is not allowed in a reparameterization" n
+                  else if Hashtbl.mem all_param_names n then
+                    Printf.sprintf "parameter `%s` is not listed in `replaces` for `%s`" n rp.rp_name
+                  else if Hashtbl.mem func_set n then Printf.sprintf "forcing `%s` is not allowed in a reparameterization" n
+                  else if Hashtbl.mem table_set n then Printf.sprintf "table `%s` is not allowed in a reparameterization" n
+                  else if Hashtbl.mem noise_set n then Printf.sprintf "noise driver `%s` is not allowed in a reparameterization" n
+                  else if Hashtbl.mem let_set n then
+                    Printf.sprintf "`%s` is not a typed model constant (`let %s : <kind> = <constant>`)" n n
+                  else Printf.sprintf "undeclared name `%s` in `%s`" n block_name
+                in
+                Diagnostics.error ctx.diags ~code:"E535" ~loc
+                  ~message:(Printf.sprintf "invalid reference in `%s` of reparameterization `%s`: %s"
+                              block_name rp.rp_name why)
+                  ~hint:(Printf.sprintf "`%s` may read only its inputs [%s], its own outputs [%s], and typed model constants"
+                           block_name (String.concat ", " inputs) (String.concat ", " outputs)) ();
+                Ir.Const 0.0
+              end
+            | EUnOp (Neg, arg) -> Ir.UnOp { op = Ir.Neg; arg = lower arg }
+            | EUnOp (op, arg) ->
+              let mapped = match op with
+                | Exp -> Some Ir.Exp | Log -> Some Ir.Log | Sqrt -> Some Ir.Sqrt
+                | Sin -> Some Ir.Sin | Cos -> Some Ir.Cos | Tanh -> Some Ir.Tanh
+                | Neg -> Some Ir.Neg
+                | Abs | Floor | Ceil | Total -> None
+              in
+              (match mapped with
+               | Some iop -> Ir.UnOp { op = iop; arg = lower arg }
+               | None ->
+                 block_ok := false;
+                 Diagnostics.error ctx.diags ~code:"E535" ~loc:aloc
+                   ~message:(Printf.sprintf "unsupported non-smooth operator in `%s` of reparameterization `%s`"
+                               block_name rp.rp_name)
+                   ~hint:"reparameterizations admit only smooth arithmetic (+, -, *, /, ^) and exp, log, sqrt, sin, cos, tanh" ();
+                 Ir.Const 0.0)
+            | EBinOp (op, l, r) ->
+              (match op with
+               | Add -> Ir.BinOp { op = Ir.Add; left = lower l; right = lower r }
+               | Sub -> Ir.BinOp { op = Ir.Sub; left = lower l; right = lower r }
+               | Mul -> Ir.BinOp { op = Ir.Mul; left = lower l; right = lower r }
+               | Div -> Ir.BinOp { op = Ir.Div; left = lower l; right = lower r }
+               | Pow -> Ir.BinOp { op = Ir.Pow; left = lower l; right = lower r }
+               | Eq | Neq | Lt | Gt | Le | Ge ->
+                 block_ok := false;
+                 Diagnostics.error ctx.diags ~code:"E535" ~loc:aloc
+                   ~message:(Printf.sprintf "comparison operator is not allowed in `%s` of reparameterization `%s`"
+                               block_name rp.rp_name)
+                   ~hint:"reparameterizations must be smooth expressions without comparisons or conditionals" ();
+                 Ir.Const 0.0)
+            | EFuncCall (fn, args) ->
+              let smooth_unop = match fn with
+                | "exp" -> Some Ir.Exp | "log" -> Some Ir.Log | "sqrt" -> Some Ir.Sqrt
+                | "sin" -> Some Ir.Sin | "cos" -> Some Ir.Cos | "tanh" -> Some Ir.Tanh
+                | _ -> None
+              in
+              (match smooth_unop with
+               | Some uo ->
+                 (match args with
+                  | [("", a)] -> Ir.UnOp { op = uo; arg = lower a }
+                  | _ ->
+                    block_ok := false;
+                    Diagnostics.error ctx.diags ~code:"E120" ~loc:aloc
+                      ~message:(Printf.sprintf "`%s` takes exactly 1 positional argument" fn) ();
+                    Ir.Const 0.0)
+               | None ->
+                 block_ok := false;
+                 Diagnostics.error ctx.diags ~code:"E535" ~loc:aloc
+                   ~message:(Printf.sprintf "function `%s` is not supported in `%s` of reparameterization `%s`"
+                               fn block_name rp.rp_name)
+                   ~hint:"reparameterizations admit only smooth arithmetic (+, -, *, /, ^) and exp, log, sqrt, sin, cos, tanh" ();
+                 Ir.Const 0.0)
+            | ECond _ | EIndex _ | ESum _ | ESumStages _ | EObsAccess _
+            | ERunMember _ | ERange _ | EList _ ->
+              block_ok := false;
+              Diagnostics.error ctx.diags ~code:"E535" ~loc:aloc
+                ~message:(Printf.sprintf "unsupported expression construct in `%s` of reparameterization `%s`"
+                            block_name rp.rp_name)
+                ~hint:"reparameterizations admit only smooth scalar arithmetic (+, -, *, /, ^) and exp, log, sqrt, sin, cos, tanh over local inputs and model constants" ();
+              Ir.Const 0.0
+          in
+          let ir_e = lower a.ma_rhs in
+          Hashtbl.replace resolved_raw out_name (ir_e, List.rev !deps)
+        ) outputs;
+        if not !block_ok then (ok := false; None)
+        else begin
+          (* Topological sort of outputs; report cycle naming every node in it (E534). *)
+          let state : (string, int) Hashtbl.t = Hashtbl.create (List.length outputs) in
+          (* 0 = unvisited, 1 = visiting, 2 = done *)
+          let topo_rev = ref [] in
+          let cycle_reported = ref false in
+          let rec dfs path node =
+            match Hashtbl.find_opt state node with
+            | Some 2 -> ()
+            | Some 1 ->
+              if not !cycle_reported then begin
+                cycle_reported := true;
+                block_ok := false;
+                let rec take_until acc = function
+                  | [] -> acc
+                  | x :: xs -> if x = node then x :: acc else take_until (x :: acc) xs
+                in
+                let cyc = take_until [] path @ [node] in
+                Diagnostics.error ctx.diags ~code:"E534" ~loc:map_loc
+                  ~message:(Printf.sprintf "dependency cycle in `%s` of reparameterization `%s`: %s"
+                              block_name rp.rp_name (String.concat " -> " cyc))
+                  ~hint:"break the cycle so each output depends only on inputs and earlier outputs" ()
+              end
+            | _ ->
+              Hashtbl.replace state node 1;
+              let (_, deps) = Hashtbl.find resolved_raw node in
+              List.iter (fun dep -> dfs (node :: path) dep) deps;
+              Hashtbl.replace state node 2;
+              topo_rev := node :: !topo_rev
+          in
+          List.iter (fun out_name -> dfs [] out_name) outputs;
+          if not !block_ok then (ok := false; None)
+          else begin
+            (* Count how many later outputs reference each output so dependent
+               outputs are shared via MShared slots instead of exponentially
+               duplicated by tree substitution. *)
+            let ref_count : (string, int) Hashtbl.t = Hashtbl.create (List.length outputs) in
+            let rec count_refs = function
+              | Ir.Param n when Hashtbl.mem output_set n ->
+                Hashtbl.replace ref_count n (1 + Option.value ~default:0 (Hashtbl.find_opt ref_count n))
+              | Ir.BinOp b -> count_refs b.left; count_refs b.right
+              | Ir.UnOp u -> count_refs u.arg
+              | Ir.Cond c -> count_refs c.pred; count_refs c.then_; count_refs c.else_
+              | _ -> ()
+            in
+            List.iter (fun out_name ->
+              let (raw_e, _) = Hashtbl.find resolved_raw out_name in
+              count_refs raw_e
+            ) outputs;
+
+            let in_idx : (string, int) Hashtbl.t = Hashtbl.create (List.length inputs) in
+            List.iteri (fun i n -> Hashtbl.replace in_idx n i) inputs;
+            let shared_rev : Ir.map_expr list ref = ref [] in
+            let shared_len = ref 0 in
+            let lowered_out : (string, Ir.map_expr) Hashtbl.t = Hashtbl.create (List.length outputs) in
+            let rec to_dag (e : Ir.expr) : Ir.map_expr =
+              match e with
+              | Ir.Const v -> Ir.MConst v
+              | Ir.UnitLiteral { value; _ } -> Ir.MConst value
+              | Ir.ConstRef c -> Ir.MConstRef c
+              | Ir.Param n ->
+                (match Hashtbl.find_opt lowered_out n with
+                 | Some me -> me
+                 | None -> Ir.MVar (Hashtbl.find in_idx n))
+              | Ir.BinOp { op; left; right } ->
+                Ir.MBinOp { op; left = to_dag left; right = to_dag right }
+              | Ir.UnOp { op; arg } -> Ir.MUnOp { op; arg = to_dag arg }
+              | Ir.Cond { pred; then_; else_ } ->
+                Ir.MCond { pred = to_dag pred; then_ = to_dag then_; else_ = to_dag else_ }
+              | _ -> failwith "unexpected non-map IR expression in reparameterization"
+            in
+            let is_leaf = function
+              | Ir.MConst _ | Ir.MVar _ | Ir.MShared _ | Ir.MConstRef _ -> true
+              | _ -> false
+            in
+            List.iter (fun node ->
+              let (raw_e, _) = Hashtbl.find resolved_raw node in
+              let dag_e = to_dag raw_e in
+              let uses = Option.value ~default:0 (Hashtbl.find_opt ref_count node) in
+              if uses > 0 && not (is_leaf dag_e) then begin
+                let sid = !shared_len in
+                incr shared_len;
+                shared_rev := dag_e :: !shared_rev;
+                Hashtbl.replace lowered_out node (Ir.MShared sid)
+              end else
+                Hashtbl.replace lowered_out node dag_e
+            ) (List.rev !topo_rev);
+            let raw_exprs = List.map (fun out_name -> fst (Hashtbl.find resolved_raw out_name)) outputs in
+            let dag_exprs = List.map (fun out_name -> Hashtbl.find lowered_out out_name) outputs in
+            Some (raw_exprs, List.rev !shared_rev, dag_exprs)
+          end
+        end
+      end
+    in
+
+    if not !ok || k_targets = 0 then None
+    else begin
+      let coord_names = List.map (fun (c : Ir.map_coordinate) -> c.mc_name) ir_coords in
+      let to_model_opt =
+        resolve_block ~block_name:"to_model" ~inputs:coord_names ~outputs:target_names rp.rp_to_model in
+      let from_model_opt =
+        resolve_block ~block_name:"from_model" ~inputs:target_names ~outputs:coord_names rp.rp_from_model in
+      match to_model_opt, from_model_opt with
+      | Some (to_raw_ir, to_shared, to_dag), Some (from_raw_ir, from_shared, from_dag) ->
+        (* Record pre-lowered dimcheck sites keeping UnitLiteral nodes intact
+           and binding both inputs and outputs so dependent lines stay O(n). *)
+        let coord_vars = List.map (fun (c : Ir.map_coordinate) ->
+          (c.mc_name, Dim_sites.K_map_coord (rp.rp_name, c.mc_name))) ir_coords in
+        let target_vars = List.map (fun t -> (t, Dim_sites.K_param t)) target_names in
+        let all_vars = coord_vars @ target_vars in
+        List.iter2 (fun target e ->
+          dim_sites_rev :=
+            { Dim_sites.subject = Some (Dim_sites.SReparam rp.rp_name);
+              role = Printf.sprintf "reparameterization '%s' to_model '%s'" rp.rp_name target;
+              expr = Dim_sites.MapSource { expr = e; vars = all_vars };
+              obligation = Dim_sites.Equals (Dim_sites.K_param target);
+              literals = Dim_sites.Literals_dimensionless;
+              code = "E397";
+              strength = Dim_sites.Binding;
+              stream = None;
+              note = Some "the right-hand side of a `to_model` assignment must match the target parameter's dimension" }
+            :: !dim_sites_rev
+        ) target_names to_raw_ir;
+        List.iter2 (fun (c : Ir.map_coordinate) e ->
+          dim_sites_rev :=
+            { Dim_sites.subject = Some (Dim_sites.SReparam rp.rp_name);
+              role = Printf.sprintf "reparameterization '%s' from_model '%s'" rp.rp_name c.mc_name;
+              expr = Dim_sites.MapSource { expr = e; vars = all_vars };
+              obligation = Dim_sites.Equals (Dim_sites.K_map_coord (rp.rp_name, c.mc_name));
+              literals = Dim_sites.Literals_dimensionless;
+              code = "E397";
+              strength = Dim_sites.Binding;
+              stream = None;
+              note = Some "the right-hand side of a `from_model` assignment must match the coordinate's dimension" }
+            :: !dim_sites_rev
+        ) ir_coords from_raw_ir;
+
+        Some {
+          Ir.rp_name               = rp.rp_name;
+          rp_targets               = target_names;
+          rp_coordinates           = ir_coords;
+          rp_to_model_shared       = to_shared;
+          rp_to_model              = to_dag;
+          rp_from_model_shared     = from_shared;
+          rp_from_model            = from_dag;
+          rp_jacobian              = [];
+          rp_second_derivatives    = [];
+        }
+      | _ -> None
+    end
+  ) ctx.reparam_decls in
+  ctx.reparam_dim_sites <- List.rev !dim_sites_rev;
+  results
+
 let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (decls : declaration list)
     : Ir.model * context * model_summary =
   let ctx = empty_context ~source_dir ~filename () in
@@ -18583,6 +19064,7 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
   let initial_conditions = expand_init ctx ~comps:expanded_comps in
   let constants = expand_constants ctx in
   let parameters = expand_parameters ctx in
+  let reparameterizations = expand_reparameterizations ctx ~constants in
   check_forcing_lags ctx ~time_functions:expanded_time_functions ~parameters ~constants;
   let observations = expand_observations ctx ~transitions:expanded_trs in
   let interventions = expand_interventions ctx in
@@ -18618,6 +19100,7 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
     Ir.observations;
     Ir.parameters;
     Ir.constants;
+    Ir.reparameterizations;
     Ir.bindings           = [];   (* filled below from ctx.hoisted_rev once all resolution is done *)
     Ir.per_eval_bindings  = [];   (* filled by the LICM pass, which runs after autodiff *)
     Ir.initial_conditions;

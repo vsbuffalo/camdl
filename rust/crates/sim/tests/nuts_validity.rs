@@ -388,6 +388,7 @@ fn prior_only_model() -> Arc<CompiledModel> {
     };
     let model = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "nuts_validity_prior_only".into(),
         version: "0.3".into(),

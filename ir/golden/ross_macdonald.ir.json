@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.54",
+  "ir_version": "0.55",
   "validated_by": "ocaml-compiler-v0.52",
   "model": {
     "name": "ross_macdonald",
@@ -512,6 +512,7 @@
       {"name": "I_h0", "value": {"mode": "estimated", "bounds": [1.0, 10000.0], "prior": "flat"}, "param_kind": "count", "param_dim": null},
       {"name": "N_tested", "value": {"mode": "estimated", "bounds": [10.0, 10000.0], "prior": "flat"}, "param_kind": "count", "param_dim": null}
     ],
+    "reparameterizations": [],
     "initial_conditions": {
       "S_h": {
         "deterministic": {

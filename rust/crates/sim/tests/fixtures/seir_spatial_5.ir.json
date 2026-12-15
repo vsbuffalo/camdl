@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.54",
+  "ir_version": "0.55",
   "validated_by": "hand-curated-fixture",
   "model": {
     "name": "seir_spatial_5",
@@ -9620,6 +9620,7 @@
         "param_dim": null
       }
     ],
+    "reparameterizations": [],
     "initial_conditions": {
       "S_p1": {
         "deterministic": {

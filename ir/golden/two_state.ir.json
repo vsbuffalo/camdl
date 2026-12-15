@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.54",
+  "ir_version": "0.55",
   "validated_by": "hand-curated-ir-golden",
   "model": {
     "name": "two_state",
@@ -114,6 +114,7 @@
       {"name": "alpha", "value": {"mode": "fixed", "value": 0.5}, "param_kind": null, "param_dim": null},
       {"name": "beta_r", "value": {"mode": "fixed", "value": 0.3}, "param_kind": null, "param_dim": null}
     ],
+    "reparameterizations": [],
     "initial_conditions": {
       "A": { "deterministic": { "const": 80 } },
       "B": { "deterministic": { "const": 20 } }

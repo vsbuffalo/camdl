@@ -622,6 +622,7 @@ mod tests {
     fn overflow_model() -> CompiledModel {
         let m = Model {
             constants: vec![],
+            reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "overflow".into(),
             version: "0.1".into(),

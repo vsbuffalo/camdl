@@ -1889,7 +1889,8 @@ let doc_index_to_json (di : doc_index) : Yojson.Safe.t =
     category "observations" di.di_observations @
     category "dimensions"   di.di_dimensions @
     category "quantities"   di.di_quantities @
-    category "noise"        di.di_noise)
+    category "noise"        di.di_noise @
+    category "reparameterizations" di.di_reparameterizations)
 
 let doc_index_of_json j : doc_index =
   let category name = match member_opt name j with
@@ -1906,12 +1907,14 @@ let doc_index_of_json j : doc_index =
     di_observations = category "observations";
     di_dimensions   = category "dimensions";
     di_quantities   = category "quantities";
-    di_noise        = category "noise"; }
+    di_noise        = category "noise";
+    di_reparameterizations = category "reparameterizations"; }
 
 let doc_index_is_empty (di : doc_index) : bool =
   (match di.di_model with None -> true | Some d -> model_doc_is_empty d)
   && di.di_parameters = [] && di.di_constants = [] && di.di_compartments = [] && di.di_transitions = []
   && di.di_observations = [] && di.di_dimensions = [] && di.di_quantities = [] && di.di_noise = []
+  && di.di_reparameterizations = []
 
 let parameter_to_json (p : parameter) : Yojson.Safe.t =
   obj [
@@ -2255,6 +2258,133 @@ let let_entry_of_json (j : Yojson.Safe.t) : let_entry =
   { le_name = as_string (member "name" j);
     le_lowering = let_lowering_of_json (member "lowering" j) }
 
+(* ── Fit reparameterizations ─────────────────────────────────────────────── *)
+
+let rec map_expr_to_json : map_expr -> Yojson.Safe.t = function
+  | MConst v    -> obj [("const", `Float v)]
+  | MVar i      -> obj [("var", int i)]
+  | MShared i   -> obj [("shared", int i)]
+  | MConstRef s -> obj [("const_ref", str s)]
+  | MBinOp { op; left; right } ->
+    obj [("bin_op", obj [
+      ("op",    str (bin_op_str op));
+      ("left",  map_expr_to_json left);
+      ("right", map_expr_to_json right);
+    ])]
+  | MUnOp { op; arg } ->
+    obj [("un_op", obj [
+      ("op",  str (un_op_str op));
+      ("arg", map_expr_to_json arg);
+    ])]
+  | MCond { pred; then_; else_ } ->
+    obj [("cond", obj [
+      ("pred", map_expr_to_json pred);
+      ("then", map_expr_to_json then_);
+      ("else", map_expr_to_json else_);
+    ])]
+
+let rec map_expr_of_json (j : Yojson.Safe.t) : map_expr =
+  match j with
+  | `Assoc [("const", v)]     -> MConst (as_float v)
+  | `Assoc [("var", v)]       -> MVar (as_int v)
+  | `Assoc [("shared", v)]    -> MShared (as_int v)
+  | `Assoc [("const_ref", v)] -> MConstRef (as_string v)
+  | `Assoc [("bin_op", b)]    ->
+    MBinOp {
+      op    = bin_op_of_str (as_string (member "op" b));
+      left  = map_expr_of_json (member "left" b);
+      right = map_expr_of_json (member "right" b);
+    }
+  | `Assoc [("un_op", u)] ->
+    MUnOp {
+      op  = un_op_of_str (as_string (member "op" u));
+      arg = map_expr_of_json (member "arg" u);
+    }
+  | `Assoc [("cond", c)] ->
+    MCond {
+      pred  = map_expr_of_json (member "pred" c);
+      then_ = map_expr_of_json (member "then" c);
+      else_ = map_expr_of_json (member "else" c);
+    }
+  | _ -> fail "invalid map_expr JSON"
+
+let map_coordinate_to_json (c : map_coordinate) : Yojson.Safe.t =
+  obj ([
+    ("local_id", int c.mc_local_id);
+    ("name",     str c.mc_name);
+    ("kind",     str (param_kind_name c.mc_kind));
+  ] @ (match c.mc_dimension with
+       | None -> []
+       | Some (p, t) -> [("dimension", arr [int p; int t])]))
+
+let map_coordinate_of_json (j : Yojson.Safe.t) : map_coordinate =
+  { mc_local_id  = as_int (member "local_id" j);
+    mc_name      = as_string (member "name" j);
+    mc_kind      = param_kind_of_json_string (as_string (member "kind" j));
+    mc_dimension = (match member_opt "dimension" j with
+                    | None | Some `Null -> None
+                    | Some (`List [p; t]) -> Some (as_int p, as_int t)
+                    | Some _ -> fail "invalid map_coordinate dimension"); }
+
+let map_derivative_to_json : map_derivative -> Yojson.Safe.t = function
+  | MZero   -> str "zero"
+  | MExpr e -> obj [("expr", map_expr_to_json e)]
+
+let map_derivative_of_json (j : Yojson.Safe.t) : map_derivative =
+  match j with
+  | `String "zero"        -> MZero
+  | `Assoc [("expr", e)]  -> MExpr (map_expr_of_json e)
+  | _ -> fail "invalid map_derivative JSON"
+
+let map_second_deriv_entry_to_json : map_second_deriv_entry -> Yojson.Safe.t = function
+  | MSDExpr e          -> obj [("expr", map_expr_to_json e)]
+  | MSDUnsupported msg -> obj [("unsupported", str msg)]
+
+let map_second_deriv_entry_of_json (j : Yojson.Safe.t) : map_second_deriv_entry =
+  match j with
+  | `Assoc [("expr", e)]        -> MSDExpr (map_expr_of_json e)
+  | `Assoc [("unsupported", s)] -> MSDUnsupported (as_string s)
+  | _ -> fail "invalid map_second_deriv_entry JSON"
+
+let map_second_deriv_to_json (sd : map_second_deriv) : Yojson.Safe.t =
+  obj [
+    ("row",   int sd.msd_row);
+    ("col",   int sd.msd_col);
+    ("wrt",   int sd.msd_wrt);
+    ("deriv", map_second_deriv_entry_to_json sd.msd_deriv);
+  ]
+
+let map_second_deriv_of_json (j : Yojson.Safe.t) : map_second_deriv =
+  { msd_row   = as_int (member "row" j);
+    msd_col   = as_int (member "col" j);
+    msd_wrt   = as_int (member "wrt" j);
+    msd_deriv = map_second_deriv_entry_of_json (member "deriv" j); }
+
+let reparameterization_to_json (rp : reparameterization) : Yojson.Safe.t =
+  obj [
+    ("name",               str rp.rp_name);
+    ("targets",            arr (List.map str rp.rp_targets));
+    ("coordinates",        arr (List.map map_coordinate_to_json rp.rp_coordinates));
+    ("to_model_shared",    arr (List.map map_expr_to_json rp.rp_to_model_shared));
+    ("to_model",           arr (List.map map_expr_to_json rp.rp_to_model));
+    ("from_model_shared",  arr (List.map map_expr_to_json rp.rp_from_model_shared));
+    ("from_model",         arr (List.map map_expr_to_json rp.rp_from_model));
+    ("jacobian",           arr (List.map (fun row -> arr (List.map map_derivative_to_json row)) rp.rp_jacobian));
+    ("second_derivatives", arr (List.map map_second_deriv_to_json rp.rp_second_derivatives));
+  ]
+
+let reparameterization_of_json (j : Yojson.Safe.t) : reparameterization =
+  { rp_name               = as_string (member "name" j);
+    rp_targets            = List.map as_string (as_list (member "targets" j));
+    rp_coordinates        = List.map map_coordinate_of_json (as_list (member "coordinates" j));
+    rp_to_model_shared    = List.map map_expr_of_json (as_list (member "to_model_shared" j));
+    rp_to_model           = List.map map_expr_of_json (as_list (member "to_model" j));
+    rp_from_model_shared  = List.map map_expr_of_json (as_list (member "from_model_shared" j));
+    rp_from_model         = List.map map_expr_of_json (as_list (member "from_model" j));
+    rp_jacobian           = List.map (fun r -> List.map map_derivative_of_json (as_list r))
+                              (as_list (member "jacobian" j));
+    rp_second_derivatives = List.map map_second_deriv_of_json (as_list (member "second_derivatives" j)); }
+
 let model_to_json (m : model) : Yojson.Safe.t =
   obj ([
     ("name",               str m.name);
@@ -2279,6 +2409,7 @@ let model_to_json (m : model) : Yojson.Safe.t =
        | [] -> []
        | cs -> [("constants", arr (List.map constant_to_json cs))])
     @ [
+    ("reparameterizations", arr (List.map reparameterization_to_json m.reparameterizations));
     ("initial_conditions", initial_conditions_to_json m.initial_conditions);
   ] @ (match m.ic_grad with
        | [] -> []
@@ -2333,6 +2464,7 @@ let model_of_json (j : Yojson.Safe.t) : model =
     parameters         = List.map parameter_of_json        (as_list (member "parameters"     j));
     constants          = (match member_opt "constants" j with
                           | Some (`List v) -> List.map constant_of_json v | _ -> []);
+    reparameterizations = List.map reparameterization_of_json (as_list (member "reparameterizations" j));
     bindings           = (match member_opt "bindings" j with
                           | Some (`List v) -> List.map binding_of_json v | _ -> []);
     per_eval_bindings  = (match member_opt "per_eval_bindings" j with

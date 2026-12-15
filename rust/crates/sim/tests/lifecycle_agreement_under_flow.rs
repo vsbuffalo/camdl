@@ -55,6 +55,7 @@ const S0: i64 = 1000;
 fn flow_model() -> CompiledModel {
     let model = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "lifecycle_agreement_under_flow".into(),
         version: "0.3".into(),

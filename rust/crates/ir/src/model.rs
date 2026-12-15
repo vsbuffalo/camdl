@@ -451,6 +451,10 @@ pub struct Model {
     /// [`crate::expr::Expr::ConstRef`]. Not parameters. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constants:          Vec<crate::parameter::Constant>,
+    /// Declared fit reparameterizations (`reparameterizations { ... }`).
+    /// Required field in IR 0.55+ (empty list when the model declares none).
+    /// Excluded from the scientific model hash and the run store's model part.
+    pub reparameterizations: Vec<crate::reparam::Reparameterization>,
     /// Shared per-coordinate bindings, topologically ordered (see
     /// [`Binding`]). Omitted from the JSON when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -87,6 +87,7 @@ fn build(
 ) -> Model {
     Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: name.into(),
         version: "0.3".into(),

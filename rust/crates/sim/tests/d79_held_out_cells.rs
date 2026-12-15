@@ -104,6 +104,7 @@ fn sir() -> Arc<CompiledModel> {
     let n = Expr::PopSum(PopSumExpr { pop_sum: vec!["S".into(), "I".into(), "R".into()] });
     let m = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "d79_held_out_cells".into(),
         version: "0.3".into(),

@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.54",
+  "ir_version": "0.55",
   "validated_by": "hand-curated-ir-golden",
   "model": {
     "name": "sir_placebo_ekrng",
@@ -124,6 +124,7 @@
       {"name": "I0", "value": {"mode": "fixed", "value": 10.0}, "param_kind": null, "param_dim": null},
       {"name": "epsilon", "value": {"mode": "fixed", "value": 1e-10}, "param_kind": null, "param_dim": null}
     ],
+    "reparameterizations": [],
     "initial_conditions": {
       "S": {
         "deterministic": {

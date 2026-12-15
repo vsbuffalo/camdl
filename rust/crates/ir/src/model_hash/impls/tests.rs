@@ -64,6 +64,7 @@ fn representative_model() -> Model {
     compartment_dims.insert("S".into(), vec!["age".into()]);
 
     Model {
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "sir_seasonal".into(),
         version: "1.0".into(),

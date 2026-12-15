@@ -46,6 +46,7 @@ use sim::{
 fn model() -> Arc<CompiledModel> {
     let m = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "likelihood_path_parity".into(),
         version: "0.3".into(),

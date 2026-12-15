@@ -13,6 +13,24 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## 2026-12-14 — `reparameterizations { }` block and five new keywords
+
+**What.** Models can now declare alternative sampling parameterizations in a
+top-level `reparameterizations { }` block (`replaces`, `coordinates`,
+`to_model`, `from_model`) that a fit selects via `[method] reparameterizations`
+or `--reparameterization NAME` without altering priors, likelihoods, or the
+scientific model identity.
+
+**Breaking change (reserved keywords).** `reparameterizations`, `replaces`,
+`coordinates`, `to_model`, and `from_model` are now keywords everywhere in the
+lexer. A model that previously used one of those words as a parameter,
+compartment, `let`, or other identifier stops compiling.
+
+- **Migration:** Rename the identifier (for example `replaces` → `replaces_val`).
+- **Diagnostic:** `E130` naming the reserved keyword and pointing here.
+
+---
+
 ## 2026-12-01 — list tables (`kind[]`), `at LIST` schedules, and same-step collision refusal
 
 **What.** Tables can now hold a variable-length list per cell by writing `[]`

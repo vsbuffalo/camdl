@@ -1114,11 +1114,16 @@ let run_let ppf ctx name =
 let run_dims ppf (model : Ir.model) ctx =
   (* The same inputs the compiler gives the checker, so `inspect --dims` and
      a compile agree on every dimension. *)
+  let reparam_sites =
+    if ctx.Expander.reparam_dim_sites = [] then None
+    else Some ctx.Expander.reparam_dim_sites
+  in
   let dc_result =
     Dimcheck.check_model ~prior_args:(Expander.prior_sources ctx)
       ~constant_dims:(Expander.constant_dims ctx)
       ~table_dims:(Expander.table_unit_dims ctx)
       ~typed_lets:(Expander.typed_let_uses ctx)
+      ?reparam_sites
       ~transition_sources:(Expander.lowered_sources ctx) model in
   (* Build a lookup: param name → (kind, has_explicit_dim) from AST *)
   let param_info = List.filter_map (fun (p : Ir.parameter) ->
@@ -1438,6 +1443,7 @@ type inspect_cmd =
   | Tables of string option             (** [--tables [PATTERN]]: each table's source and values, labelled by level. *)
   | Forcings of string option           (** [--forcings [PATTERN]]: each forcing and its definition. *)
   | Noise of string option              (** [--noise [PATTERN]]: each noise process, its components, and implied correlation matrix. *)
+  | Reparameterization of string option (** [--reparameterization [NAME]]: one declared reparameterization, or all when omitted. *)
   | CostReport                          (** [--cost-report]: where the work of evaluating the rates lies. *)
 
 (** The options of one [camdlc inspect] run. *)
@@ -1586,6 +1592,121 @@ let run_noise ppf (model : Ir.model) ctx (pat : string option) ~ascii =
          done)
   ) procs
 
+(* ── Reparameterization inspection (`--reparameterization [NAME]`) ──────── *)
+
+let rec map_expr_to_ir_named (names : string array) (e : Ir.map_expr) : Ir.expr =
+  match e with
+  | Ir.MConst v -> Ir.Const v
+  | Ir.MVar i -> Ir.Param (if i >= 0 && i < Array.length names then names.(i) else Printf.sprintf "?%d" i)
+  | Ir.MShared i -> Ir.Param (Printf.sprintf "s%d" i)
+  | Ir.MConstRef c -> Ir.ConstRef c
+  | Ir.MBinOp { op; left; right } ->
+    Ir.BinOp { op; left = map_expr_to_ir_named names left; right = map_expr_to_ir_named names right }
+  | Ir.MUnOp { op; arg } -> Ir.UnOp { op; arg = map_expr_to_ir_named names arg }
+  | Ir.MCond { pred; then_; else_ } ->
+    Ir.Cond { pred = map_expr_to_ir_named names pred;
+              then_ = map_expr_to_ir_named names then_;
+              else_ = map_expr_to_ir_named names else_ }
+
+let format_dim_opt = function
+  | None -> ""
+  | Some (p, t) -> Printf.sprintf " dim P^%d*T^%d" p t
+
+let run_reparameterization ppf (model : Ir.model) ctx (target_name : string option) ~ascii =
+  let maps = match target_name with
+    | None -> model.Ir.reparameterizations
+    | Some n -> List.filter (fun (rp : Ir.reparameterization) -> rp.rp_name = n) model.Ir.reparameterizations
+  in
+  if maps = [] then begin
+    (match target_name with
+     | None -> Fmt.pf ppf "No reparameterizations declared.@\n"
+     | Some n ->
+       let avail = List.map (fun (rp : Ir.reparameterization) -> rp.rp_name) model.Ir.reparameterizations in
+       Fmt.epr "error: no reparameterization named '%s'%s@\n" n
+         (if avail = [] then " (model declares none)"
+          else Printf.sprintf " (declared: %s)" (String.concat ", " avail));
+       exit 1)
+  end else
+  List.iteri (fun idx (rp : Ir.reparameterization) ->
+    if idx > 0 then Fmt.pf ppf "@\n";
+    let rp = match Autodiff.differentiate_reparameterization rp with
+      | Ok rp' -> rp'
+      | Error (_, _, msg) ->
+        Fmt.epr "error: reparameterization '%s' failed differentiation: %s@\n" rp.rp_name msg;
+        exit 1
+    in
+    let rp_decl = List.find_opt (fun (d : Ast.reparam_decl) -> d.rp_name = rp.rp_name) ctx.Expander.reparam_decls in
+    let coord_arr = Array.of_list (List.map (fun (c : Ir.map_coordinate) -> c.mc_name) rp.rp_coordinates) in
+    let target_arr = Array.of_list rp.rp_targets in
+    let render_me names me = render_noise_expr ~ascii (map_expr_to_ir_named names me) in
+    Fmt.pf ppf "Reparameterization: %s@\n" rp.rp_name;
+    (match rp_decl with
+     | Some { rp_doc = Some d; _ } ->
+       Option.iter (fun t -> Fmt.pf ppf "Doc:                %s@\n" t) d.d_text
+     | _ -> ());
+    Fmt.pf ppf "Arity:              %d@\n" (List.length rp.rp_targets);
+    Fmt.pf ppf "@\nReplaces (model parameters):@\n";
+    let any_boxed = ref false in
+    List.iter (fun tname ->
+      match List.find_opt (fun (p : Ir.parameter) -> p.name = tname) model.Ir.parameters with
+      | Some p ->
+        let kind_s = match p.param_kind with Some k -> Ir.param_kind_name k | None -> "real" in
+        let dim_s = format_dim_opt p.param_dim in
+        let box_s = match Ir.param_bounds p with
+          | Some (lo, hi) -> any_boxed := true; Printf.sprintf "  in [%g, %g]" lo hi
+          | None -> ""
+        in
+        Fmt.pf ppf "  %s : %s%s%s@\n" tname kind_s dim_s box_s
+      | None -> Fmt.pf ppf "  %s@\n" tname
+    ) rp.rp_targets;
+    Fmt.pf ppf "@\nCoordinates:@\n";
+    List.iter (fun (c : Ir.map_coordinate) ->
+      let dim_s = format_dim_opt c.mc_dimension in
+      let cdoc = match rp_decl with
+        | Some d ->
+          (match List.find_opt (fun (mc : Ast.map_coord_decl) -> mc.mc_name = c.mc_name) d.rp_coords with
+           | Some { mc_doc = Some doc; _ } -> doc.d_text
+           | _ -> None)
+        | None -> None
+      in
+      let doc_s = match cdoc with Some t -> "   # " ^ t | None -> "" in
+      Fmt.pf ppf "  %s.%s : %s%s%s@\n"
+        rp.rp_name c.mc_name (Ir.param_kind_name c.mc_kind) dim_s doc_s
+    ) rp.rp_coordinates;
+    Fmt.pf ppf "@\nto_model:@\n";
+    List.iter2 (fun tname me ->
+      Fmt.pf ppf "  %s = %s@\n" tname (render_me coord_arr me)
+    ) rp.rp_targets rp.rp_to_model;
+    Fmt.pf ppf "@\nfrom_model:@\n";
+    List.iter2 (fun (c : Ir.map_coordinate) me ->
+      Fmt.pf ppf "  %s = %s@\n" c.mc_name (render_me target_arr me)
+    ) rp.rp_coordinates rp.rp_from_model;
+    Fmt.pf ppf "@\nJacobian (d to_model / d coordinates):@\n";
+    List.iteri (fun r row ->
+      List.iteri (fun c d ->
+        let expr_s = match d with
+          | Ir.MZero -> "0"
+          | Ir.MExpr e -> render_me coord_arr e
+        in
+        Fmt.pf ppf "  d(%s)/d(%s) = %s@\n" target_arr.(r) coord_arr.(c) expr_s
+      ) row
+    ) rp.rp_jacobian;
+    let has_unsupported_sd = List.exists (fun (sd : Ir.map_second_deriv) ->
+      match sd.msd_deriv with Ir.MSDUnsupported _ -> true | Ir.MSDExpr _ -> false
+    ) rp.rp_second_derivatives in
+    Fmt.pf ppf "@\nSupported methods:@\n";
+    if !any_boxed then begin
+      Fmt.pf ppf "  pmmh, mh          supported (exact out-of-box rejection for boxed targets)@\n";
+      Fmt.pf ppf "  nl-sbplx, nl-bobyqa, nl-lbfgs, if2, pgas  refused while any target has a narrower box@\n"
+    end else begin
+      Fmt.pf ppf "  pmmh, mh, nl-sbplx, nl-bobyqa, if2, nl-lbfgs  supported@\n";
+      if has_unsupported_sd then
+        Fmt.pf ppf "  pgas              refused (incomplete second derivatives for determinant gradient)@\n"
+      else
+        Fmt.pf ppf "  pgas              supported@\n"
+    end
+  ) maps
+
 let run_inspect path opts =
   let name = Filename.basename path |> Filename.remove_extension in
   let src  = Compiler.read_file path in
@@ -1626,6 +1747,8 @@ let run_inspect path opts =
        run_forcings ppf model pat
      | Noise pat ->
        run_noise ppf model ctx pat ~ascii:opts.ascii
+     | Reparameterization name ->
+       run_reparameterization ppf model ctx name ~ascii:opts.ascii
      | CostReport ->
        run_cost_report ppf model ctx)
 

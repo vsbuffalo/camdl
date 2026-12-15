@@ -45,6 +45,7 @@ use sim::compiled_model::CompiledModel;
 fn model(a0: f64, init: Vec<(&str, InitSpec)>, bindings: Vec<Binding>) -> Model {
     Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "gh733".into(),
         version: "0.3".into(),

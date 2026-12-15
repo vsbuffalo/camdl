@@ -124,6 +124,7 @@ fn guarded_rate() -> Expr {
 fn death_model(rate: Expr) -> Arc<CompiledModel> {
     let model = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "gh82_guarded_death".into(),
         version: "0.3".into(),

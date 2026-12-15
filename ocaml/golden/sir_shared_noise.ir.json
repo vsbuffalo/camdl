@@ -1,4 +1,4 @@
-{"ir_version":"0.54","validated_by":"ocaml-compiler-v0.54","model":{"name":"sir_shared_noise","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.55","validated_by":"ocaml-compiler-v0.55","model":{"name":"sir_shared_noise","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S_c1","kind":"integer"},
 {"name":"S_c2","kind":"integer"},
 {"name":"S_c3","kind":"integer"},
@@ -32,7 +32,7 @@
 {"name":"sigma_env_adult","value":{"mode":"required"},"param_kind":"positive","param_dim":[0,1]},
 {"name":"S0","value":{"mode":"required"},"param_kind":"count","param_dim":null},
 {"name":"I0","value":{"mode":"required"},"param_kind":"count","param_dim":null}
-],"initial_conditions":{"S_c1":{"deterministic":{"param":"S0"}},"S_c2":{"deterministic":{"param":"S0"}},"S_c3":{"deterministic":{"param":"S0"}},"S_c4":{"deterministic":{"param":"S0"}},"I_c1":{"deterministic":{"param":"I0"}},"I_c2":{"deterministic":{"param":"I0"}},"I_c3":{"deterministic":{"param":"I0"}},"I_c4":{"deterministic":{"param":"I0"}}},"ic_grad":{"S_c1":{"S0":{"grad":{"const":1.0}}},"S_c2":{"S0":{"grad":{"const":1.0}}},"S_c3":{"S0":{"grad":{"const":1.0}}},"S_c4":{"S0":{"grad":{"const":1.0}}},"I_c1":{"I0":{"grad":{"const":1.0}}},"I_c2":{"I0":{"grad":{"const":1.0}}},"I_c3":{"I0":{"grad":{"const":1.0}}},"I_c4":{"I0":{"grad":{"const":1.0}}}},"output":{"times":{"regular":{"start":0.0,"step":1.0}},"trajectory":true,"observations":true},"simulation":{"t_start":0.0,"t_end":30.0,"dt":1.0,"rng_seed":null},"scenarios":[
+],"reparameterizations":[],"initial_conditions":{"S_c1":{"deterministic":{"param":"S0"}},"S_c2":{"deterministic":{"param":"S0"}},"S_c3":{"deterministic":{"param":"S0"}},"S_c4":{"deterministic":{"param":"S0"}},"I_c1":{"deterministic":{"param":"I0"}},"I_c2":{"deterministic":{"param":"I0"}},"I_c3":{"deterministic":{"param":"I0"}},"I_c4":{"deterministic":{"param":"I0"}}},"ic_grad":{"S_c1":{"S0":{"grad":{"const":1.0}}},"S_c2":{"S0":{"grad":{"const":1.0}}},"S_c3":{"S0":{"grad":{"const":1.0}}},"S_c4":{"S0":{"grad":{"const":1.0}}},"I_c1":{"I0":{"grad":{"const":1.0}}},"I_c2":{"I0":{"grad":{"const":1.0}}},"I_c3":{"I0":{"grad":{"const":1.0}}},"I_c4":{"I0":{"grad":{"const":1.0}}}},"output":{"times":{"regular":{"start":0.0,"step":1.0}},"trajectory":true,"observations":true},"simulation":{"t_start":0.0,"t_end":30.0,"dt":1.0,"rng_seed":null},"scenarios":[
 {"name":"baseline","label":"baseline","params":{"beta":0.3,"gamma":0.1,"sigma_env_child":0.05,"sigma_env_adult":0.02,"S0":2500.0,"I0":10.0},"enable":[],"disable":[],"t_end":null}
 ],"model_structure":{"dimensions":[{"name":"cohort","values":["c1","c2","c3","c4"]}],"compartment_dims":{"S":["cohort"],"I":["cohort"],"R":["cohort"]},"base_compartments":["S","I","R"],"transmission_transitions":["infection"],"infectious_compartments":["I"]},"bindings":[
 {"name":"N","expr":{"pop_sum":["S_c1","S_c2","S_c3","S_c4","I_c1","I_c2","I_c3","I_c4","R_c1","R_c2","R_c3","R_c4"]}}

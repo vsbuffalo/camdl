@@ -406,7 +406,14 @@ const INITIAL_CONDITIONS: &str = "initial_conditions";
 
 /// The fields of `ir::Model` that belong to other parts, left out of the
 /// model part's bytes.
-const NOT_THE_MODEL_PART: [&str; 5] = ["name", "description", "quantities", "contrasts", "lets"];
+const NOT_THE_MODEL_PART: [&str; 6] = [
+    "name",
+    "description",
+    "quantities",
+    "contrasts",
+    "lets",
+    "reparameterizations",
+];
 
 /// The canonical JSON bytes of any value.
 fn canonical_bytes(v: &impl serde::Serialize) -> Vec<u8> {
@@ -450,6 +457,7 @@ impl store::Content for CompiledModelContent {
         let o = v.as_object_mut().ok_or_else(|| parse("not a JSON object".into()))?;
         o.insert("name".into(), serde_json::Value::String(String::new()));
         o.insert("description".into(), serde_json::Value::Null);
+        o.insert("reparameterizations".into(), serde_json::Value::Array(Vec::new()));
         // The initial conditions, in the order they were stored.
         let ordered = match o.insert(INITIAL_CONDITIONS.into(), serde_json::Value::Object(Default::default())) {
             Some(serde_json::Value::Array(a)) => a,
@@ -562,6 +570,10 @@ impl CompiledParts {
             observations,
             parameters,
             constants,
+            // Excluded from the stored scientific model part so adding or
+            // editing an unselected map leaves `CompiledModel`'s digest
+            // unchanged; selected maps enter the fit method's identity.
+            reparameterizations: _,
             bindings,
             per_eval_bindings,
             initial_conditions,
@@ -596,6 +608,7 @@ impl CompiledParts {
             observations,
             parameters,
             constants,
+            reparameterizations: Vec::new(),
             bindings,
             per_eval_bindings,
             initial_conditions,

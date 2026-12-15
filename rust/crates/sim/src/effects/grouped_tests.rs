@@ -36,6 +36,7 @@ fn model(effects: Vec<(&str, Vec<Action>)>) -> CompiledModel {
         .collect();
     let m = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "grouped_test".into(),
         version: "0.1".into(),

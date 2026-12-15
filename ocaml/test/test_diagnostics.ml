@@ -582,6 +582,9 @@ let shared_codes : (string * string list) list = [
   "E315", ["dim_sites.ml"; "expander.ml"];
   (* a malformed `covers` declaration *)
   "E349", ["expander.ml"; "parser.mly"];
+  (* reparameterization dimensional mismatch: expander emits pre-lowered source
+     sites (keeping UnitLiteral), dim_sites emits IR-level fallback sites *)
+  "E397", ["dim_sites.ml"; "expander.ml"];
 ]
 
 (* Codes emitted from several files with more than one meaning, not yet

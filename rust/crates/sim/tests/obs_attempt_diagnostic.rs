@@ -174,6 +174,7 @@ fn mixed_death_model() -> Arc<CompiledModel> {
     );
     let m = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "mixed_death".into(),
         version: "0.3".into(),
@@ -271,6 +272,7 @@ fn mixed_death_model() -> Arc<CompiledModel> {
 fn carrier(observations: Vec<IrObs>) -> Arc<CompiledModel> {
     let m = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "carrier".into(),
         version: "0.3".into(),

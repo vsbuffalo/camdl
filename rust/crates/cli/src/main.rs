@@ -4761,7 +4761,7 @@ mod tests {
                          "trajectory": true, "observations": false }},
             "simulation": {{ "t_start": 0.0, "t_end": 1.0,
                              "dt": null, "rng_seed": null }},
-            "presets": [], "model_structure": null, "balance": null
+            "presets": [], "reparameterizations": [], "model_structure": null, "balance": null
           }}
         }}"#)
     }
@@ -4848,6 +4848,7 @@ mod tests {
                 "params": { "N0": 1000.0 },
                 "scale": {}, "enable": [], "disable": [], "compose": [] }
             ],
+            "reparameterizations": [],
             "model_structure": null, "balance": null
           }
         }"#;
@@ -5213,7 +5214,7 @@ I0    = { bounds = [1, 1000] }
                         "trajectory": true, "observations": false },
             "simulation": { "t_start": 0.0, "t_end": 1.0,
                             "dt": null, "rng_seed": null },
-            "presets": [], "model_structure": null, "balance": null
+            "presets": [], "reparameterizations": [], "model_structure": null, "balance": null
           }
         }"#;
         let (_ir_dir, ir_path) = write_ir_fixture(ir_json);
@@ -5265,7 +5266,7 @@ gamma = { bounds = [0.05, 1.0] }
                         "trajectory": true, "observations": false },
             "simulation": { "t_start": 0.0, "t_end": 1.0,
                             "dt": null, "rng_seed": null },
-            "presets": [], "model_structure": null, "balance": null
+            "presets": [], "reparameterizations": [], "model_structure": null, "balance": null
           }
         }"#;
         let (_ir_dir, ir_path) = write_ir_fixture(ir_json);

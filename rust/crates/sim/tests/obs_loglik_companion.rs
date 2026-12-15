@@ -38,6 +38,7 @@ fn tested() -> Expr {
 fn model(likelihood: Likelihood) -> Arc<CompiledModel> {
     let m = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "companion".into(),
         version: "0.3".into(),

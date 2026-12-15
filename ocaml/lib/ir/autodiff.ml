@@ -1391,3 +1391,283 @@ let differentiate_noise_processes (processes : noise_process list)
         IndependentGamma { nd with nd_sigma_sq_grad }
       | JointGamma _ as jg -> jg)
     processes
+
+(* ── Reparameterization Jacobian and second derivatives ─────────────────── *)
+
+let coord_tag i = Printf.sprintf "__map_coord_%d" i
+let shared_tag i = Printf.sprintf "__map_shared_%d" i
+
+let map_var_of_tag (s : string) : map_expr =
+  let c_prefix = "__map_coord_" in
+  let c_len = String.length c_prefix in
+  let s_prefix = "__map_shared_" in
+  let s_len = String.length s_prefix in
+  if String.length s > c_len && String.sub s 0 c_len = c_prefix then
+    MVar (int_of_string (String.sub s c_len (String.length s - c_len)))
+  else if String.length s > s_len && String.sub s 0 s_len = s_prefix then
+    MShared (int_of_string (String.sub s s_len (String.length s - s_len)))
+  else
+    failwith (Printf.sprintf "unexpected parameter '%s' in map derivative" s)
+
+let rec expr_of_map_expr (e : map_expr) : expr =
+  match e with
+  | MConst v -> Const v
+  | MVar i -> Param (coord_tag i)
+  | MShared i -> Param (shared_tag i)
+  | MConstRef c -> ConstRef c
+  | MBinOp { op; left; right } ->
+    BinOp { op; left = expr_of_map_expr left; right = expr_of_map_expr right }
+  | MUnOp { op; arg } -> UnOp { op; arg = expr_of_map_expr arg }
+  | MCond { pred; then_; else_ } ->
+    Cond { pred = expr_of_map_expr pred;
+           then_ = expr_of_map_expr then_;
+           else_ = expr_of_map_expr else_ }
+
+let rec map_expr_of_expr (e : expr) : map_expr =
+  match e with
+  | Const v -> MConst v
+  | Param s -> map_var_of_tag s
+  | ConstRef c -> MConstRef c
+  | BinOp { op; left; right } ->
+    MBinOp { op; left = map_expr_of_expr left; right = map_expr_of_expr right }
+  | UnOp { op; arg } -> MUnOp { op; arg = map_expr_of_expr arg }
+  | Cond { pred; then_; else_ } ->
+    MCond { pred = map_expr_of_expr pred;
+            then_ = map_expr_of_expr then_;
+            else_ = map_expr_of_expr else_ }
+  | _ -> failwith "non-map IR node produced during map differentiation"
+
+let rec map_expr_nodes (e : map_expr) : int =
+  match e with
+  | MConst _ | MVar _ | MShared _ | MConstRef _ -> 1
+  | MUnOp { arg; _ } -> 1 + map_expr_nodes arg
+  | MBinOp { left; right; _ } -> 1 + map_expr_nodes left + map_expr_nodes right
+  | MCond { pred; then_; else_ } ->
+    1 + map_expr_nodes pred + map_expr_nodes then_ + map_expr_nodes else_
+
+let rec ir_expr_nodes (e : expr) : int =
+  match e with
+  | Const _ | Param _ | ConstRef _ -> 1
+  | UnOp { arg; _ } -> 1 + ir_expr_nodes arg
+  | BinOp { left; right; _ } -> 1 + ir_expr_nodes left + ir_expr_nodes right
+  | Cond { pred; then_; else_ } ->
+    1 + ir_expr_nodes pred + ir_expr_nodes then_ + ir_expr_nodes else_
+  | _ -> 1
+
+(* Verify that a user-written [to_model] expression contains only smooth
+   arithmetic and smooth elementary functions before differentiating. *)
+let rec first_nonsmooth_in_map (e : map_expr) : string option =
+  match e with
+  | MConst _ | MVar _ | MShared _ | MConstRef _ -> None
+  | MCond _ -> Some "conditional (`if ... then ... else ...`)"
+  | MUnOp { op; arg } ->
+    (match op with
+     | Neg | Exp | Log | Sqrt | Sin | Cos | Tanh -> first_nonsmooth_in_map arg
+     | Abs -> Some "`abs(...)`"
+     | Floor -> Some "`floor(...)`"
+     | Ceil -> Some "`ceil(...)`")
+  | MBinOp { op; left; right } ->
+    (match op with
+     | Add | Sub | Mul | Div | Pow ->
+       (match first_nonsmooth_in_map left with
+        | Some _ as s -> s
+        | None -> first_nonsmooth_in_map right)
+     | Mod -> Some "`mod`"
+     | Min -> Some "`min(...)`"
+     | Max -> Some "`max(...)`"
+     | Eq | Neq | Lt | Gt | Le | Ge -> Some "comparison operator")
+
+let max_map_shared_slots = 4096
+let max_map_total_nodes = 50000
+
+let differentiate_reparameterization (rp : reparameterization)
+    : (reparameterization, int * int * string) result =
+  let k = List.length rp.rp_coordinates in
+  (* Check smoothness on all shared subexpressions and to_model outputs first. *)
+  let nonsmooth_shared =
+    List.find_map first_nonsmooth_in_map rp.rp_to_model_shared
+  in
+  match nonsmooth_shared with
+  | Some what ->
+    Error (0, 0,
+      Printf.sprintf "%s is not smooth and cannot be differentiated in a reparameterization" what)
+  | None ->
+    let to_model_raw = Array.of_list rp.rp_to_model in
+    let nonsmooth_out = ref None in
+    for row = 0 to k - 1 do
+      if !nonsmooth_out = None then
+        match first_nonsmooth_in_map to_model_raw.(row) with
+        | Some what ->
+          nonsmooth_out := Some (row, 0,
+            Printf.sprintf "%s is not smooth and cannot be differentiated in a reparameterization" what)
+        | None -> ()
+    done;
+    match !nonsmooth_out with
+    | Some err -> Error err
+    | None ->
+      let to_model_exprs = Array.of_list (List.map expr_of_map_expr rp.rp_to_model) in
+      (* Growable acyclic DAG of shared expressions. *)
+      let shared_rev : expr list ref = ref [] in
+      let shared_tbl : (int, expr) Hashtbl.t = Hashtbl.create 32 in
+      let shared_count = ref 0 in
+      let add_shared (e : expr) : (int, string) result =
+        let id = !shared_count in
+        if id >= max_map_shared_slots then
+          Error (Printf.sprintf "reparameterization exceeds maximum shared expression count (%d)" max_map_shared_slots)
+        else begin
+          incr shared_count;
+          Hashtbl.replace shared_tbl id e;
+          shared_rev := e :: !shared_rev;
+          Ok id
+        end
+      in
+      List.iter (fun me ->
+        ignore (add_shared (expr_of_map_expr me))
+      ) rp.rp_to_model_shared;
+
+      let shared_prefix = "__map_shared_" in
+      let shared_plen = String.length shared_prefix in
+      let free_shared_ids (e : expr) : int list =
+        let seen = Hashtbl.create 8 in
+        let rec walk = function
+          | Param s when String.length s > shared_plen
+                         && String.sub s 0 shared_plen = shared_prefix ->
+            let id = int_of_string (String.sub s shared_plen (String.length s - shared_plen)) in
+            Hashtbl.replace seen id ()
+          | BinOp { left; right; _ } -> walk left; walk right
+          | UnOp { arg; _ } -> walk arg
+          | Cond { pred; then_; else_ } -> walk pred; walk then_; walk else_
+          | _ -> ()
+        in
+        walk e;
+        List.sort compare (Hashtbl.fold (fun id () acc -> id :: acc) seen [])
+      in
+
+      let deriv_cache : (int * int, (expr option, string) result) Hashtbl.t = Hashtbl.create 64 in
+
+      let rec diff_dag (e : expr) (col : int) : (expr option, string) result =
+        let direct =
+          match differentiate e (WrtParam (coord_tag col)) [] [] with
+          | Known d ->
+            let s = simplify_fixpoint d in
+            (match s with Const v when v = 0.0 -> Ok None | _ -> Ok (Some s))
+          | Unsupported { reason; _ } | Omitted { reason; _ } -> Error reason
+        in
+        match direct with
+        | Error _ as err -> err
+        | Ok direct_opt ->
+          let sids = free_shared_ids e in
+          let rec loop acc = function
+            | [] ->
+              (match acc with
+               | None -> Ok None
+               | Some sum_e ->
+                 let s = simplify_fixpoint sum_e in
+                 (match s with Const v when v = 0.0 -> Ok None | _ -> Ok (Some s)))
+            | sid :: rest ->
+              (match get_shared_deriv sid col with
+               | Error _ as err -> err
+               | Ok None -> loop acc rest
+               | Ok (Some dsid_dcol) ->
+                 (match differentiate e (WrtParam (shared_tag sid)) [] [] with
+                  | Unsupported { reason; _ } | Omitted { reason; _ } -> Error reason
+                  | Known de_dsid ->
+                    let de_dsid = simplify_fixpoint de_dsid in
+                    (match de_dsid with
+                     | Const v when v = 0.0 -> loop acc rest
+                     | _ ->
+                       let term = simplify_fixpoint (BinOp { op = Mul; left = de_dsid; right = dsid_dcol }) in
+                       let next_acc = match acc with
+                         | None -> Some term
+                         | Some prev -> Some (BinOp { op = Add; left = prev; right = term })
+                       in
+                       loop next_acc rest)))
+          in
+          loop direct_opt sids
+
+      and get_shared_deriv (sid : int) (col : int) : (expr option, string) result =
+        match Hashtbl.find_opt deriv_cache (sid, col) with
+        | Some res -> res
+        | None ->
+          let body = Hashtbl.find shared_tbl sid in
+          let res =
+            match diff_dag body col with
+            | Error _ as err -> err
+            | Ok None -> Ok None
+            | Ok (Some s) ->
+              if ir_expr_nodes s > 6 then
+                (match add_shared s with
+                 | Ok new_id -> Ok (Some (Param (shared_tag new_id)))
+                 | Error msg -> Error msg)
+              else
+                Ok (Some s)
+          in
+          Hashtbl.replace deriv_cache (sid, col) res;
+          res
+      in
+
+      (* First derivatives: full k x k Jacobian. *)
+      let jac_exprs : expr option array array = Array.make_matrix k k None in
+      let first_err = ref None in
+      for row = 0 to k - 1 do
+        for col = 0 to k - 1 do
+          if !first_err = None then begin
+            match diff_dag to_model_exprs.(row) col with
+            | Ok None -> jac_exprs.(row).(col) <- None
+            | Ok (Some s) -> jac_exprs.(row).(col) <- Some s
+            | Error reason -> first_err := Some (row, col, reason)
+          end
+        done
+      done;
+      match !first_err with
+      | Some err -> Error err
+      | None ->
+        let rp_jacobian =
+          List.init k (fun row ->
+            List.init k (fun col ->
+              match jac_exprs.(row).(col) with
+              | None -> MZero
+              | Some e -> MExpr (map_expr_of_expr e)))
+        in
+        (* Second derivatives: sparse upper-triangular col <= wrt. *)
+        let second_acc = ref [] in
+        for row = 0 to k - 1 do
+          for col = 0 to k - 1 do
+            match jac_exprs.(row).(col) with
+            | None -> ()
+            | Some j_rc ->
+              for wrt = col to k - 1 do
+                match diff_dag j_rc wrt with
+                | Ok None -> ()
+                | Ok (Some s) ->
+                  second_acc :=
+                    { msd_row = row; msd_col = col; msd_wrt = wrt;
+                      msd_deriv = MSDExpr (map_expr_of_expr s) } :: !second_acc
+                | Error reason ->
+                  second_acc :=
+                    { msd_row = row; msd_col = col; msd_wrt = wrt;
+                      msd_deriv = MSDUnsupported reason } :: !second_acc
+              done
+          done
+        done;
+        let rp_to_model_shared = List.map map_expr_of_expr (List.rev !shared_rev) in
+        let rp_second_derivatives = List.rev !second_acc in
+        (* Enforce an explicit total AST node cap so adversarial maps fail cleanly. *)
+        let total_nodes =
+          List.fold_left (fun acc e -> acc + map_expr_nodes e) 0 rp_to_model_shared
+          + List.fold_left (fun acc e -> acc + map_expr_nodes e) 0 rp.rp_to_model
+          + List.fold_left (fun acc e -> acc + map_expr_nodes e) 0 rp.rp_from_model_shared
+          + List.fold_left (fun acc e -> acc + map_expr_nodes e) 0 rp.rp_from_model
+          + List.fold_left (fun acc row ->
+              List.fold_left (fun a d -> match d with MZero -> a | MExpr e -> a + map_expr_nodes e) acc row)
+              0 rp_jacobian
+          + List.fold_left (fun acc sd ->
+              match sd.msd_deriv with MSDExpr e -> acc + map_expr_nodes e | MSDUnsupported _ -> acc)
+              0 rp_second_derivatives
+        in
+        if total_nodes > max_map_total_nodes then
+          Error (0, 0,
+            Printf.sprintf "compiled reparameterization `%s` exceeds maximum size (%d nodes > %d); simplify the map or split into smaller blocks"
+              rp.rp_name total_nodes max_map_total_nodes)
+        else
+          Ok { rp with rp_to_model_shared; rp_jacobian; rp_second_derivatives }

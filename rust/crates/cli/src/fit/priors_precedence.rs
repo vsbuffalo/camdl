@@ -255,6 +255,7 @@ mod tests {
     fn mk_model(parameters: Vec<Parameter>) -> ir::Model {
         ir::Model {
             constants: vec![],
+            reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "test".into(),
             version: "0.3".into(),

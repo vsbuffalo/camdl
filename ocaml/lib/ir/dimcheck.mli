@@ -58,6 +58,7 @@ type subject = Dim_sites.subject =
   | STable       of string   (** A table, for its inline cells. *)
   | SBalance     of string   (** The balance expression, by its target compartment. *)
   | SNoiseDriver of string   (** A shared noise driver, by expanded name. *)
+  | SReparam     of string   (** A reparameterization block, by map name. *)
 
 (** One finding of the checker, before the compiler turns it into a
     located diagnostic. *)
@@ -131,6 +132,7 @@ val check_model :
   ?table_dims:(string * (int * int)) list ->
   ?typed_lets:(string * (int * int) * expr) list ->
   ?defines:(string * (int * int) option * expr) list ->
+  ?reparam_sites:Dim_sites.site list ->
   ?transition_sources:(string * transition_source) list -> model -> result
 (** [constant_dims] are the [dim] clauses of typed constants, which the IR's
     constant record does not carry; [table_dims] the dimensions of tables

@@ -1199,12 +1199,14 @@ type doc_index = {
   di_dimensions:   (string * doc) list;
   di_quantities:   (string * doc) list;
   di_noise:        (string * doc) list;
+  di_reparameterizations: (string * doc) list;
 }
 
 let empty_doc_index = {
   di_model = None;
   di_parameters = []; di_constants = []; di_compartments = []; di_transitions = [];
   di_observations = []; di_dimensions = []; di_quantities = []; di_noise = [];
+  di_reparameterizations = [];
 }
 
 (** A model constant: a typed [let] with a constant body, such as
@@ -1598,6 +1600,80 @@ type let_entry = {
   le_lowering: let_lowering;
 }
 
+(* ── Fit reparameterizations ─────────────────────────────────────────────────── *)
+
+(** A pure, scoped expression inside a {!reparameterization}: arithmetic and
+    smooth elementary functions over the block's local inputs ({!MVar}) and
+    model constants ({!MConstRef}). No state, time, observation, forcing, table
+    or global parameter slot is representable here. *)
+type map_expr =
+  | MConst    of float
+  | MVar      of int
+      (** 0-based local input slot: into [rp_coordinates] for [rp_to_model],
+          [rp_jacobian] and [rp_second_derivatives]; into [rp_targets] for
+          [rp_from_model]. *)
+  | MShared   of int
+      (** 0-based reference into [rp_to_model_shared] (for [rp_to_model],
+          [rp_jacobian], [rp_second_derivatives], or later entries of
+          [rp_to_model_shared]) or [rp_from_model_shared] (for [rp_from_model]
+          or later entries of [rp_from_model_shared]). Strictly acyclic:
+          entry [i] may only reference [MShared j] with [j < i]. *)
+  | MConstRef of string
+      (** The value of a model constant in [model.constants]. *)
+  | MBinOp    of { op : bin_op; left : map_expr; right : map_expr }
+  | MUnOp     of { op : un_op; arg : map_expr }
+  | MCond     of { pred : map_expr; then_ : map_expr; else_ : map_expr }
+      (** Emitted only by symbolic differentiation of [Pow] (guarding [f > 0]
+          for the [f^g * log(f)] term); user [to_model]/[from_model] blocks
+          never contain conditionals. *)
+
+(** One coordinate variable of a {!reparameterization}, declared inside
+    [coordinates { }]. Not a model parameter. *)
+type map_coordinate = {
+  mc_local_id  : int;
+  mc_name      : string;
+  mc_kind      : param_kind;
+  mc_dimension : (int * int) option;
+}
+
+(** One entry [J_{ij} = dR_i / dq_j] of a reparameterization's Jacobian matrix.
+    Distinguishes a structural zero from an expression so sparse structure is
+    preserved explicitly. *)
+type map_derivative =
+  | MZero
+  | MExpr of map_expr
+
+(** One entry [d^2 R_row / (dq_col dq_wrt)] of the second-derivative tensor,
+    for gradient samplers' determinant-gradient term
+    [r_j = tr(J^{-1} dJ/dq_j)]. *)
+type map_second_deriv_entry =
+  | MSDExpr        of map_expr
+  | MSDUnsupported of string
+
+(** A sparse non-zero upper-triangular ([msd_col <= msd_wrt]) second derivative
+    of [to_model]. Omitted triples are structurally zero. *)
+type map_second_deriv = {
+  msd_row   : int;
+  msd_col   : int;
+  msd_wrt   : int;
+  msd_deriv : map_second_deriv_entry;
+}
+
+(** One declared parameter change of variables from [reparameterizations { }].
+    Compiled into the IR catalog alongside the model; selecting it is a fit
+    choice and never changes the scientific model hash. *)
+type reparameterization = {
+  rp_name               : string;
+  rp_targets            : string list;
+  rp_coordinates        : map_coordinate list;
+  rp_to_model_shared    : map_expr list;
+  rp_to_model           : map_expr list;
+  rp_from_model_shared  : map_expr list;
+  rp_from_model         : map_expr list;
+  rp_jacobian           : map_derivative list list;
+  rp_second_derivatives : map_second_deriv list;
+}
+
 (** A compiled model: the whole of a [.camdl] file, expanded. *)
 type model = {
   name:               string;
@@ -1621,6 +1697,9 @@ type model = {
   observations:       observation_model list;
   parameters:         parameter list;
   constants:          constant list;
+  reparameterizations: reparameterization list;
+      (** Catalog of declared fit reparameterizations; always present in IR
+          0.55+ (empty list when the model declares none). *)
   bindings:           binding list;
   per_eval_bindings:  binding list;
       (** Empty when the compiler found nothing to lift out of the rates, or

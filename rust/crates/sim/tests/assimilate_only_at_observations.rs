@@ -100,6 +100,7 @@ fn model_shell(name: &str, compartments: &[&str], transitions: Vec<Transition>,
                init: &[(&str, f64)], t_end: f64) -> Arc<CompiledModel> {
     let m = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: name.into(),
         version: "0.3".into(),

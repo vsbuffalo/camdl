@@ -602,6 +602,7 @@
 %token COLUMNS EMIT_SCHEDULE COVERS
 %token QUANTITIES   (* proposal 2026-06-25: generated quantities *)
 %token CONTRASTS   (* counterfactual contrasts, proposal 2026-06-25 *)
+%token REPARAMETERIZATIONS REPLACES COORDINATES TO_MODEL FROM_MODEL   (* fit reparameterizations *)
 %token REACTIVE_INTERVENTIONS WHEN ACTION   (* gh#204 *)
 %token VIA   (* staged-residence dwell-law clause (2026-06-26 §3) *)
 %token PIPE
@@ -672,6 +673,8 @@ declaration:
       { DQuantities qs }
   | CONTRASTS LBRACE cs = contrast_list RBRACE
       { DContrasts cs }
+  | REPARAMETERIZATIONS LBRACE rps = list(reparam_decl) RBRACE
+      { DReparameterizations rps }
   | INTERVENTIONS LBRACE ivs = intervention_list RBRACE
       { DInterventions ivs }
   | EVENTS LBRACE evs = intervention_list RBRACE
@@ -2178,3 +2181,84 @@ scenario_kv_item:
                 separated by newlines, not commas. Write each assignment on \
                 its own line, e.g.\n  set = {\n    mu = 0.1\n    nu = 0.2\n  }";
         (k, v) }
+
+(* ── Reparameterizations block ──────────────────────────────────────────── *)
+
+reparam_decl:
+  | d = doc_opt name = IDENT LBRACE sections = list(reparam_section) RBRACE
+      { let replaces   = ref None in
+        let coords     = ref None in
+        let to_model   = ref None in
+        let from_model = ref None in
+        let set_once r label sp ep v =
+          match !r with
+          | None -> r := Some v
+          | Some _ ->
+            Parser_errors.push_error_hint ~sp ~ep ~code:"E131"
+              ~msg:(Printf.sprintf "reparameterization `%s` declares `%s` more than once" name label)
+              ~hint:(Printf.sprintf "each map entry must have exactly one `%s` section" label)
+        in
+        List.iter (function
+          | `Replaces   (vs, sp, ep) -> set_once replaces   "replaces"    sp ep vs
+          | `Coords     (vs, sp, ep) -> set_once coords     "coordinates" sp ep vs
+          | `ToModel    (vs, sp, ep) -> set_once to_model   "to_model"    sp ep vs
+          | `FromModel  (vs, sp, ep) -> set_once from_model "from_model"  sp ep vs
+        ) sections;
+        let require r label =
+          match !r with
+          | Some [] ->
+            Parser_errors.push_error_hint ~sp:$startpos(name) ~ep:$endpos ~code:"E131"
+              ~msg:(Printf.sprintf "reparameterization `%s` has an empty `%s` section" name label)
+              ~hint:(Printf.sprintf "list at least one entry inside `%s`" label);
+            []
+          | Some vs -> vs
+          | None ->
+            Parser_errors.push_error_hint ~sp:$startpos(name) ~ep:$endpos ~code:"E131"
+              ~msg:(Printf.sprintf "reparameterization `%s` is missing required `%s` section" name label)
+              ~hint:"each map entry must declare `replaces = [...]`, `coordinates { ... }`, `to_model { ... }`, and `from_model { ... }`";
+            []
+        in
+        { rp_name       = name;
+          rp_replaces   = require replaces   "replaces";
+          rp_coords     = require coords     "coordinates";
+          rp_to_model   = require to_model   "to_model";
+          rp_from_model = require from_model "from_model";
+          rp_doc        = d;
+          rp_loc        = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos(name);
+          rp_span       = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
+
+reparam_section:
+  | REPLACES EQ LBRACKET ids = separated_list(COMMA, located_ident) RBRACKET
+      { `Replaces (ids, $startpos, $endpos) }
+  | COORDINATES LBRACE cs = list(reparam_coord_sep) RBRACE
+      { `Coords (cs, $startpos, $endpos) }
+  | TO_MODEL LBRACE asgns = list(reparam_assign_sep) RBRACE
+      { `ToModel (asgns, $startpos, $endpos) }
+  | FROM_MODEL LBRACE asgns = list(reparam_assign_sep) RBRACE
+      { `FromModel (asgns, $startpos, $endpos) }
+
+located_ident:
+  | id = IDENT { (id, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
+
+reparam_coord_sep:
+  | c = reparam_coord       { c }
+  | c = reparam_coord COMMA { comma_sep_error ~sp:$startpos ~ep:$endpos "coordinates"; c }
+
+reparam_coord:
+  | d = doc_opt name = IDENT COLON ka = param_type_ann
+      { { mc_name = name;
+          mc_kind = fst ka;
+          mc_dim  = snd ka;
+          mc_doc  = d;
+          mc_loc  = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos;
+          mc_span = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos } }
+
+reparam_assign_sep:
+  | a = reparam_assign       { a }
+  | a = reparam_assign COMMA { comma_sep_error ~sp:$startpos ~ep:$endpos "to_model/from_model"; a }
+
+reparam_assign:
+  | lhs = IDENT EQ rhs = expr
+      { { ma_lhs = lhs;
+          ma_rhs = rhs;
+          ma_loc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }

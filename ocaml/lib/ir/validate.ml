@@ -113,6 +113,10 @@ type error =
           output cardinality/order, component uniqueness/consumers, external-table
           nominal axis identity, metadata consistency, or disallowed transitive
           dependencies. *)
+  | MalformedReparameterization of string * string
+      (** [E537]: (map_name, what is wrong) for a {!reparameterization}
+          violating arity, target/coordinate uniqueness, scope bounds,
+          constant references, or Jacobian/second-derivative matrix shapes. *)
   | NonFiniteConstant of expr * float * site
       (** [E520]: a sub-expression made only of literals whose value is NaN or
           infinite, such as [(0 - 8) ^ 0.5], with that value. The innermost
@@ -162,6 +166,8 @@ let error_to_string = function
     Printf.sprintf "schedule of '%s' %s" iv what
   | MalformedNoiseProcess (proc, what) ->
     Printf.sprintf "noise process '%s' %s" proc what
+  | MalformedReparameterization (rp, what) ->
+    Printf.sprintf "reparameterization '%s' %s" rp what
   | NonFiniteConstant (_, v, _) ->
     Printf.sprintf "a sub-expression of literals evaluates to %F" v
 
@@ -860,6 +866,114 @@ let validate (m : model) : (unit, error list) result =
   List.iter (fun (q : quantity) ->
     List.iter (check_finite ~site:(InQuantity q.q_name) errors) (quantity_exprs q)
   ) m.quantities;
+
+  (* Reparameterizations: structural & scope checks (mirrors rust/crates/ir/src/validate.rs). *)
+  let seen_reparams = Hashtbl.create (List.length m.reparameterizations) in
+  List.iter (fun (rp : reparameterization) ->
+    let bad msg = errors := MalformedReparameterization (rp.rp_name, msg) :: !errors in
+    if Hashtbl.mem seen_reparams rp.rp_name then
+      bad "is declared more than once"
+    else
+      Hashtbl.replace seen_reparams rp.rp_name ();
+    if SS.mem rp.rp_name params then
+      bad "has the same name as a model parameter";
+    let k = List.length rp.rp_targets in
+    if k = 0 then bad "lists no target parameters";
+    if List.length rp.rp_coordinates <> k then
+      bad (Printf.sprintf "has %d coordinates for %d targets" (List.length rp.rp_coordinates) k);
+    let seen_targets = Hashtbl.create k in
+    List.iter (fun t ->
+      if not (SS.mem t params) then
+        bad (Printf.sprintf "targets unknown parameter '%s'" t);
+      if Hashtbl.mem seen_targets t then
+        bad (Printf.sprintf "targets parameter '%s' more than once" t)
+      else Hashtbl.replace seen_targets t ()
+    ) rp.rp_targets;
+    let seen_coords = Hashtbl.create k in
+    List.iteri (fun idx (c : map_coordinate) ->
+      if c.mc_local_id <> idx then
+        bad (Printf.sprintf "coordinate '%s' has local_id %d (expected %d)" c.mc_name c.mc_local_id idx);
+      if Hashtbl.mem seen_coords c.mc_name then
+        bad (Printf.sprintf "declares coordinate '%s' more than once" c.mc_name)
+      else Hashtbl.replace seen_coords c.mc_name ();
+      if SS.mem c.mc_name params || SS.mem c.mc_name comp_names || SS.mem c.mc_name constants
+         || SS.mem c.mc_name tables || SS.mem c.mc_name tfs || SS.mem c.mc_name noise_set then
+        bad (Printf.sprintf "coordinate '%s' collides with an existing model name" c.mc_name)
+    ) rp.rp_coordinates;
+    let rec check_map_expr ~where ~max_shared (e : map_expr) =
+      match e with
+      | MConst v ->
+        if not (Float.is_finite v) then
+          bad (Printf.sprintf "%s contains non-finite constant %F" where v)
+      | MVar i ->
+        if i < 0 || i >= k then
+          bad (Printf.sprintf "%s references out-of-range local variable %d (arity %d)" where i k)
+      | MShared i ->
+        if i < 0 || i >= max_shared then
+          bad (Printf.sprintf "%s references out-of-range or forward shared slot %d (limit %d)" where i max_shared)
+      | MConstRef c ->
+        if not (SS.mem c constants) then
+          bad (Printf.sprintf "%s references unknown model constant '%s'" where c)
+      | MBinOp { left; right; _ } ->
+        check_map_expr ~where ~max_shared left;
+        check_map_expr ~where ~max_shared right
+      | MUnOp { arg; _ } -> check_map_expr ~where ~max_shared arg
+      | MCond { pred; then_; else_ } ->
+        check_map_expr ~where ~max_shared pred;
+        check_map_expr ~where ~max_shared then_;
+        check_map_expr ~where ~max_shared else_
+    in
+    let n_to_shared = List.length rp.rp_to_model_shared in
+    List.iteri (fun i e ->
+      check_map_expr ~where:(Printf.sprintf "to_model_shared[%d]" i) ~max_shared:i e)
+      rp.rp_to_model_shared;
+    let n_from_shared = List.length rp.rp_from_model_shared in
+    List.iteri (fun i e ->
+      check_map_expr ~where:(Printf.sprintf "from_model_shared[%d]" i) ~max_shared:i e)
+      rp.rp_from_model_shared;
+    if List.length rp.rp_to_model <> k then
+      bad (Printf.sprintf "has %d to_model expressions for %d targets" (List.length rp.rp_to_model) k);
+    List.iteri (fun i e ->
+      check_map_expr ~where:(Printf.sprintf "to_model[%d]" i) ~max_shared:n_to_shared e) rp.rp_to_model;
+    if List.length rp.rp_from_model <> k then
+      bad (Printf.sprintf "has %d from_model expressions for %d coordinates" (List.length rp.rp_from_model) k);
+    List.iteri (fun i e ->
+      check_map_expr ~where:(Printf.sprintf "from_model[%d]" i) ~max_shared:n_from_shared e) rp.rp_from_model;
+    if rp.rp_jacobian <> [] then begin
+      if List.length rp.rp_jacobian <> k then
+        bad (Printf.sprintf "jacobian has %d rows (expected %d)" (List.length rp.rp_jacobian) k);
+      List.iteri (fun r row ->
+        if List.length row <> k then
+          bad (Printf.sprintf "jacobian row %d has %d columns (expected %d)" r (List.length row) k);
+        List.iteri (fun c d ->
+          match d with
+          | MZero -> ()
+          | MExpr e ->
+            check_map_expr ~where:(Printf.sprintf "jacobian[%d][%d]" r c) ~max_shared:n_to_shared e) row)
+        rp.rp_jacobian
+    end;
+    let seen_sd = Hashtbl.create (List.length rp.rp_second_derivatives) in
+    List.iter (fun (sd : map_second_deriv) ->
+      if sd.msd_row < 0 || sd.msd_row >= k || sd.msd_col < 0 || sd.msd_col >= k
+         || sd.msd_wrt < 0 || sd.msd_wrt >= k then
+        bad (Printf.sprintf "second_derivative (%d,%d,%d) out of range (arity %d)"
+               sd.msd_row sd.msd_col sd.msd_wrt k);
+      if sd.msd_col > sd.msd_wrt then
+        bad (Printf.sprintf "second_derivative (%d,%d,%d) violates col <= wrt"
+               sd.msd_row sd.msd_col sd.msd_wrt);
+      let key = (sd.msd_row, sd.msd_col, sd.msd_wrt) in
+      if Hashtbl.mem seen_sd key then
+        bad (Printf.sprintf "duplicate second_derivative (%d,%d,%d)"
+               sd.msd_row sd.msd_col sd.msd_wrt)
+      else Hashtbl.replace seen_sd key ();
+      match sd.msd_deriv with
+      | MSDUnsupported _ -> ()
+      | MSDExpr e ->
+        check_map_expr ~where:(Printf.sprintf "second_derivative(%d,%d,%d)"
+                                 sd.msd_row sd.msd_col sd.msd_wrt)
+          ~max_shared:n_to_shared e
+    ) rp.rp_second_derivatives
+  ) m.reparameterizations;
 
   if !errors = [] then Ok ()
   else Error (List.rev !errors)

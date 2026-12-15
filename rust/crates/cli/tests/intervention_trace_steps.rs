@@ -70,6 +70,7 @@ fn trace_model_ir() -> String {
             "kind": "scenario"
           }
         ],
+        "reparameterizations": [],
         "model_structure": null, "balance": null
       }
     }"#

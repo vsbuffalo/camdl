@@ -50,6 +50,7 @@ use sim::{
 fn overdispersed_model(sigma_expr: Expr) -> Model {
     Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "gh517".into(),
         version: "0.3".into(),

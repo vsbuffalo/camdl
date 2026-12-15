@@ -46,6 +46,7 @@ fn death_model(
 ) -> Model {
     Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad,
         name: "gh938_death".into(),
         version: "0.3".into(),

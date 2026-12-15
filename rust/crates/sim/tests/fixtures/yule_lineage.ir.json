@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.54",
+  "ir_version": "0.55",
   "validated_by": "ocaml-compiler-v0.52",
   "model": {
     "name": "yule",
@@ -38,6 +38,7 @@
     "parameters": [
       {"name": "lambda", "value": {"mode": "estimated", "bounds": [0.0, 5.0], "prior": "flat", "transform": "identity"}, "param_kind": "rate", "param_dim": null}
     ],
+    "reparameterizations": [],
     "initial_conditions": { "Y": { "deterministic": { "const": 3.0 } } },
     "output": {
       "times": { "regular": { "start": 0.0, "step": 1.0 } },

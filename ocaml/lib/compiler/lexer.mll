@@ -125,6 +125,11 @@
       "columns",       COLUMNS;
       "emit_schedule", EMIT_SCHEDULE;
       "covers",        COVERS;
+      "reparameterizations", REPARAMETERIZATIONS;
+      "replaces",      REPLACES;
+      "coordinates",   COORDINATES;
+      "to_model",      TO_MODEL;
+      "from_model",    FROM_MODEL;
     ];
     t
 

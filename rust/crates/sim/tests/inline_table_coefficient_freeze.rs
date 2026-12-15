@@ -42,6 +42,7 @@ fn table_lookup(table: &str, index: f64) -> Expr {
 fn decay_model() -> Model {
     Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "table_decay".into(),
         version: "0.3".into(),

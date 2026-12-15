@@ -29,6 +29,7 @@ use sim::{
 fn overdispersed_model(sigma_expr: Expr, bindings: Vec<Binding>) -> Model {
     Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "od_binding".into(),
         version: "0.3".into(),

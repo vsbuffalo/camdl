@@ -76,6 +76,7 @@ fn death_model(event_times: Option<Vec<f64>>) -> CompiledModel {
     };
     let model = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "death_event_guard".into(),
         version: "0.3".into(),

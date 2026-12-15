@@ -162,13 +162,52 @@ let parse_model (parse_diags : Diagnostics.t) ~(filename : string) (src : string
       ~message:(Printf.sprintf "lex error: %s" msg) ();
     Error ()
   | Parser.Error ->
+    let sp = lexbuf.Lexing.lex_start_p in
     let pos = lexbuf.Lexing.lex_curr_p in
+    let tok = Lexing.lexeme lexbuf in
+    (* Check whether `sp` lies inside an open `reparameterizations { ... }`
+       block so an ordinary syntax error inside a map block (e.g. a missing `}`
+       after `coordinates {`) reports E001 instead of the E130 migration
+       message. *)
+    let inside_reparam_block (s : string) ~(before : int) : bool =
+      let lb = Lexing.from_string s in
+      let rec loop depth reparam_depth expect_brace =
+        match Lexer.token lb with
+        | Parser.EOF -> reparam_depth <> None
+        | tok ->
+          if lb.Lexing.lex_start_p.Lexing.pos_cnum >= before then
+            reparam_depth <> None
+          else
+            match tok with
+            | Parser.REPARAMETERIZATIONS when depth = 0 ->
+              loop depth reparam_depth true
+            | Parser.LBRACE ->
+              let rd =
+                if expect_brace && reparam_depth = None then Some depth
+                else reparam_depth
+              in
+              loop (depth + 1) rd false
+            | Parser.RBRACE ->
+              let depth' = depth - 1 in
+              let rd = match reparam_depth with
+                | Some d when depth' <= d -> None
+                | x -> x
+              in
+              loop depth' rd false
+            | _ -> loop depth reparam_depth false
+      in
+      try loop 0 None false with Lexer.LexError _ -> false
+    in
+    let new_reparam_kw =
+      List.mem tok ["reparameterizations"; "replaces"; "coordinates"; "to_model"; "from_model"]
+      && not (inside_reparam_block src ~before:sp.Lexing.pos_cnum)
+    in
     (match bare_duration_word_before src ~before:pos with
-     | Some (w, sp, ep) ->
+     | Some (w, bsp, bep) ->
        let plural =
          if w.[String.length w - 1] = 's' then w else w ^ "s" in
        Diagnostics.error parse_diags ~code:"E115"
-         ~loc:(Diagnostics.loc_of_positions ~file:filename sp ep)
+         ~loc:(Diagnostics.loc_of_positions ~file:filename bsp bep)
          ~message:(Printf.sprintf
            "`%s` is not a unit here: camdl writes durations with a \
             leading tick" w)
@@ -177,6 +216,16 @@ let parse_model (parse_diags : Diagnostics.t) ~(filename : string) (src : string
             (The CLI's `--to \"last_obs + 8 weeks\"` takes bare words \
             instead, because a tick is a shell-quoting hazard.)"
            plural plural plural)
+         ()
+     | None when new_reparam_kw ->
+       Diagnostics.error parse_diags ~code:"E130"
+         ~loc:(Diagnostics.loc_of_positions ~file:filename sp pos)
+         ~message:(Printf.sprintf
+           "`%s` is now a reserved keyword (for `reparameterizations { ... }`) \
+            and cannot be used as an identifier" tok)
+         ~hint:(Printf.sprintf
+           "rename `%s` to another identifier (for example `%s_val`) — \
+            see `camdl docs language-changes`" tok tok)
          ()
      | None ->
        Diagnostics.error parse_diags ~code:"E001"
@@ -552,6 +601,13 @@ let diagnose_validate_error ctx (err : Validate.error) : Diagnostics.diagnostic 
             expressions — a bare E526 here means the IR was hand-written or \
             has drifted",
       Expander.noise_loc ctx proc
+    | MalformedReparameterization (rp, what) ->
+      "E537",
+      Printf.sprintf "reparameterization '%s' %s" rp what,
+      Some "a reparameterization must have matching target/coordinate arity, \
+            unique valid targets and coordinates, in-range local variable indices, \
+            and consistent Jacobian and second-derivative shapes",
+      Expander.reparam_loc ctx rp
     | InitLawOnBalanceTarget comp ->
       "E517",
       Printf.sprintf
@@ -619,7 +675,11 @@ let run_dimcheck_full (d : compile_detail)
       | Some (Dimcheck.STable t)       -> Expander.table_loc       d.ctx t
       | Some (Dimcheck.SBalance _)     -> Expander.balance_loc     d.ctx
       | Some (Dimcheck.SNoiseDriver n) -> Expander.noise_loc       d.ctx n
+      | Some (Dimcheck.SReparam r)     -> Expander.reparam_loc     d.ctx r
       | Some (Dimcheck.SBinding _) | None -> Diagnostics.no_loc
+    in
+    let reparam_sites =
+      if d.ctx.reparam_dim_sites = [] then None else Some d.ctx.reparam_dim_sites
     in
     let result =
       Dimcheck.check_model ~prior_args:(Expander.prior_sources d.ctx)
@@ -627,6 +687,7 @@ let run_dimcheck_full (d : compile_detail)
         ~table_dims:(Expander.table_unit_dims d.ctx)
         ~typed_lets:(Expander.typed_let_uses d.ctx)
         ~defines:(Expander.define_dims d.ctx)
+        ?reparam_sites
         ~transition_sources:(Expander.lowered_sources d.ctx) d.model in
     let diags =
       List.map (fun (dc : Dimcheck.diagnostic) ->
@@ -810,9 +871,40 @@ let run_declared_names (d : compile_detail) : Diagnostics.diagnostic list =
    quantity dimensions and differentiated transitions; [collect_detail]
    discards them and keeps the diagnostics. Both kinds of compile go through
    this function, so they run the same passes and stop at the same points. *)
+let differentiate_reparameterizations (d : compile_detail)
+    : Ir.reparameterization list * Diagnostics.diagnostic list =
+  let diags = ref [] in
+  let rps =
+    Passtime.time "autodiff-reparam" (fun () ->
+      List.map (fun (rp : Ir.reparameterization) ->
+        match Autodiff.differentiate_reparameterization rp with
+        | Ok rp' -> rp'
+        | Error (out_idx, coord_idx, reason) ->
+          let target =
+            Option.value ~default:(Printf.sprintf "#%d" out_idx)
+              (List.nth_opt rp.rp_targets out_idx) in
+          let coord =
+            match List.nth_opt rp.rp_coordinates coord_idx with
+            | Some c -> c.mc_name
+            | None -> Printf.sprintf "#%d" coord_idx in
+          diags := Diagnostics.mk_error
+            ~code:"E536"
+            ~loc:(Expander.reparam_to_model_loc d.ctx rp.rp_name target)
+            ~message:(Printf.sprintf
+              "reparameterization `%s`: cannot differentiate `to_model` output `%s` \
+               with respect to coordinate `%s`: %s"
+              rp.rp_name target coord reason)
+            ~hint:"rewrite `to_model` using smooth arithmetic (+, -, *, /, ^) and \
+                   smooth elementary functions (exp, log, sqrt, sin, cos, tanh)"
+            () :: !diags;
+          rp) d.model.Ir.reparameterizations)
+  in
+  (rps, List.rev !diags)
+
 let run_analysis (d : compile_detail)
     : (((string * (string * string) list) * (int * int)) list
-       * Ir.transition list) option =
+       * Ir.transition list
+       * Ir.reparameterization list) option =
   let emit_all = List.iter (Diagnostics.emit d.ctx.diags) in
   let vdiags = Passtime.time "validate" (fun () -> run_validate d) in
   emit_all vdiags;
@@ -826,10 +918,12 @@ let run_analysis (d : compile_detail)
     else begin
       let (transitions, gdiags) = differentiate_transitions d in
       emit_all gdiags;
+      let (reparameterizations, rdiags) = differentiate_reparameterizations d in
+      emit_all rdiags;
       if Diagnostics.has_errors d.ctx.diags then None
       else begin
         emit_all (Passtime.time "declared-names" (fun () -> run_declared_names d));
-        Some (qdims, transitions)
+        Some (qdims, transitions, reparameterizations)
       end
     end
   end
@@ -843,7 +937,7 @@ let run_analysis (d : compile_detail)
 let finish_compile (d : compile_detail) : (Ir.model, string) result =
   match run_analysis d with
   | None -> Error (Diagnostics.render d.ctx.diags d.source)
-  | Some (qdims, transitions) ->
+  | Some (qdims, transitions, reparameterizations) ->
     (* The warnings, infos and lints of a compile that succeeds are rendered
        here and nowhere else; on failure they were rendered with the errors
        above. *)
@@ -940,6 +1034,7 @@ let finish_compile (d : compile_detail) : (Ir.model, string) result =
        be written before them. *)
     let m = annotate_quantity_dims qdims
               { d.model with Ir.transitions = transitions;
+                             Ir.reparameterizations;
                              Ir.noise_processes;
                              Ir.observations = observations;
                              Ir.interventions;

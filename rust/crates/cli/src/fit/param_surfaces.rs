@@ -146,6 +146,8 @@ pub fn param_surfaces(model: &ir::Model) -> Classification {
         parameters: _,
         // Constant values; `ConstRef` reads no parameter.
         constants: _,
+        // Declared fit reparameterizations; never read by the simulator.
+        reparameterizations: _,
         // Read through `BindingRef` and `PerEvalRef` nodes.
         bindings,
         per_eval_bindings,

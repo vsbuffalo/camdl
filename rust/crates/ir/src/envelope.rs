@@ -107,6 +107,8 @@ pub struct ModelDocs {
     pub quantities: BTreeMap<String, DocBlock>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub noise: BTreeMap<String, DocBlock>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reparameterizations: BTreeMap<String, DocBlock>,
 }
 
 impl ModelDocs {
@@ -120,6 +122,7 @@ impl ModelDocs {
             && self.dimensions.is_empty()
             && self.quantities.is_empty()
             && self.noise.is_empty()
+            && self.reparameterizations.is_empty()
     }
 }
 

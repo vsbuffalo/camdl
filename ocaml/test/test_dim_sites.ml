@@ -24,13 +24,13 @@ let expr_keys = [
   "const"; "param"; "const_ref"; "pop"; "pop_sum"; "reduce"; "binding_ref";
   "per_eval_ref"; "time"; "dt"; "projected"; "obs_column_ref"; "obs_anchor";
   "forcing_basis"; "bin_op"; "un_op"; "cond"; "time_func"; "table_lookup";
-  "unchecked_dim"; "unit_literal";
+  "unchecked_dim"; "unit_literal"; "var";
 ]
 
 let exempt_keys = [
   "rate_grad"; "rate_state_grad"; "sigma_sq_grad"; "grad"; "proj_grad";
   "ic_grad"; "projection_state_grad"; "per_eval_bindings"; "lineage";
-  "lets";
+  "lets"; "jacobian"; "second_derivatives";
 ]
 
 (* The leaves without payload are written with a null value; a reducer such
@@ -65,7 +65,9 @@ let site_json (s : Dim_sites.site) =
   Yojson.Safe.to_string (match s.expr with
     | Dim_sites.E e -> Serde.expr_to_json e
     | Scalar se -> Serde.scalar_expr_to_json se
-    | Contrast ce -> Serde.contrast_expr_to_json ce)
+    | Contrast ce -> Serde.contrast_expr_to_json ce
+    | MapExpr { expr; _ } -> Serde.map_expr_to_json expr
+    | MapSource { expr; _ } -> Serde.expr_to_json expr)
 
 (* The nodes no site accounts for, counting multiplicity. *)
 let uncovered (m : Ir.model) =

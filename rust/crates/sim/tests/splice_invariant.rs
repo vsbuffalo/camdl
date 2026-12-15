@@ -103,6 +103,7 @@ fn sir_model_at(
 
     let model = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "sir_splice".into(),
         version: "0.3".into(),

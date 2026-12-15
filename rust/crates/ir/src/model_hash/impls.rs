@@ -1712,7 +1712,13 @@ impl HashFields for Model {
             name: _,
             version, time_unit, description, origin, origin_rata_die,
             compartments, transitions, noise_processes, ode_equations, time_functions, tables,
-            interventions, observations, parameters, constants, bindings,
+            interventions, observations, parameters, constants,
+            // Declared fit reparameterizations are not part of the scientific
+            // model's identity: adding, removing, or editing an unselected map
+            // leaves the scientific model unchanged. Selected maps enter the
+            // fit method's identity in `fit_store`.
+            reparameterizations: _,
+            bindings,
             // Not hashed as a list; see below, at `bindings`.
             per_eval_bindings: _,
             initial_conditions, ic_grad: _, output, simulation, presets,

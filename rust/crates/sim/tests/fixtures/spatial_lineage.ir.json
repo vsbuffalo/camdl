@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.54",
+  "ir_version": "0.55",
   "validated_by": "ocaml-compiler-v0.52",
   "model": {
     "name": "spatial_lineage",
@@ -707,6 +707,7 @@
         "param_dim": null
       }
     ],
+    "reparameterizations": [],
     "initial_conditions": {
       "S_a": {
         "deterministic": {

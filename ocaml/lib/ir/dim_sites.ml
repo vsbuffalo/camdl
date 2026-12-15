@@ -92,24 +92,30 @@ type subject =
   | STable       of string   (** A table, for its inline cells. *)
   | SBalance     of string   (** The balance expression, by its target compartment. *)
   | SNoiseDriver of string   (** A shared noise driver, by expanded name. *)
+  | SReparam     of string   (** A reparameterization block, by map name. *)
 
 (** A name whose dimension positions of the model refer to: each key is one
     unknown of the dimension checker's system. *)
 type key =
-  | K_param    of string   (** A parameter or a typed constant. *)
-  | K_table    of string   (** The dimension of a table's cells. *)
-  | K_binding  of string   (** A shared binding. *)
-  | K_stream   of string   (** The dimension of an observation stream's projection, what [projected] reads. *)
-  | K_column   of string * string   (** A column of an observation stream, as (stream, column). *)
-  | K_quantity of string   (** The dimension a generated quantity reports. *)
-  | K_series   of string   (** The series a reduced quantity reduces, by the quantity's name. *)
+  | K_param     of string   (** A parameter or a typed constant. *)
+  | K_table     of string   (** The dimension of a table's cells. *)
+  | K_binding   of string   (** A shared binding. *)
+  | K_stream    of string   (** The dimension of an observation stream's projection, what [projected] reads. *)
+  | K_column    of string * string   (** A column of an observation stream, as (stream, column). *)
+  | K_quantity  of string   (** The dimension a generated quantity reports. *)
+  | K_series    of string   (** The series a reduced quantity reduces, by the quantity's name. *)
+  | K_map_coord of string * string   (** A coordinate of a reparameterization, as (map_name, coord_name). *)
 
 (** The expression at a site, in whichever of the IR's expression languages
     the position uses. *)
 type site_expr =
   | E        of expr               (** A model expression. *)
-  | Scalar   of scalar_expr     (** A derived quantity's body: arithmetic over other quantities and parameters. *)
+  | Scalar   of scalar_expr        (** A derived quantity's body: arithmetic over other quantities and parameters. *)
   | Contrast of contrast_expr      (** A contrast's body: arithmetic over the members of runs. *)
+  | MapExpr  of { expr : map_expr; vars : key list; shared : map_expr array }
+                                   (** A reparameterization [to_model] or [from_model] RHS, with its local [MVar] slot keys and [MShared] bindings. *)
+  | MapSource of { expr : expr; vars : (string * key) list }
+                                   (** A pre-lowered reparameterization RHS from the expander, keeping [UnitLiteral] nodes intact for dimension checking. *)
 
 (** Why a position is not read by the checker. *)
 type exemption =
@@ -542,6 +548,31 @@ let contrast_site acc ({ c_name; c_body } : contrast) =
   add acc ~subject:(SContrast c_name) ~role:(Printf.sprintf "contrast '%s'" c_name)
     ~code:"E297" Free (Contrast c_body)
 
+let reparam_sites acc (rp : reparameterization) =
+  let { rp_name; rp_targets; rp_coordinates; rp_to_model_shared; rp_to_model;
+        rp_from_model_shared; rp_from_model;
+        rp_jacobian = _; rp_second_derivatives = _ } = rp in
+  let coord_keys = List.map (fun (c : map_coordinate) -> K_map_coord (rp_name, c.mc_name)) rp_coordinates in
+  let target_keys = List.map (fun t -> K_param t) rp_targets in
+  let to_shared = Array.of_list rp_to_model_shared in
+  let from_shared = Array.of_list rp_from_model_shared in
+  if List.length rp_targets = List.length rp_to_model then
+    List.iter2 (fun target e ->
+      add acc ~subject:(SReparam rp_name)
+        ~role:(Printf.sprintf "reparameterization '%s' to_model '%s'" rp_name target)
+        ~code:"E397" ~literals:Literals_dimensionless
+        (Equals (K_param target))
+        (MapExpr { expr = e; vars = coord_keys; shared = to_shared })
+    ) rp_targets rp_to_model;
+  if List.length rp_coordinates = List.length rp_from_model then
+    List.iter2 (fun (c : map_coordinate) e ->
+      add acc ~subject:(SReparam rp_name)
+        ~role:(Printf.sprintf "reparameterization '%s' from_model '%s'" rp_name c.mc_name)
+        ~code:"E397" ~literals:Literals_dimensionless
+        (Equals (K_map_coord (rp_name, c.mc_name)))
+        (MapExpr { expr = e; vars = target_keys; shared = from_shared })
+    ) rp_coordinates rp_from_model
+
 let sites (m : model) : site list =
   let { name = _; version = _; time_unit = _; description = _; origin = _;
         origin_rata_die = _; compartments = _; doc_index = _;
@@ -554,7 +585,7 @@ let sites (m : model) : site list =
         lets = _;                 (* a let is checked at its use sites; a
                                      `--define` arrives as its own site *)
         transitions; noise_processes; ode_equations; time_functions; tables; interventions;
-        observations; parameters; bindings; initial_conditions; balance;
+        observations; parameters; reparameterizations; bindings; initial_conditions; balance;
         quantities; contrasts } = m in
   let acc = { out = [] } in
   (* The order of the sites is the one the module documentation gives and
@@ -573,6 +604,7 @@ let sites (m : model) : site list =
   List.iter (parameter_sites acc) parameters;
   List.iter (init_sites acc) initial_conditions;
   Option.iter (balance_site acc) balance;
+  List.iter (reparam_sites acc) reparameterizations;
   List.iter (quantity_sites acc) quantities;
   List.iter (contrast_site acc) contrasts;
   List.rev acc.out

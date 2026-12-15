@@ -215,6 +215,7 @@ type subject = Dim_sites.subject =
   | STable       of string
   | SBalance     of string
   | SNoiseDriver of string
+  | SReparam     of string
 
 type diagnostic = {
   severity : severity;
@@ -449,7 +450,15 @@ let declare_model st ~constant_dims ~table_dims (m : model) =
       | RoleValue k ->
         Option.iter (declare st (Dim_sites.K_column (o.name, c.col_name))) (kind_dim k)
       | RoleTime | RoleWindowStart | RoleWindowStop | RoleDim _ -> ()) o.columns)
-    m.observations
+    m.observations;
+  List.iter (fun (rp : reparameterization) ->
+    List.iter (fun (c : map_coordinate) ->
+      let key = Dim_sites.K_map_coord (rp.rp_name, c.mc_name) in
+      ignore (var_of st key);
+      match c.mc_dimension, kind_dim c.mc_kind with
+      | Some (dp, dt), _ -> declare st key (make dp dt)
+      | None, Some v -> declare st key v
+      | None, None -> ()) rp.rp_coordinates) m.reparameterizations
 
 (* A quantity reports a reduction of its series: the value keeps the series'
    dimension, a count of snapshots is a pure number, a time is T, an integral
@@ -594,9 +603,9 @@ let literal_text (e : expr) =
 
 (* [term]: [e] is an entire additive term of the site's expression, where a
    literal takes the position's dimension under [Whole_terms]. *)
-let rec gen st ~(site : Dim_sites.site) ?(term = false) (e : expr) : value =
+let rec gen st ~(site : Dim_sites.site) ?(local_vars = []) ?(term = false) (e : expr) : value =
   let what = site.role in
-  let g = gen st ~site in
+  let g = gen st ~site ~local_vars in
   match e with
   | Const 0.0 -> Any
   (* Arithmetic of literals is a number written as arithmetic: as a whole term
@@ -612,7 +621,13 @@ let rec gen st ~(site : Dim_sites.site) ?(term = false) (e : expr) : value =
     binop st ~site:(Some site) ~code:"E302" ~what op
       ~literals:(literal_text left, literal_text right) l r
   | UnOp { op = Neg; arg } -> g ~term arg
-  | Param n | ConstRef n ->
+  | Param n ->
+    (match List.assoc_opt n local_vars with
+     | Some key -> F (var_form (var_of st key))
+     | None ->
+       Hashtbl.replace st.used n ();
+       F (var_form (var_of st (Dim_sites.K_param n))))
+  | ConstRef n ->
     Hashtbl.replace st.used n ();
     F (var_form (var_of st (Dim_sites.K_param n)))
   | Pop _ | PopSum _ -> F (const_form population)
@@ -689,6 +704,61 @@ let rec gen_contrast st ~(site : Dim_sites.site) (ce : contrast_expr) : value =
        binop st ~site:(Some site) ~code:"E297" ~what:site.role op l r
      | Pow | Mod | Min | Max | Eq | Neq | Lt | Gt | Le | Ge -> F (var_form (fresh st)))
 
+let rec static_map_value st (shared : map_expr array) (e : map_expr) : float option =
+  let sv = static_map_value st shared in
+  match e with
+  | MConst v -> Some v
+  | MConstRef c -> Hashtbl.find_opt st.constants c
+  | MShared i ->
+    if i >= 0 && i < Array.length shared then sv shared.(i) else None
+  | MUnOp { op = Neg; arg } -> Option.map Float.neg (sv arg)
+  | MUnOp _ -> None
+  | MBinOp { op; left; right } ->
+    (match sv left, sv right, op with
+     | Some a, Some b, Add -> Some (a +. b)
+     | Some a, Some b, Sub -> Some (a -. b)
+     | Some a, Some b, Mul -> Some (a *. b)
+     | Some a, Some b, Div -> Some (a /. b)
+     | _ -> None)
+  | MVar _ | MCond _ -> None
+
+let gen_map_expr st ~(site : Dim_sites.site) ~(vars : Dim_sites.key list) ~(shared : map_expr array) (me : map_expr) : value =
+  let memo : (int, value) Hashtbl.t = Hashtbl.create (Array.length shared) in
+  let rec g (e : map_expr) : value =
+    match e with
+    | MConst 0.0 -> Any
+    | MConst _ -> F (const_form dimensionless)
+    | MVar i ->
+      (match List.nth_opt vars i with
+       | Some key ->
+         (match key with Dim_sites.K_param n -> Hashtbl.replace st.used n () | _ -> ());
+         F (var_form (var_of st key))
+       | None -> F (var_form (fresh st)))
+    | MShared i ->
+      (match Hashtbl.find_opt memo i with
+       | Some v -> v
+       | None ->
+         let v =
+           if i >= 0 && i < Array.length shared then g shared.(i)
+           else F (var_form (fresh st))
+         in
+         Hashtbl.replace memo i v;
+         v)
+    | MConstRef c ->
+      Hashtbl.replace st.used c ();
+      F (var_form (var_of st (Dim_sites.K_param c)))
+    | MUnOp { op; arg } -> unop st ~site:(Some site) ~what:site.role op (g arg)
+    | MBinOp { op; left; right } ->
+      let exponent = static_map_value st shared right in
+      binop st ~site:(Some site) ~code:"E302" ~what:site.role op ?exponent (g left) (g right)
+    | MCond { pred; then_; else_ } ->
+      ignore (g pred);
+      let t = g then_ and f = g else_ in
+      equate st ~site:(Some site) ~code:"E302" ~op:"the branches of a conditional" t f;
+      (match t with Any -> f | F _ -> t)
+  in
+  g me
+
 (* One site: its expression's equations, then its obligation. *)
 let add_site st (s : Dim_sites.site) =
   match s.obligation, s.strength with
@@ -699,6 +769,8 @@ let add_site st (s : Dim_sites.site) =
       | Dim_sites.E e -> gen st ~site:s ~term:true e
       | Scalar se -> gen_scalar st ~site:s se
       | Contrast ce -> gen_contrast st ~site:s ce
+      | MapExpr { expr; vars; shared } -> gen_map_expr st ~site:s ~vars ~shared expr
+      | MapSource { expr; vars } -> gen st ~site:s ~local_vars:vars ~term:false expr
     in
     (match v, s.obligation with
     | Any, _ | _, (Free | Exempt _) -> ()
@@ -1070,11 +1142,11 @@ let as_written (sources : (string, transition_source) Hashtbl.t) (s : Dim_sites.
      | None -> s)
   | Some (SOde _ | SObservation _ | SBinding _ | SContrast _ | SInit _ | SParameter _
          | SQuantity _ | SIntervention _ | SLet _ | SForcing _ | STable _ | SBalance _
-         | SNoiseDriver _)
+         | SNoiseDriver _ | SReparam _)
   | None -> s
 
 let check_model_exn ?prior_args ~constant_dims ~table_dims ~typed_lets ~defines
-    ~transition_sources (m : model) : result =
+    ?reparam_sites ~transition_sources (m : model) : result =
   let constants = Hashtbl.create 16 in
   List.iter (fun (c : constant) -> Hashtbl.replace constants c.c_name c.c_value) m.constants;
   let st = { constants; used = Hashtbl.create 64; t_only = false; t_only_eqs = Hashtbl.create 16; next_var = 0; keys = Hashtbl.create 256; declared = []; structure = [];
@@ -1084,7 +1156,15 @@ let check_model_exn ?prior_args ~constant_dims ~table_dims ~typed_lets ~defines
   declare_quantities st m;
   let by_name = Hashtbl.create 64 in
   List.iter (fun (n, src) -> Hashtbl.replace by_name n src) transition_sources;
-  let sites = List.map (as_written by_name) (Dim_sites.sites m) in
+  let raw_sites = Dim_sites.sites m in
+  let raw_sites = match reparam_sites with
+    | None -> raw_sites
+    | Some rs ->
+      List.filter (fun (s : Dim_sites.site) ->
+        match s.subject with Some (SReparam _) -> false | _ -> true) raw_sites
+      @ rs
+  in
+  let sites = List.map (as_written by_name) raw_sites in
   let sources = Hashtbl.create 16 in
   List.iter (fun (_, (src : transition_source)) -> Hashtbl.replace sources src.member src)
     transition_sources;
@@ -1164,9 +1244,9 @@ let check_model_exn ?prior_args ~constant_dims ~table_dims ~typed_lets ~defines
    ...) is reported, never wrapped: the guarantee the solver keeps holds through
    equation generation too. *)
 let check_model ?prior_args ?(constant_dims = []) ?(table_dims = []) ?(typed_lets = [])
-    ?(defines = []) ?(transition_sources = []) (m : model) : result =
+    ?(defines = []) ?reparam_sites ?(transition_sources = []) (m : model) : result =
   try check_model_exn ?prior_args ~constant_dims ~table_dims ~typed_lets ~defines
-        ~transition_sources m
+        ?reparam_sites ~transition_sources m
   with Dim_solve.Overflow msg ->
     { diagnostics = [ { severity = Error; code = "E319"; subject = None;
                         message = "a dimension exponent in this model is too large to represent";

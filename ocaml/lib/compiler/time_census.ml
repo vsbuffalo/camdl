@@ -563,6 +563,10 @@ let decl_found ~instant_params (d : declaration) : found =
   | DContrasts cs ->
     cat (List.map (fun { cd_name = _; cd_body; cd_doc = _; cd_loc = _; cd_span = _ } ->
       in_exprs [cd_body]) cs)
+  | DReparameterizations rps ->
+    cat (List.map (fun (rp : reparam_decl) ->
+      in_exprs (List.map (fun a -> a.ma_rhs) rp.rp_to_model
+                @ List.map (fun a -> a.ma_rhs) rp.rp_from_model)) rps)
 
 let found_of (decls : declaration list) : found =
   let instant_params = instant_param_names decls in

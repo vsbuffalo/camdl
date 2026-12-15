@@ -1461,6 +1461,35 @@ type noise_decl = {
   ndspan     : loc;
 }
 
+(** One coordinate declared inside a [reparameterizations] map entry. *)
+type map_coord_decl = {
+  mc_name : string;
+  mc_kind : param_type;
+  mc_dim  : dim_annotation option;
+  mc_doc  : doc option;
+  mc_loc  : loc;
+  mc_span : loc;
+}
+
+(** One assignment inside [to_model { }] or [from_model { }]. *)
+type map_assign = {
+  ma_lhs : string;
+  ma_rhs : expr;
+  ma_loc : loc;
+}
+
+(** One named map entry inside [reparameterizations { }]. *)
+type reparam_decl = {
+  rp_name       : string;
+  rp_replaces   : (string * loc) list;
+  rp_coords     : map_coord_decl list;
+  rp_to_model   : map_assign list;
+  rp_from_model : map_assign list;
+  rp_doc        : doc option;
+  rp_loc        : loc;
+  rp_span       : loc;
+}
+
 (** One top-level item of a model file. A file parses to a list of these, in
     source order. The expander joins the entries of repeated list blocks
     ([compartments], [parameters], [transitions], ...); [time_unit],
@@ -1506,4 +1535,5 @@ type declaration =
   | DBalance      of balance_decl
   | DQuantities   of quantity_decl list
   | DContrasts    of contrast_decl list
+  | DReparameterizations of reparam_decl list
 

@@ -76,6 +76,7 @@ fn mixed_model_ir() -> String {
             "kind": "scenario"
           }
         ],
+        "reparameterizations": [],
         "model_structure": null, "balance": null
       }
     }"#.replace("__IR_VERSION__", ir::IR_VERSION.trim())

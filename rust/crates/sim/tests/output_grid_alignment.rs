@@ -42,6 +42,7 @@ fn pop(p: &str) -> Expr { Expr::Pop(PopExpr { pop: p.into() }) }
 fn model(t_end: f64, step: f64) -> CompiledModel {
     let m = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "output_grid_alignment".into(),
         version: "0.3".into(),

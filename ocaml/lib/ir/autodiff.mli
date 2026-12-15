@@ -93,3 +93,12 @@ val differentiate_overdispersion :
 val differentiate_noise_processes :
   noise_process list -> string list -> time_function list -> table list ->
   noise_process list
+
+(** Differentiate one reparameterization's [rp_to_model] expressions with
+    respect to its coordinates, filling [rp_jacobian] (full [k x k] matrix of
+    {!Ir.MZero} / {!Ir.MExpr}) and sparse upper-triangular
+    [rp_second_derivatives] ([msd_col <= msd_wrt]). Returns
+    [Error (output_idx, coord_idx, reason)] if any first derivative is
+    unsupported. *)
+val differentiate_reparameterization :
+  reparameterization -> (reparameterization, int * int * string) result

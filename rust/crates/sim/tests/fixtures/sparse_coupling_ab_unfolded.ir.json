@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.54",
+  "ir_version": "0.55",
   "validated_by": "ocaml-compiler-v0.52",
   "model": {
     "name": "sparse_P8",
@@ -5401,6 +5401,7 @@
     "interventions": [],
     "observations": [],
     "parameters": [],
+    "reparameterizations": [],
     "initial_conditions": {
       "S_p0_a0": {
         "deterministic": {

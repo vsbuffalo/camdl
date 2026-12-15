@@ -15,6 +15,7 @@
     "interventions",
     "observations",
     "parameters",
+    "reparameterizations",
     "initial_conditions",
     "output",
     "simulation"
@@ -83,6 +84,12 @@
       "comment": "Model constants: each typed `let` with a constant body (`let omega : rate = 0.01`), evaluated at compile time. Expressions read one through a `const_ref` node. Not parameters: no command can set, estimate, sweep or sample one. Their `#'` prose is in the envelope's docs under `constants`. Omitted when empty.",
       "type": "array",
       "items": { "$ref": "#/definitions/constant" }
+    },
+
+    "reparameterizations": {
+      "comment": "Declared fit parameterizations from `reparameterizations { ... }`. Required field in IR 0.55+ (empty array when none are declared). Excluded from the scientific model hash.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/reparameterization" }
     },
 
     "bindings": {
@@ -2494,6 +2501,168 @@
           "additionalProperties": false
         }
       ]
+    },
+
+    "map_expr": {
+      "description": "Scoped pure expression inside a fit reparameterization.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["const"],
+          "properties": { "const": { "type": "number" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["var"],
+          "properties": { "var": { "type": "integer", "minimum": 0 } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["shared"],
+          "properties": { "shared": { "type": "integer", "minimum": 0 } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["const_ref"],
+          "properties": { "const_ref": { "type": "string" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["un_op"],
+          "properties": {
+            "un_op": {
+              "type": "object",
+              "required": ["op", "arg"],
+              "properties": {
+                "op": { "type": "string", "enum": ["neg", "exp", "log", "sqrt", "abs", "floor", "ceil", "sin", "cos", "tanh"] },
+                "arg": { "$ref": "#/definitions/map_expr" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["bin_op"],
+          "properties": {
+            "bin_op": {
+              "type": "object",
+              "required": ["op", "left", "right"],
+              "properties": {
+                "op": { "type": "string", "enum": ["add", "sub", "mul", "div", "pow", "mod", "min", "max", "eq", "neq", "lt", "gt", "le", "ge"] },
+                "left": { "$ref": "#/definitions/map_expr" },
+                "right": { "$ref": "#/definitions/map_expr" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["cond"],
+          "properties": {
+            "cond": {
+              "type": "object",
+              "required": ["pred", "then", "else"],
+              "properties": {
+                "pred": { "$ref": "#/definitions/map_expr" },
+                "then": { "$ref": "#/definitions/map_expr" },
+                "else": { "$ref": "#/definitions/map_expr" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+
+    "map_coordinate": {
+      "type": "object",
+      "required": ["local_id", "name", "kind"],
+      "properties": {
+        "local_id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "kind": { "type": "string", "enum": ["rate", "probability", "positive", "real", "duration"] },
+        "dimension": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "additionalProperties": false
+    },
+
+    "map_derivative": {
+      "oneOf": [
+        { "type": "string", "enum": ["zero"] },
+        {
+          "type": "object",
+          "required": ["expr"],
+          "properties": { "expr": { "$ref": "#/definitions/map_expr" } },
+          "additionalProperties": false
+        }
+      ]
+    },
+
+    "map_second_deriv": {
+      "type": "object",
+      "required": ["row", "col", "wrt", "deriv"],
+      "properties": {
+        "row": { "type": "integer", "minimum": 0 },
+        "col": { "type": "integer", "minimum": 0 },
+        "wrt": { "type": "integer", "minimum": 0 },
+        "deriv": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["expr"],
+              "properties": { "expr": { "$ref": "#/definitions/map_expr" } },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["unsupported"],
+              "properties": { "unsupported": { "type": "string" } },
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+
+    "reparameterization": {
+      "type": "object",
+      "required": ["name", "targets", "coordinates", "to_model_shared", "to_model", "from_model_shared", "from_model", "jacobian", "second_derivatives"],
+      "properties": {
+        "name": { "type": "string" },
+        "targets": { "type": "array", "items": { "type": "string" } },
+        "coordinates": { "type": "array", "items": { "$ref": "#/definitions/map_coordinate" } },
+        "to_model_shared": { "type": "array", "items": { "$ref": "#/definitions/map_expr" } },
+        "to_model": { "type": "array", "items": { "$ref": "#/definitions/map_expr" } },
+        "from_model_shared": { "type": "array", "items": { "$ref": "#/definitions/map_expr" } },
+        "from_model": { "type": "array", "items": { "$ref": "#/definitions/map_expr" } },
+        "jacobian": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/definitions/map_derivative" }
+          }
+        },
+        "second_derivatives": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/map_second_deriv" }
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

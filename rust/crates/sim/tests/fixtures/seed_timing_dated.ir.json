@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.54",
+  "ir_version": "0.55",
   "validated_by": "ocaml-compiler-v0.52",
   "model": {
     "name": "seed_timing_dated",
@@ -675,6 +675,7 @@
       {"name": "rho", "value": {"mode": "estimated", "bounds": [0.01, 1.0], "prior": "flat", "transform": "identity"}, "param_kind": "probability", "param_dim": null},
       {"name": "k", "value": {"mode": "estimated", "bounds": [0.1, 1000.0], "prior": "flat", "transform": "identity"}, "param_kind": "positive", "param_dim": null}
     ],
+    "reparameterizations": [],
     "initial_conditions": {
       "S": { "deterministic": { "param": "N0" } },
       "I": { "deterministic": { "const": 0.0 } }

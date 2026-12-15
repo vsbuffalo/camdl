@@ -32,6 +32,7 @@ use sim::{
 fn pure_death_model() -> (Arc<CompiledModel>, Vec<f64>) {
     let model = Model {
         constants: vec![],
+        reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "pure_death".into(),
         version: "0.3".into(),

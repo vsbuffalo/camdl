@@ -3718,6 +3718,7 @@ mod hole_scoring_tests {
     fn model() -> Arc<CompiledModel> {
         let m = Model {
             constants: vec![],
+            reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "hole_scoring".into(),
             version: "0.3".into(),

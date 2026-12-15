@@ -34,6 +34,7 @@ pub mod observation;
 pub mod ode_equation;
 pub mod parameter;
 pub mod quantity;
+pub mod reparam;
 pub mod table;
 pub mod time_func;
 pub mod transition;
