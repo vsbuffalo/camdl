@@ -848,6 +848,123 @@ dt_check = { enabled = false }
 }
 
 #[test]
+fn pgas_nuts_reparameterization_runs_end_to_end_and_refuses_boxed_targets() {
+    let dir = tempdir("pgas_nuts_reparam");
+    copy_fixture(&dir);
+
+    let fit_pgas = r#"
+[model]
+camdl = "model.camdl"
+
+[data.observations]
+cases = "cases.tsv"
+
+[estimate]
+d_E = { start = 8.0, prior = { log_normal = { mu = 2.14, sigma = 0.18 } } }
+d_I = { start = 5.0, prior = { log_normal = { mu = 1.61, sigma = 0.30 } } }
+rho = { start = 0.5, prior = { beta = { alpha = 5.0, beta = 5.0 } } }
+
+[fixed]
+R0 = 4.0
+N0 = 100000
+
+[method]
+algorithm = "pgas"
+backend = "chain_binomial"
+chains = 2
+particles = 25
+sweeps = 12
+burn_in = 4
+thin = 1
+starts = "single"
+reparameterizations = ["generation_time"]
+"#;
+    std::fs::write(dir.join("fit_pgas.toml"), fit_pgas).unwrap();
+    let store = dir.join("store_pgas");
+    let out = camdl_cmd(&dir, &store)
+        .args([
+            "fit",
+            "run",
+            "fit_pgas.toml",
+            "--store",
+            store.to_str().unwrap(),
+            "--progress",
+            "none",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "PGAS NUTS reparam fit failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("reparameterizations: [generation_time]"),
+        "expected reparameterizations printout:\n{stderr}"
+    );
+
+    // Boxed target must be refused by PGAS:
+    let fit_pgas_boxed = fit_pgas.replace(
+        "d_E = { start = 8.0, prior = { log_normal = { mu = 2.14, sigma = 0.18 } } }",
+        "d_E = { start = 8.0, bounds = [2.0, 20.0], prior = { log_normal = { mu = 2.14, sigma = 0.18 } } }",
+    );
+    std::fs::write(dir.join("fit_pgas_boxed.toml"), fit_pgas_boxed).unwrap();
+    let store_b = dir.join("store_pgas_boxed");
+    let out_b = camdl_cmd(&dir, &store_b)
+        .args([
+            "fit",
+            "run",
+            "fit_pgas_boxed.toml",
+            "--store",
+            store_b.to_str().unwrap(),
+            "--progress",
+            "none",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out_b.status.success(), "PGAS must refuse boxed target under reparameterization");
+    let stderr_b = String::from_utf8_lossy(&out_b.stderr);
+    assert!(stderr_b.contains("box") || stderr_b.contains("narrower"), "{stderr_b}");
+
+    // Verify `camdl fit summary` reports the active reparameterization selection
+    // and the run record carries per-map validation stats (§4).
+    let run_id = single_run_id(&store);
+    let leaf_dir = single_leaf_dir(&store);
+    let run_inputs_text = std::fs::read_to_string(leaf_dir.join("run_inputs.json"))
+        .expect("run_inputs.json exists");
+    let run_inputs: serde_json::Value = serde_json::from_str(&run_inputs_text).unwrap();
+    let val_arr = run_inputs["reparameterization_validation"]
+        .as_array()
+        .expect("run_inputs.json records reparameterization_validation");
+    assert_eq!(val_arr.len(), 1);
+    assert_eq!(val_arr[0]["map_name"], "generation_time");
+    assert!(val_arr[0]["points_checked"].as_u64().unwrap() >= 26);
+    assert!(val_arr[0]["max_round_trip_err"].as_f64().unwrap() < 1e-9);
+
+    let sum_out = camdl_cmd(&dir, &store)
+        .args(["fit", "summary", &run_id])
+        .output()
+        .unwrap();
+    assert!(
+        sum_out.status.success(),
+        "fit summary failed:\n{}",
+        String::from_utf8_lossy(&sum_out.stderr)
+    );
+    let sum_text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&sum_out.stdout),
+        String::from_utf8_lossy(&sum_out.stderr)
+    );
+    assert!(
+        sum_text.contains("reparameterizations: generation_time"),
+        "expected fit summary to display active reparameterization:\n{sum_text}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn map_listing_order_invariance_and_profile_notice() {
     let dir = tempdir("order_and_profile");
     copy_fixture(&dir);

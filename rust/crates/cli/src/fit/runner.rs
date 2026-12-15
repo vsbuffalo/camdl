@@ -421,6 +421,7 @@ impl FitRunConfig {
     /// PMMH, pfilter) may pass `n_iterations`. The IF2 dispatch site reads
     /// it from `Algorithm::IF2.cooling_target_iters` (default
     /// `CoolingSchedule::POMP_TARGET_ITERS`).
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn build(
         fit: &super::config_v2::Problem,

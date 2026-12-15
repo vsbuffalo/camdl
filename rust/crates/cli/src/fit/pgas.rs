@@ -13,7 +13,7 @@ use sim::inference::{
     if2::EstimatedParam,
     pmmh::Prior,
     prior::Density,
-    pgas::{PGASConfig, ChainResumeState, run_pgas, PGASSweep, PGASTrajectory, PgasEvent, RENEWAL_BINS},
+    pgas::{PGASConfig, ChainResumeState, run_pgas_with_plan, PGASSweep, PGASTrajectory, PgasEvent, RENEWAL_BINS},
     diagnostic::{DiagnosticKind, FrozenSampler},
 };
 use io::trajectories::{
@@ -297,7 +297,7 @@ pub fn run_method(
     // The command's output handle: the checks the run shows are recorded on
     // it, and its findings go to the collector it holds.
     out: &mut crate::out::Out,
-) -> Result<Vec<usize>, String> {
+) -> Result<(Vec<usize>, Vec<sim::inference::reparam::MapValidationStats>), String> {
     let method_name = method.algorithm.method_name();
     let resume = resume_base.is_some();
     let estimate = &fit.estimate;
@@ -314,18 +314,41 @@ pub fn run_method(
         out.say(format_args!("{}", crate::out::paint::stderr().paint(&format!(
             "pgas results already exist in {}. Use --force to re-run or --resume to continue.",
             files.folder().display()), Style::Warn)));
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
 
     let collector = out.collector();
 
     // Build FitRunConfig (reuse existing builder). cooling_target_iters
     // is IF2-specific and never read by PGAS — pass 1 as a harmless value.
-    let config = FitRunConfig::build(
-        fit, Some(&method.algorithm), &super::steps::ResolvedSteps::None,
-        n_chains, n_particles, 1,
-        1.0, 1, seed, false,
+    // PGAS refuses boxed targets and (when NUTS is active) requires second
+    // derivatives of every selected reparameterization's `to_model`.
+    let pgas_caps = if use_nuts {
+        sim::inference::parameter_plan::PlanCapabilities::GRADIENT_SAMPLER
+    } else {
+        sim::inference::parameter_plan::PlanCapabilities::PGAS_MH
+    };
+    let config = FitRunConfig::build_with_reparams(
+        fit,
+        Some(&method.algorithm),
+        &super::steps::ResolvedSteps::None,
+        &method.reparameterizations,
+        pgas_caps,
+        n_chains,
+        n_particles,
+        1,
+        1.0,
+        1,
+        seed,
+        false,
     )?;
+    if !method.reparameterizations.is_empty() {
+        out.say(format_args!(
+            "  reparameterizations: [{}] (active: [{}])",
+            method.reparameterizations.join(", "),
+            config.parameter_plan.active_names().join(", ")
+        ));
+    }
 
     let dt = config.if2_config.dt;
 
@@ -469,10 +492,12 @@ pub fn run_method(
                                 chain));
                         }
                         out.say(format_args!("  chain {}: resuming from sweep {}", chain, state.completed_sweeps));
-                        if let Some(gap) = sim::inference::types::z_restore_gaps(
-                            &state.param_names, &state.transformed, &config.estimated_params)
-                        {
-                            out.say(format_args!("{gap}"));
+                        if !config.parameter_plan.has_joint_blocks() {
+                            if let Some(gap) = sim::inference::types::z_restore_gaps(
+                                &state.param_names, &state.transformed, &config.estimated_params)
+                            {
+                                out.say(format_args!("{gap}"));
+                            }
                         }
                         states.push(Some(state));
                     }
@@ -1078,9 +1103,10 @@ pub fn run_method(
             // A resumed chain's start is its resume state, not a draw.
             let mut start_vec = chain_starts[chain_id].clone();
             let mut attempt = 0usize;
-            let result = loop { match run_pgas(
+            let result = loop { match run_pgas_with_plan(
                 compiled,
                 &config.estimated_params,
+                &config.parameter_plan,
                 &priors,
                 &start_vec,
                 &pgas_config,
@@ -1718,7 +1744,7 @@ pub fn run_method(
     if !any_new_sweeps {
         out.say("\npgas: --resume found all chains at the target sweep \
             count. Nothing to do.");
-        return Ok(boundary);
+        return Ok((boundary, config.parameter_plan.validation_stats().to_vec()));
     }
 
     // Write fit_state.toml with best params
@@ -1930,7 +1956,10 @@ pub fn run_method(
     // is the consumer's cue that the final stats are ready to read.
     heartbeat.done();
 
-    Ok(if resume { boundary } else { Vec::new() })
+    Ok((
+        if resume { boundary } else { Vec::new() },
+        config.parameter_plan.validation_stats().to_vec(),
+    ))
 }
 
 /// What a chain's [`PgasEvent`] says, as the lines `fit run` shows while the

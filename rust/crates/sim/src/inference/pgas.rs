@@ -1156,11 +1156,15 @@ pub struct ChainResumeState {
     /// the base's included, so they continue from here as `total_accepted`
     /// does.
     pub nuts_counts: NutsCounts,
-    /// Estimated parameter names in the same order as `transformed`.
-    /// Used to match z-values to the correct parameters on resume,
-    /// since HashMap iteration order is non-deterministic.
+    /// Estimated parameter (or active coordinate) names in the same order as
+    /// `transformed`. Used to match z-values to the correct parameters on
+    /// resume, since HashMap iteration order is non-deterministic.
     /// When it is empty, `restore_z_values` recomputes every z from `params`.
     pub param_names: Vec<String>,
+    /// Canonical parameter-plan fingerprint (`ParameterPlan::fingerprint()`),
+    /// verified on exact resume so a chain cannot resume under a different
+    /// reparameterization.
+    pub plan_fingerprint: String,
 }
 
 /// A chain's NUTS divergences and sweeps at the tree-depth cap, over the
@@ -3895,10 +3899,58 @@ pub fn run_pgas(
     resume_from: Option<ChainResumeState>,
     config_hash: String,
 ) -> Result<PGASResult, SimError> {
+    let scalar_plan = super::parameter_plan::ParameterPlan::scalar(if2_params);
+    run_pgas_with_plan(
+        model,
+        if2_params,
+        &scalar_plan,
+        priors,
+        base_params,
+        config,
+        observations,
+        obs_model,
+        seed,
+        on_sweep,
+        on_event,
+        resume_from,
+        config_hash,
+    )
+}
+
+/// Run PGAS under `param_plan`. When `param_plan` has no joint blocks, runs
+/// the scalar NUTS/MH path bit-identically; when joint reparameterization
+/// blocks are present, NUTS pulls back the complete-data log-posterior
+/// gradient through `C'(z) ⊙ (J^T a + r) + ∇_z Σ log|C'|` (including second
+/// derivatives of `to_model`) and MH-within-Gibbs proposes in active `z`
+/// coordinates with full joint Jacobian correction.
+#[allow(clippy::too_many_arguments)]
+pub fn run_pgas_with_plan(
+    model: &CompiledModel,
+    if2_params: &[EstimatedParam],
+    param_plan: &super::parameter_plan::ParameterPlan,
+    priors: &[Prior],
+    base_params: &[f64],
+    config: &PGASConfig,
+    observations: &[Observation],
+    obs_model: &super::multi_stream_obs::MultiStreamObsModel,
+    seed: u64,
+    on_sweep: Option<&dyn Fn(usize, &PGASSweep, &PGASTrajectory)>,
+    on_event: Option<&dyn Fn(PgasEvent)>,
+    resume_from: Option<ChainResumeState>,
+    config_hash: String,
+) -> Result<PGASResult, SimError> {
     let say = |e: PgasEvent| if let Some(f) = on_event { f(e) };
     refuse_joint_gamma_in_pgas(model)?;
+    if param_plan.has_boxed_joint_target() {
+        return Err(SimError::Validation(
+            "PGAS does not support reparameterizations whose targets are boxed narrower than their kind's full range".into(),
+        ));
+    }
+    let use_joint = param_plan.has_joint_blocks();
+    let active_names = param_plan.active_names();
     let d = if2_params.len();
     assert_eq!(d, priors.len(), "priors must match if2_params length");
+    assert_eq!(d, param_plan.n_active(), "param_plan active dimension must match if2_params");
 
     // PGAS does not support hierarchical priors. The NUTS gradient for a
     // hierarchical leaf is stubbed to -inf (see
@@ -3970,19 +4022,55 @@ pub fn run_pgas(
     let mut nuts_counts = resume_from.as_ref().map_or(NutsCounts::default(), |s| s.nuts_counts);
 
     if let Some(state) = resume_from {
+        if state.plan_fingerprint != param_plan.fingerprint() {
+            return Err(SimError::Validation(format!(
+                "PGAS exact resume refused: saved reparameterization plan `{}` differs from current plan `{}`",
+                state.plan_fingerprint,
+                param_plan.fingerprint()
+            )));
+        }
         current_params.copy_from_slice(&state.params);
         trajectory = state.trajectory;
         start_sweep = state.completed_sweeps;
         init_source = None;
 
-        current_transformed = restore_z_values(
-            &state.param_names, &state.transformed, if2_params, &current_params,
-        );
+        if use_joint {
+            if state.transformed.len() != d {
+                return Err(SimError::Validation(format!(
+                    "PGAS exact resume refused: saved active state length {} != current {}",
+                    state.transformed.len(),
+                    d
+                )));
+            }
+            current_transformed = state.transformed;
+            match param_plan
+                .decode_model_only(&current_transformed, &mut current_params)
+                .map_err(SimError::Validation)?
+            {
+                super::parameter_plan::DecodeOutcome::Valid(_) => {
+                    param_plan
+                        .check_round_trip(&current_transformed, &current_params)
+                        .map_err(SimError::Validation)?;
+                }
+                super::parameter_plan::DecodeOutcome::OutOfBox { .. } => {
+                    unreachable!("PGAS refuses boxed joint targets at entry")
+                }
+                super::parameter_plan::DecodeOutcome::CoordinateOverflow => {
+                    return Err(SimError::Validation(
+                        "PGAS exact resume refused: restored coordinates saturated float64 bounds".into(),
+                    ));
+                }
+            }
+        } else {
+            current_transformed = restore_z_values(
+                &state.param_names, &state.transformed, if2_params, &current_params,
+            );
 
-        // Enforce bounds on restored params
-        for (i, spec) in if2_params.iter().enumerate() {
-            let clamped = spec.from_transformed(current_transformed[i]);
-            current_params[spec.index] = clamped;
+            // Enforce bounds on restored params
+            for (i, spec) in if2_params.iter().enumerate() {
+                let clamped = spec.from_transformed(current_transformed[i]);
+                current_params[spec.index] = clamped;
+            }
         }
     } else {
         // X₀ comes from an ordinary unconditional SMC pass at θ₀ — the
@@ -4018,9 +4106,13 @@ pub fn run_pgas(
             seconds: init_secs,
         });
         init_source = Some(source);
-        current_transformed = if2_params.iter()
-            .map(|p| p.to_transformed(current_params[p.index]))
-            .collect();
+        current_transformed = if use_joint {
+            param_plan.try_encode(&current_params).map_err(SimError::Validation)?
+        } else {
+            if2_params.iter()
+                .map(|p| p.to_transformed(current_params[p.index]))
+                .collect()
+        };
         start_sweep = 0;
 
         // Sanity check: the trajectory's density at its own params, reported by
@@ -4311,6 +4403,71 @@ pub fn run_pgas(
 
             let log_prob_and_grad = |z: &[f64]| -> (f64, Vec<f64>) {
                 let mut params = chain.params.clone();
+                if use_joint {
+                    let mapped = match param_plan.decode_checked(z, &mut params) {
+                        Ok(super::parameter_plan::DecodeOutcome::Valid(m)) => m,
+                        Ok(super::parameter_plan::DecodeOutcome::CoordinateOverflow) => {
+                            return (f64::NEG_INFINITY, vec![0.0; d]);
+                        }
+                        Ok(super::parameter_plan::DecodeOutcome::OutOfBox { .. }) => {
+                            unreachable!("PGAS refuses boxed joint targets at entry")
+                        }
+                        Err(msg) => {
+                            structural_failure
+                                .borrow_mut()
+                                .get_or_insert(SimError::Validation(msg));
+                            return (f64::NEG_INFINITY, vec![0.0; d]);
+                        }
+                    };
+                    let (ll, ll_grad_theta) = match super::pgas_grad::complete_data_loglik_grad(
+                        model, chain_traj, &params, observations,
+                        config.dt, obs_model,
+                        d, &rate_grads_for_run, &obs_at_substep,
+                        &estimated_to_model,
+                    ) {
+                        Ok(r) => r,
+                        Err(e) if e.is_structural() => {
+                            structural_failure.borrow_mut().get_or_insert(e);
+                            return (f64::NEG_INFINITY, vec![0.0; d]);
+                        }
+                        Err(e) => {
+                            log::debug!("pgas: NUTS gradient evaluation failed at a θ; scoring −∞: {e}");
+                            return (f64::NEG_INFINITY, vec![0.0; d]);
+                        }
+                    };
+
+                    // Accumulate model-scale log-posterior and model-scale gradient
+                    // a = ∇_θ (ℓ(θ) + b(θ)), then pull back through the joint map:
+                    //   g_z = C'(z) ⊙ (J^T a + r) + ∇_z Σ log|C_i'(z_i)|
+                    let mut log_p = ll + mapped.log_det_constraint + mapped.log_det_joint;
+                    let mut grad_theta = ll_grad_theta;
+                    for i in 0..d {
+                        let (prior_val, prior_grad_theta) =
+                            priors[i].log_density_and_grad_theta(params[if2_params[i].index]);
+                        log_p += prior_val;
+                        grad_theta[i] += prior_grad_theta;
+                    }
+                    if !log_p.is_finite() || !grad_theta.iter().all(|g| g.is_finite()) {
+                        return (f64::NEG_INFINITY, vec![0.0; d]);
+                    }
+                    let grad_z = match param_plan.pullback(z, &grad_theta, true) {
+                        Ok(g) if g.iter().all(|x| x.is_finite()) => g,
+                        Ok(g) => {
+                            structural_failure.borrow_mut().get_or_insert(SimError::Validation(
+                                format!("reparameterization pullback produced non-finite gradient: {g:?}"),
+                            ));
+                            return (f64::NEG_INFINITY, vec![0.0; d]);
+                        }
+                        Err(msg) => {
+                            structural_failure
+                                .borrow_mut()
+                                .get_or_insert(SimError::Validation(msg));
+                            return (f64::NEG_INFINITY, vec![0.0; d]);
+                        }
+                    };
+                    return (log_p, grad_z);
+                }
+
                 for (i, spec) in if2_params.iter().enumerate() {
                     params[spec.index] = spec.from_transformed(z[i]);
                 }
@@ -4380,8 +4537,29 @@ pub fn run_pgas(
 
             if result.accepted {
                 chain.transformed.copy_from_slice(&result.params);
-                for (i, spec) in if2_params.iter().enumerate() {
-                    chain.params[spec.index] = spec.from_transformed(chain.transformed[i]);
+                if use_joint {
+                    match param_plan
+                        .decode_model_only(&chain.transformed, &mut chain.params)
+                        .map_err(SimError::Validation)?
+                    {
+                        super::parameter_plan::DecodeOutcome::Valid(_) => {
+                            param_plan
+                                .check_round_trip(&chain.transformed, &chain.params)
+                                .map_err(SimError::Validation)?;
+                        }
+                        super::parameter_plan::DecodeOutcome::OutOfBox { .. } => {
+                            unreachable!("PGAS refuses boxed joint targets at entry")
+                        }
+                        super::parameter_plan::DecodeOutcome::CoordinateOverflow => {
+                            return Err(SimError::Validation(
+                                "PGAS/NUTS accepted coordinates that saturated float64 bounds".into(),
+                            ));
+                        }
+                    }
+                } else {
+                    for (i, spec) in if2_params.iter().enumerate() {
+                        chain.params[spec.index] = spec.from_transformed(chain.transformed[i]);
+                    }
                 }
                 accepted.fill(true);
                 for t in &mut chain.total_accepted { *t += 1; }
@@ -4442,15 +4620,15 @@ pub fn run_pgas(
                             }
                         }
                         chain.nuts_mass = super::nuts::MassMatrix::dense_from_covariance(&cov, d);
-                        let sds = if2_params.iter().enumerate()
-                            .map(|(i, spec)| (spec.name.clone(), (cov[i * d + i]).max(1e-10).sqrt()))
+                        let sds = active_names.iter().enumerate()
+                            .map(|(i, name)| (name.clone(), (cov[i * d + i]).max(1e-10).sqrt()))
                             .collect();
                         let mut correlations = Vec::new();
                         for i in 0..d {
                             for j in (i+1)..d {
                                 let r = cov[i * d + j]
                                     / (cov[i * d + i].max(1e-10).sqrt() * cov[j * d + j].max(1e-10).sqrt());
-                                correlations.push((if2_params[i].name.clone(), if2_params[j].name.clone(), r));
+                                correlations.push((active_names[i].clone(), active_names[j].clone(), r));
                             }
                         }
                         say(PgasEvent::MassMatrix { sweep, sds, correlations: Some(correlations) });
@@ -4460,8 +4638,8 @@ pub fn run_pgas(
                         ).collect();
                         say(PgasEvent::MassMatrix {
                             sweep,
-                            sds: if2_params.iter().enumerate()
-                                .map(|(i, spec)| (spec.name.clone(), variances[i].sqrt()))
+                            sds: active_names.iter().enumerate()
+                                .map(|(i, name)| (name.clone(), variances[i].sqrt()))
                                 .collect(),
                             correlations: None,
                         });
@@ -4475,6 +4653,84 @@ pub fn run_pgas(
             } else if sweep == adapt_end {
                 chain.nuts_step_size = chain.nuts_dual_avg.final_step_size();
                 say(PgasEvent::NutsAdapted { sweep, step_size: chain.nuts_step_size });
+            }
+        } else if use_joint {
+            // MH-within-Gibbs under a joint reparameterization plan: propose
+            // one active coordinate at a time with full joint Jacobian correction.
+            // Any map fault on the current point or a proposal halts the fit.
+            let mut curr_tmp = chain.params.clone();
+            let mut curr_log_det = match param_plan
+                .decode_checked(&chain.transformed, &mut curr_tmp)
+                .map_err(SimError::Validation)?
+            {
+                super::parameter_plan::DecodeOutcome::Valid(m) => {
+                    m.log_det_constraint + m.log_det_joint
+                }
+                super::parameter_plan::DecodeOutcome::OutOfBox { .. } => {
+                    unreachable!("PGAS refuses boxed joint targets at entry")
+                }
+                super::parameter_plan::DecodeOutcome::CoordinateOverflow => {
+                    return Err(SimError::Validation(
+                        "PGAS current state coordinates saturated float64 bounds".into(),
+                    ));
+                }
+            };
+            let mut curr_log_prior: f64 = param_plan
+                .prior_points_at(&chain.transformed, &chain.params)
+                .iter()
+                .zip(priors.iter())
+                .map(|(pt, p)| p.log_density(pt))
+                .sum();
+            for i in 0..d {
+                let mut z_prop = chain.transformed.clone();
+                z_prop[i] += proposal_sd[i] * rng.normal();
+                let mut proposed_params = chain.params.clone();
+                match param_plan
+                    .decode_checked(&z_prop, &mut proposed_params)
+                    .map_err(SimError::Validation)?
+                {
+                    super::parameter_plan::DecodeOutcome::Valid(prop_mapped) => {
+                        let proposed = theta_proposal_score(complete_data_loglik(
+                            model, &chain.trajectory, &proposed_params, observations,
+                            config.dt, obs_model, &obs_at_substep,
+                        ))?;
+                        let prop_log_prior: f64 = param_plan
+                            .prior_points_at(&z_prop, &proposed_params)
+                            .iter()
+                            .zip(priors.iter())
+                            .map(|(pt, p)| p.log_density(pt))
+                            .sum();
+                        let prop_log_det =
+                            prop_mapped.log_det_constraint + prop_mapped.log_det_joint;
+                        let log_alpha = (proposed - chain.log_lik)
+                            + (prop_log_prior - curr_log_prior)
+                            + (prop_log_det - curr_log_det);
+                        if crate::inference::mh_accept(log_alpha, rng.uniform().ln()) {
+                            param_plan
+                                .check_round_trip(&z_prop, &proposed_params)
+                                .map_err(SimError::Validation)?;
+                            chain.params = proposed_params;
+                            chain.transformed = z_prop;
+                            chain.log_lik = proposed;
+                            curr_log_prior = prop_log_prior;
+                            curr_log_det = prop_log_det;
+                            accepted[i] = true;
+                            chain.total_accepted[i] += 1;
+                        }
+                    }
+                    super::parameter_plan::DecodeOutcome::CoordinateOverflow => {
+                        // Extreme proposal saturated float64 bounds — zero density, reject.
+                    }
+                    super::parameter_plan::DecodeOutcome::OutOfBox { .. } => {
+                        unreachable!("PGAS refuses boxed joint targets at entry")
+                    }
+                }
+                if sweep < adapt_end {
+                    let gamma_rm = ADAPT_C / (1.0 + sweep as f64).sqrt();
+                    let acc_indicator = if accepted[i] { 1.0 } else { 0.0 };
+                    chain.log_proposal_sd[i] += gamma_rm * (acc_indicator - TARGET_ACCEPTANCE);
+                    chain.log_proposal_sd[i] = chain.log_proposal_sd[i].clamp(-20.0, 5.0);
+                }
             }
         } else {
             // MH-within-Gibbs: one-at-a-time random walk proposals
@@ -4677,7 +4933,8 @@ pub fn run_pgas(
         completed_sweeps: config.n_sweeps,
         params: chain.params.clone(),
         transformed: chain.transformed.clone(),
-        param_names: if2_params.iter().map(|p| p.name.clone()).collect(),
+        param_names: active_names,
+        plan_fingerprint: param_plan.fingerprint(),
         trajectory: chain.trajectory.clone(),
         mass_matrix: chain.nuts_mass.clone(),
         nuts_step_size: chain.nuts_step_size,

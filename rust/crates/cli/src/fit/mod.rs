@@ -707,18 +707,12 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             reparameterization_validation = run_config.parameter_plan.validation_stats().to_vec();
         }
         Algorithm::PGAS { .. } => {
-            if !method.reparameterizations.is_empty() {
-                abandon_method(
-                    out,
-                    "error: reparameterizations are not yet wired for algorithm = \"pgas\"".into(),
-                );
-            }
             let pgas_opts = pgas::PgasMethodOpts::from_algorithm(&method.algorithm)
                 .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
             // gh#540: no CLI overrides here. Every flag that reaches this
             // method was written into it before its content address was
             // taken, so `from_algorithm` above already carries them.
-            resume_boundary = pgas::run_method(
+            (resume_boundary, reparameterization_validation) = pgas::run_method(
                 sweep_config,
                 method,
                 files,
@@ -732,7 +726,6 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             ).unwrap_or_else(|e| {
                 abandon_method(out, format!("error running pgas: {e}"))
             });
-            reparameterization_validation = Vec::new();
             // Bubble loglik from fit_state.toml written by PGAS runner
             let fs = load_method_result_or_exit(out, method_name, files.folder());
             method_best_loglik = Some(fs.best_loglik);
