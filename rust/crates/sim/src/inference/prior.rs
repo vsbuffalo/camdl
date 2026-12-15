@@ -110,6 +110,19 @@ impl PriorPoint {
             d_ln_one_minus_dz: f64::NAN,
         }
     }
+
+    /// The point at `theta` with natural-scale derivatives (`d/dθ`), used to
+    /// obtain the model-scale prior gradient `∂ log p(θ) / ∂θ` before pulling
+    /// back through a joint reparameterization plan.
+    pub fn natural_with_derivs(theta: f64) -> Self {
+        PriorPoint {
+            theta,
+            ln_theta: theta.ln(),
+            ln_one_minus: (1.0 - theta).ln(),
+            d_ln_theta_dz: 1.0 / theta,
+            d_ln_one_minus_dz: -1.0 / (1.0 - theta),
+        }
+    }
 }
 
 /// Distribution families, and the only implementation of prior
@@ -421,6 +434,12 @@ impl Prior {
             }
         };
         (lp, dlp_dz)
+    }
+
+    /// Model-scale prior log-density and its derivative `∂ log p(θ) / ∂θ` at
+    /// natural parameter value `theta`.
+    pub fn log_density_and_grad_theta(&self, theta: f64) -> (f64, f64) {
+        self.log_density_and_grad_z(&PriorPoint::natural_with_derivs(theta), 1.0)
     }
 
     /// Distribution-family name (for diagnostics / transform-compat errors).
