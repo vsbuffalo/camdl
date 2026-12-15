@@ -358,7 +358,7 @@ nonsingular derivative throughout the interior. This stricter rule simplifies
 gradient evaluation. Equality constraints, dimension reduction and maps with
 several inverse branches need other semantics.
 
-### Proposed grammar
+### Grammar
 
 In the notation of the file-level grammar (language spec §24.1), which gains one
 declaration:
@@ -590,7 +590,10 @@ conditions must hold.
    negligible ($\ll 10^{-9}$) on interior points and prevents spurious halts at
    extreme bounded coordinates (such as a probability coordinate at $|z|\ge 20$,
    where $1-\operatorname{logistic}(z)$ loses mantissa bits), while remaining
-   orders of magnitude below an $O(1)$ wrong-branch error.
+   orders of magnitude below an $O(1)$ wrong-branch error. The $1$ in $1+|c|$ is
+   an absolute rounding scale, for maps that add or subtract values of order
+   one. It costs resolution for a positive coordinate below about $10^{-6}$: at
+   $c=10^{-12}$ the check admits a relative error of about 1.4%.
 5. The compiled Jacobian agrees with central differences. The differences are
    taken in the unconstrained values, where every step is a legal point: a step
    in a coordinate's own value could leave its domain near an end, and a step in

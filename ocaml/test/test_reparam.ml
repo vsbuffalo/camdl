@@ -573,7 +573,7 @@ reparameterizations {
   }
 }
 |});
-  (* Syntax error inside reparameterizations block reports E001, NOT E130 *)
+  (* Syntax error inside reparameterizations block reports E001 and not E130 *)
   compile_err_code "E001" (base {|
 reparameterizations {
   bad {

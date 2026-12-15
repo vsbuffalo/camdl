@@ -316,15 +316,16 @@ simulate { from = 0 'days  to = 10 'days }
         assert_pullback_matches_fd(&plan, &base_model, &free_slots, &z, false, 1e-6, map_name);
     }
 
-    // Mutation test (§6 line 489): a partial-only differentiator emitting row (1/c, 0)
-    // has the SAME determinant (-G/c) but MUST fail entry-by-entry finite-difference validation!
+    // A partial-only differentiator emitting row (1/c, 0) has the same
+    // determinant (-G/c) as the correct Jacobian, so only the entry-by-entry
+    // finite-difference check can refuse it.
     let mut bad_partial = c_dep1.clone();
     bad_partial.jacobian[2] = sim::inference::reparam::CompiledDerivative::Expr(CompiledMapExpr::Const(1.0 / 0.625));
     bad_partial.jacobian[3] = sim::inference::reparam::CompiledDerivative::Zero;
     let mut j_bad = vec![0.0; 4];
     bad_partial.eval_jacobian(&[11.625, 68.0 / 93.0], &mut j_bad);
     let lu_bad = lu_factor(2, &j_bad).unwrap();
-    // Wait: partial-only row (1/c, 0) actually gives det = f*0 - G*(1/c) = -G/c — SAME determinant!
+    // det = f*0 - G*(1/c) = -G/c, equal to the correct determinant.
     assert!((lu_bad.log_abs_det - 18.6_f64.ln()).abs() < 1e-12);
     assert_eq!(lu_bad.det_sign, -1);
     let err = bad_partial.validate_runtime(&[]).expect_err("partial-only Jacobian must fail FD check");

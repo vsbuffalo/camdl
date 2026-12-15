@@ -28,6 +28,13 @@ pub const ROUND_TRIP_PREC_ULPS: f64 = 64.0;
 /// Effective condition-4 round-trip tolerance in unconstrained coordinate `z`,
 /// combining `ROUND_TRIP_TOL * (1 + |z|)` with the float64 rounding floor
 /// `ROUND_TRIP_PREC_ULPS * f64::EPSILON * (1 + |c|) / |C'(z)|`.
+///
+/// The `1` in `1 + |c|` is an absolute rounding scale: a map that adds or
+/// subtracts values of order one returns `c` with absolute error of order
+/// `f64::EPSILON` however small `c` is. The cost is that the check loses
+/// resolution for a positive coordinate below about `1e-6`, where the floor
+/// exceeds `ROUND_TRIP_TOL`; at `c = 1e-12` it admits a relative error of
+/// about 1.4%.
 pub fn round_trip_tol(z: f64, c: f64, c_deriv: f64) -> f64 {
     let base = ROUND_TRIP_TOL * (1.0 + z.abs());
     let prec = if c_deriv.is_finite() && c_deriv.abs() > 0.0 {
