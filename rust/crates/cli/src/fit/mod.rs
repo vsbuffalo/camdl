@@ -453,12 +453,6 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
     let reparameterization_validation: Vec<sim::inference::reparam::MapValidationStats>;
     match &method.algorithm {
         Algorithm::IF2 { backend, chains, particles, iterations, cooling, cooling_target_iters, loglik_eval, gate, dt_check, .. } => {
-            if !method.reparameterizations.is_empty() {
-                abandon_method(
-                    out,
-                    "error: reparameterizations are not yet wired for algorithm = \"if2\"".into(),
-                );
-            }
             // clean_eval comes straight from the `[method]` table — it is part
             // of the run's identity (`If2Identity::loglik_eval`), so it has
             // no CLI override
@@ -831,15 +825,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 // stored in fit_state.toml.dt_check).
                 let nl_dt_check = nl_cfg.dt_check.clone();
 
-                if !method.reparameterizations.is_empty() {
-                    abandon_method(
-                        out,
-                        format!(
-                            "error: reparameterizations are not yet wired for algorithm = \"{method_name}\""
-                        ),
-                    );
-                }
-                nlopt_method::run_method(
+                reparameterization_validation = nlopt_method::run_method(
                     out,
                     sweep_config,
                     method,
@@ -854,7 +840,6 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                     abandon_method(out, format!("error running {method_name}: {e}"),
                     )
                 });
-                reparameterization_validation = Vec::new();
                 // Recorded as every other method's findings are. The
                 // optimiser raises none of the sampler diagnostics, so the
                 // file holds what the run pushed (possibly nothing): an

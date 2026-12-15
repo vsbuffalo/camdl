@@ -308,33 +308,82 @@ pub fn run_if2<P: ProcessModel<State = ParticleState>>(
         seed, None)
 }
 
-/// Each entry's perturbation SD before cooling, in `if2_params` order: its
-/// own for [`If2Step::Single`], its group's for a simplex member. Refuses, as
-/// [`SimError::Validation`], `config.steps` of a length other than
-/// `if2_params`'s, a [`If2Step::SimplexMember`] for an entry no group
-/// contains, and an [`If2Step::Single`] for one a group does, since the group
-/// already perturbs it.
-fn step_sds(if2_params: &[EstimatedParam], config: &IF2Config) -> Result<Vec<f64>, SimError> {
-    if config.steps.len() != if2_params.len() {
+/// Validate `config.steps` against `param_plan` and `config.simplex_groups`,
+/// returning one diagnostic SD before cooling per entry of `if2_params` (in
+/// canonical `if2_params` order).
+///
+/// For scalar-only plans (`!param_plan.has_joint_blocks()`), `config.steps`
+/// is in `if2_params` order and every validation rule matches the original
+/// `step_sds` contract verbatim. For joint-reparameterized plans,
+/// `config.steps` is in `param_plan.active()` order (length `n_active ==
+/// if2_params.len()`), simplex members must be untouched scalars, and each
+/// joint-mapped target's diagnostic SD is the RMS of its block's coordinate SDs.
+fn step_sds_for_plan(
+    if2_params: &[EstimatedParam],
+    param_plan: &super::parameter_plan::ParameterPlan,
+    config: &IF2Config,
+) -> Result<Vec<f64>, SimError> {
+    let n_active = param_plan.n_active();
+    if config.steps.len() != n_active {
         return Err(SimError::Validation(format!(
-            "IF2 has {} steps for {} estimated parameters", config.steps.len(), if2_params.len())));
+            "IF2 has {} steps for {} estimated parameters",
+            config.steps.len(),
+            n_active
+        )));
     }
-    if2_params.iter().zip(&config.steps).map(|(spec, step)| {
-        let group_sd = config.simplex_groups.iter().find_map(|g| {
-            g.indices.iter().position(|&i| i == spec.index).map(|j| g.sds.get(j).copied())
+    let active_names = param_plan.active_names();
+    let scalar_model_idx = param_plan.active_scalar_model_indices();
+    let mut active_sds = Vec::with_capacity(n_active);
+    for (a, step) in config.steps.iter().enumerate() {
+        let group_sd = scalar_model_idx[a].and_then(|midx| {
+            config.simplex_groups.iter().find_map(|g| {
+                g.indices
+                    .iter()
+                    .position(|&i| i == midx)
+                    .map(|j| g.sds.get(j).copied())
+            })
         });
-        match (step, group_sd) {
-            (If2Step::Single(p), None) => Ok(p.sd.get()),
-            (If2Step::SimplexMember, Some(Some(sd))) => Ok(sd.get()),
-            (If2Step::SimplexMember, Some(None)) => Err(SimError::Validation(format!(
-                "IF2: the simplex group containing `{}` has no SD for it", spec.name))),
-            (If2Step::SimplexMember, None) => Err(SimError::Validation(format!(
-                "IF2: `{}` has a simplex member's step, but no simplex group contains it", spec.name))),
-            (If2Step::Single(_), Some(_)) => Err(SimError::Validation(format!(
-                "IF2: `{}` is in a simplex group, which perturbs it, and also has a step of its own",
-                spec.name))),
-        }
-    }).collect()
+        let sd = match (step, group_sd) {
+            (If2Step::Single(p), None) => p.sd.get(),
+            (If2Step::SimplexMember, Some(Some(sd))) => sd.get(),
+            (If2Step::SimplexMember, Some(None)) => {
+                return Err(SimError::Validation(format!(
+                    "IF2: the simplex group containing `{}` has no SD for it",
+                    active_names[a]
+                )));
+            }
+            (If2Step::SimplexMember, None) => {
+                return Err(SimError::Validation(format!(
+                    "IF2: `{}` has a simplex member's step, but no simplex group contains it",
+                    active_names[a]
+                )));
+            }
+            (If2Step::Single(_), Some(_)) => {
+                return Err(SimError::Validation(format!(
+                    "IF2: `{}` is in a simplex group, which perturbs it, and also has a step of its own",
+                    active_names[a]
+                )));
+            }
+        };
+        active_sds.push(sd);
+    }
+
+    if !param_plan.has_joint_blocks() {
+        return Ok(active_sds);
+    }
+    let free_to_active = param_plan.free_to_active_slots();
+    Ok((0..if2_params.len())
+        .map(|fi| {
+            let slots = &free_to_active[fi];
+            if slots.is_empty() {
+                0.0
+            } else {
+                let mean_sq: f64 =
+                    slots.iter().map(|&a| active_sds[a].powi(2)).sum::<f64>() / slots.len() as f64;
+                mean_sq.sqrt()
+            }
+        })
+        .collect())
 }
 
 pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
@@ -346,8 +395,43 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
     seed: u64,
     on_iteration: ProgressCallback,
 ) -> Result<IF2Result, SimError> {
+    let scalar_plan = super::parameter_plan::ParameterPlan::scalar(if2_params);
+    run_if2_with_plan(
+        process,
+        obs_model,
+        base_params,
+        if2_params,
+        &scalar_plan,
+        config,
+        seed,
+        on_iteration,
+    )
+}
+
+/// Run IF2 under `param_plan`. When `param_plan` has no joint blocks, executes
+/// the exact scalar-perturbation path bit-identically; when joint
+/// reparameterization blocks are present, particles perturb in the active
+/// unconstrained `z` coordinates and decode into canonical `model` parameters
+/// with no determinant penalty (IF2 is pure likelihood maximization).
+#[allow(clippy::too_many_arguments)]
+pub fn run_if2_with_plan<P: ProcessModel<State = ParticleState>>(
+    process: &P,
+    obs_model: &(dyn ObservationModel<ParticleState> + Sync),
+    base_params: &[f64],
+    if2_params: &[EstimatedParam],
+    param_plan: &super::parameter_plan::ParameterPlan,
+    config: &IF2Config,
+    seed: u64,
+    on_iteration: ProgressCallback,
+) -> Result<IF2Result, SimError> {
+    if param_plan.has_boxed_joint_target() {
+        return Err(SimError::Validation(
+            "IF2 does not support reparameterizations whose targets are boxed narrower than their kind's full range".into()
+        ));
+    }
+    let use_joint = param_plan.has_joint_blocks();
     // The SD each entry's diagnostics report, before cooling.
-    let diag_sds = step_sds(if2_params, config)?;
+    let diag_sds = step_sds_for_plan(if2_params, param_plan, config)?;
     let n = config.n_particles;
     let n_int = process.n_compartments();
     let n_tr = process.n_transitions();
@@ -447,6 +531,27 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
     // direction and of separate modes; resetting every particle to the swarm
     // mean each iteration would destroy both.
     let mut particle_params: Vec<Vec<f64>> = vec![start_params.clone(); n];
+    // For joint reparameterizations, carry each particle's active unconstrained
+    // coordinates `z` alongside `particle_params` so perturbations act directly
+    // on `z` without redundant `from_model` calls per observation window.
+    let simplex_model_indices: Vec<usize> = config
+        .simplex_groups
+        .iter()
+        .flat_map(|g| g.indices.iter().copied())
+        .collect();
+    let mut particle_z: Vec<Vec<f64>> = if use_joint {
+        let z0 = param_plan
+            .try_encode(&start_params)
+            .map_err(SimError::Validation)?;
+        vec![z0; n]
+    } else {
+        Vec::new()
+    };
+    let mut z_buf: Vec<Vec<f64>> = if use_joint {
+        vec![vec![0.0; param_plan.n_active()]; n]
+    } else {
+        Vec::new()
+    };
     let mut scratches: Vec<P::Scratch> = (0..n)
         .map(|_| process.new_scratch())
         .collect();
@@ -486,14 +591,47 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
             }
 
             // Simplex members are perturbed by their group, above.
-            for i in 0..n {
-                for (spec, step) in if2_params.iter().zip(&config.steps) {
-                    let If2Step::Single(perturbation) = step else { continue };
-                    let current = particle_params[i][spec.index];
-                    let sd = perturbation.sd.get() * cooling_now;
-                    let z = spec.to_transformed(current);
-                    let new_val = spec.from_transformed(z + rngs[i].normal() * sd);
-                    particle_params[i][spec.index] = new_val;
+            if use_joint {
+                for i in 0..n {
+                    for (a, step) in config.steps.iter().enumerate() {
+                        let If2Step::Single(perturbation) = step else { continue };
+                        let sd = perturbation.sd.get() * cooling_now;
+                        particle_z[i][a] += rngs[i].normal() * sd;
+                    }
+                    // Decode into canonical model parameters (no determinant penalty).
+                    // A genuine map fault halts the fit; float64 coordinate saturation
+                    // marks only that particle dead for standard init death handling.
+                    match param_plan
+                        .decode_model_only_skipping(
+                            &particle_z[i],
+                            &mut particle_params[i],
+                            &simplex_model_indices,
+                        )
+                        .map_err(SimError::Validation)?
+                    {
+                        super::parameter_plan::DecodeOutcome::Valid(_) => {}
+                        super::parameter_plan::DecodeOutcome::CoordinateOverflow => {
+                            for spec in if2_params {
+                                if !simplex_model_indices.contains(&spec.index) {
+                                    particle_params[i][spec.index] = f64::NAN;
+                                }
+                            }
+                        }
+                        super::parameter_plan::DecodeOutcome::OutOfBox { .. } => {
+                            unreachable!("IF2 refuses boxed joint targets at entry")
+                        }
+                    }
+                }
+            } else {
+                for i in 0..n {
+                    for (spec, step) in if2_params.iter().zip(&config.steps) {
+                        let If2Step::Single(perturbation) = step else { continue };
+                        let current = particle_params[i][spec.index];
+                        let sd = perturbation.sd.get() * cooling_now;
+                        let z = spec.to_transformed(current);
+                        let new_val = spec.from_transformed(z + rngs[i].normal() * sd);
+                        particle_params[i][spec.index] = new_val;
+                    }
                 }
             }
             global_step += 1;
@@ -608,20 +746,53 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
             // first segment of an assimilation interval perturbs (see above).
             if opens_interval[obs_idx] {
                 cooling_now = per_step_cooling.powf(global_step as f64);
-                for i in 0..n {
-                    // Never perturb a particle that is already dead (for
-                    // instance from t=0 init or a prior window where resampling
-                    // was skipped): its trajectory cannot resume until
-                    // resampling replaces it with a live ancestor.
-                    if deaths.is_dead(i) { continue; }
-                    for (spec, step) in if2_params.iter().zip(&config.steps) {
-                        let If2Step::Single(Perturbation { sd: step_sd, at: PerturbAt::EveryObservation }) = step
-                        else { continue };
-                        let current = particle_params[i][spec.index];
-                        let sd = step_sd.get() * cooling_now;
-                        let z = spec.to_transformed(current);
-                        let new_val = spec.from_transformed(z + rngs[i].normal() * sd);
-                        particle_params[i][spec.index] = new_val;
+                if use_joint {
+                    for i in 0..n {
+                        if deaths.is_dead(i) { continue; }
+                        for (a, step) in config.steps.iter().enumerate() {
+                            let If2Step::Single(Perturbation { sd: step_sd, at: PerturbAt::EveryObservation }) = step
+                            else { continue };
+                            let sd = step_sd.get() * cooling_now;
+                            particle_z[i][a] += rngs[i].normal() * sd;
+                        }
+                        match param_plan
+                            .decode_model_only_skipping(
+                                &particle_z[i],
+                                &mut particle_params[i],
+                                &simplex_model_indices,
+                            )
+                            .map_err(SimError::Validation)?
+                        {
+                            super::parameter_plan::DecodeOutcome::Valid(_) => {}
+                            super::parameter_plan::DecodeOutcome::CoordinateOverflow => {
+                                // Float64 saturation of C(z) marks only this particle dead.
+                                for spec in if2_params {
+                                    if !simplex_model_indices.contains(&spec.index) {
+                                        particle_params[i][spec.index] = f64::NAN;
+                                    }
+                                }
+                            }
+                            super::parameter_plan::DecodeOutcome::OutOfBox { .. } => {
+                                unreachable!("IF2 refuses boxed joint targets at entry")
+                            }
+                        }
+                    }
+                } else {
+                    for i in 0..n {
+                        // Never perturb a particle that is already dead (for
+                        // instance from t=0 init or a prior window where resampling
+                        // was skipped): its trajectory cannot resume until
+                        // resampling replaces it with a live ancestor.
+                        if deaths.is_dead(i) { continue; }
+                        for (spec, step) in if2_params.iter().zip(&config.steps) {
+                            let If2Step::Single(Perturbation { sd: step_sd, at: PerturbAt::EveryObservation }) = step
+                            else { continue };
+                            let current = particle_params[i][spec.index];
+                            let sd = step_sd.get() * cooling_now;
+                            let z = spec.to_transformed(current);
+                            let new_val = spec.from_transformed(z + rngs[i].normal() * sd);
+                            particle_params[i][spec.index] = new_val;
+                        }
                     }
                 }
                 global_step += 1;
@@ -800,9 +971,15 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                             };
                             states_buf[i].copy_from(&states[src]);
                             params_buf[i].copy_from_slice(&particle_params[src]);
+                            if use_joint {
+                                z_buf[i].copy_from_slice(&particle_z[src]);
+                            }
                         }
                         std::mem::swap(&mut states, &mut states_buf);
                         std::mem::swap(&mut particle_params, &mut params_buf);
+                        if use_joint {
+                            std::mem::swap(&mut particle_z, &mut z_buf);
+                        }
                         deaths.clear();
                     }
                 } else {
@@ -910,9 +1087,15 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                         for (i, &src) in indices.iter().enumerate() {
                             states_buf[i].copy_from(&states[src]);
                             params_buf[i].copy_from_slice(&particle_params[src]);
+                            if use_joint {
+                                z_buf[i].copy_from_slice(&particle_z[src]);
+                            }
                         }
                         std::mem::swap(&mut states, &mut states_buf);
                         std::mem::swap(&mut particle_params, &mut params_buf);
+                        if use_joint {
+                            std::mem::swap(&mut particle_z, &mut z_buf);
+                        }
                         deaths.clear();
                     }
                 }
@@ -971,6 +1154,10 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                     let src = live_indices[cursor % live_indices.len()];
                     let cloned = particle_params[src].clone();
                     particle_params[i] = cloned;
+                    if use_joint {
+                        let cloned_z = particle_z[src].clone();
+                        particle_z[i] = cloned_z;
+                    }
                     cursor += 1;
                 }
             }

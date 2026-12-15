@@ -45,7 +45,7 @@ pub fn run_method(
     // (`fit::method_heartbeat`). Its step is one objective evaluation, against
     // the `max_evals` budget.
     heartbeat: &io::HeartbeatGuard,
-) -> Result<(), String> {
+) -> Result<Vec<sim::inference::reparam::MapValidationStats>, String> {
     let method_name = method.algorithm.method_name();
     let (algorithm, knobs) = extract_nlopt_config(&method.algorithm)?;
 
@@ -80,9 +80,12 @@ pub fn run_method(
     // produce a valid config without affecting the run. `dt` is read from
     // `model.simulation.dt` inside `compute_ode_loglik`; if2_config.dt is
     // a fallback only.
-    let run_config = FitRunConfig::build(
+    let run_config = FitRunConfig::build_with_reparams(
         fit,
-        Some(&method.algorithm), &super::steps::ResolvedSteps::None,
+        Some(&method.algorithm),
+        &super::steps::ResolvedSteps::None,
+        &method.reparameterizations,
+        sim::inference::parameter_plan::PlanCapabilities::LIKELIHOOD_ONLY,
         n_chains,
         /* n_particles */ 1,
         /* n_iterations */ 1,
@@ -93,6 +96,13 @@ pub fn run_method(
         // decides per chain what is drawn around it.
         /* random_starts */ false,
     )?;
+    if !method.reparameterizations.is_empty() {
+        out.say(format_args!(
+            "  reparameterizations: [{}] (active: [{}])",
+            method.reparameterizations.join(", "),
+            run_config.parameter_plan.active_names().join(", ")
+        ));
+    }
 
     // Reject models the ODE backend can't represent (e.g. `overdispersed`
     // transitions whose σ² noise the deterministic skeleton ignores).
@@ -164,6 +174,10 @@ pub fn run_method(
     let t0 = std::time::Instant::now();
     // At most one chain per worker (`chain_fanout`).
     let mut chain_outcomes: Vec<(usize, ChainOutcome)> = super::chain_fanout::run_chains(n_chains, |chain_idx| {
+            let plan_opt = arc_config
+                .parameter_plan
+                .has_joint_blocks()
+                .then_some(&arc_config.parameter_plan);
             let outcome = run_one_chain(out,
                 chain_idx,
                 &opt_trace,
@@ -176,6 +190,7 @@ pub fn run_method(
                 &bounds_ref,
                 &est_indices_ref,
                 &chain_starts[chain_idx],
+                plan_opt,
                 heartbeat,
             );
             // A failed append costs the live view one row, not the run: the
@@ -399,7 +414,7 @@ pub fn run_method(
         out.say(format_args!("warning: writing mle_params.toml failed: {e}"));
     }
 
-    Ok(())
+    Ok(arc_config.parameter_plan.validation_stats().to_vec())
 }
 
 fn extract_nlopt_config(
@@ -445,6 +460,7 @@ fn run_one_chain(
     bounds: &[(f64, f64)],
     est_indices: &[usize],
     full_start: &[f64],
+    param_plan: Option<&sim::inference::parameter_plan::ParameterPlan>,
     heartbeat: &io::HeartbeatGuard,
 ) -> ChainOutcome {
     // One objective evaluation is one step of the run's progress. It is
@@ -468,19 +484,34 @@ fn run_one_chain(
             heartbeat.search(chain_idx, e.evals, trace.best_loglik());
         }
     };
-    let result = optimize_cell(
-        algorithm,
-        compiled,
-        obs_model,
-        obs_times,
-        dt,
-        bounds,
-        est_indices,
-        full_start,
-        knobs.tolerance,
-        knobs.max_evals,
-        Some(&mut on_eval),
-    );
+    let result = match param_plan {
+        Some(plan) => optimize_cell_with_plan(
+            algorithm,
+            compiled,
+            obs_model,
+            obs_times,
+            dt,
+            est_indices,
+            full_start,
+            plan,
+            knobs.tolerance,
+            knobs.max_evals,
+            Some(&mut on_eval),
+        ),
+        None => optimize_cell(
+            algorithm,
+            compiled,
+            obs_model,
+            obs_times,
+            dt,
+            bounds,
+            est_indices,
+            full_start,
+            knobs.tolerance,
+            knobs.max_evals,
+            Some(&mut on_eval),
+        ),
+    };
     if let Some(evals) = trace.evals() {
         heartbeat.search(chain_idx, evals, trace.best_loglik());
     }
@@ -673,6 +704,188 @@ pub fn optimize_cell(
         return Err(reason);
     }
     result
+}
+
+/// Reparameterized NLopt cell optimization: optimizes in active unconstrained
+/// coordinates `z` under `param_plan` with no determinant penalty (pure
+/// likelihood maximization), pulling back `∇_θ ℓ` through `C'(z) ⊙ (J^T ∇_θ ℓ)`
+/// for `nl-lbfgs` (`include_jacobian_grad = false`), and decoding the optimum
+/// back to canonical model parameters in `est_indices` order.
+#[allow(clippy::too_many_arguments)]
+fn optimize_cell_with_plan(
+    algorithm: NloptAlgorithm,
+    compiled: &Arc<sim::CompiledModel>,
+    obs_model: &Arc<sim::inference::MultiStreamObsModel>,
+    obs_times: &[f64],
+    dt: f64,
+    est_indices: &[usize],
+    full_start: &[f64],
+    param_plan: &sim::inference::parameter_plan::ParameterPlan,
+    tolerance: f64,
+    max_evals: usize,
+    mut on_eval: Option<&mut dyn FnMut(Evaluation<'_>)>,
+) -> Result<OptResult, String> {
+    if param_plan.has_boxed_joint_target() {
+        return Err(
+            "NLopt does not support reparameterizations whose targets are boxed narrower than their kind's full range".into(),
+        );
+    }
+    let initial_z = param_plan.try_encode(full_start)?;
+    // Wide finite box in unconstrained z so exp/sigmoid stay finite and BOBYQA
+    // has finite trust-region bounds without constraining the likelihood interior.
+    let z_bounds: Vec<(f64, f64)> = param_plan
+        .active()
+        .iter()
+        .zip(&initial_z)
+        .map(|(v, &z0)| match v.transform {
+            sim::inference::types::Transform::Identity => {
+                ((z0 - 1e6).min(-1e6), (z0 + 1e6).max(1e6))
+            }
+            _ => ((z0 - 35.0).min(-35.0), (z0 + 35.0).max(35.0)),
+        })
+        .collect();
+
+    let grad_failure: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+    let grad_failure_ref = &grad_failure;
+
+    let full_start_local = full_start.to_vec();
+    let mut full_params = full_start.to_vec();
+    let est_indices_local = est_indices.to_vec();
+    let mut est_buf = vec![0.0_f64; est_indices.len()];
+    let mut grad_theta = vec![0.0_f64; est_indices.len()];
+    let compiled_local = Arc::clone(compiled);
+    let obs_model_local = Arc::clone(obs_model);
+    let obs_times_local = obs_times.to_vec();
+    let mut evals: u64 = 0;
+
+    let objective = move |z: &[f64], grad: Option<&mut [f64]>| -> f64 {
+        if grad_failure_ref.borrow().is_some() {
+            if let Some(slot) = grad {
+                slot.fill(f64::NAN);
+            }
+            return f64::NEG_INFINITY;
+        }
+        full_params.copy_from_slice(&full_start_local);
+        evals += 1;
+        let decoded = param_plan.decode_model_only(z, &mut full_params);
+        let value = 'score: {
+            match decoded {
+                Ok(sim::inference::parameter_plan::DecodeOutcome::Valid(_)) => {}
+                Ok(sim::inference::parameter_plan::DecodeOutcome::CoordinateOverflow) => {
+                    if let Some(slot) = grad {
+                        slot.fill(0.0);
+                    }
+                    break 'score f64::NEG_INFINITY;
+                }
+                Ok(sim::inference::parameter_plan::DecodeOutcome::OutOfBox { .. }) => {
+                    unreachable!("NLopt refuses boxed joint targets at entry")
+                }
+                Err(reason) => {
+                    let mut latched = grad_failure_ref.borrow_mut();
+                    if latched.is_none() {
+                        *latched = Some(reason);
+                    }
+                    if let Some(slot) = grad {
+                        slot.fill(f64::NAN);
+                    }
+                    break 'score f64::NEG_INFINITY;
+                }
+            }
+
+            let Some(slot) = grad else {
+                // Derivative-free MLE: pure model-scale likelihood, no determinant term.
+                break 'score compute_ode_loglik(
+                    &compiled_local,
+                    &obs_model_local,
+                    &obs_times_local,
+                    dt,
+                    &full_params,
+                    dt,
+                )
+                .unwrap_or(f64::NEG_INFINITY);
+            };
+
+            if grad_failure_ref.borrow().is_some() {
+                slot.fill(f64::NAN);
+                break 'score f64::NEG_INFINITY;
+            }
+            match score_with_gradient(
+                &compiled_local,
+                &obs_model_local,
+                &obs_times_local,
+                dt,
+                &full_params,
+                &est_indices_local,
+                &mut grad_theta,
+            ) {
+                Ok(val) => match param_plan.pullback(z, &grad_theta, false) {
+                    Ok(grad_z) if grad_z.iter().all(|g| g.is_finite()) => {
+                        slot.copy_from_slice(&grad_z);
+                        val
+                    }
+                    Ok(grad_z) => {
+                        let mut latched = grad_failure_ref.borrow_mut();
+                        if latched.is_none() {
+                            *latched = Some(format!(
+                                "reparameterized likelihood gradient is non-finite ({grad_z:?})"
+                            ));
+                        }
+                        slot.fill(f64::NAN);
+                        f64::NEG_INFINITY
+                    }
+                    Err(reason) => {
+                        let mut latched = grad_failure_ref.borrow_mut();
+                        if latched.is_none() {
+                            *latched = Some(reason);
+                        }
+                        slot.fill(f64::NAN);
+                        f64::NEG_INFINITY
+                    }
+                },
+                Err(reason) => {
+                    let mut latched = grad_failure_ref.borrow_mut();
+                    if latched.is_none() {
+                        *latched = Some(reason);
+                    }
+                    slot.fill(f64::NAN);
+                    f64::NEG_INFINITY
+                }
+            }
+        };
+        if let Some(observe) = on_eval.as_deref_mut() {
+            for (slot, &idx) in est_indices_local.iter().enumerate() {
+                est_buf[slot] = full_params[idx];
+            }
+            observe(Evaluation { evals, est: &est_buf, loglik: value });
+        }
+        value
+    };
+
+    let mut result = optimize_det(
+        algorithm,
+        &initial_z,
+        &z_bounds,
+        tolerance,
+        max_evals,
+        objective,
+    )?;
+    if let Some(reason) = grad_failure.into_inner() {
+        return Err(reason);
+    }
+    let mut final_full = full_start.to_vec();
+    match param_plan.decode_model_only(&result.params, &mut final_full)? {
+        sim::inference::parameter_plan::DecodeOutcome::Valid(_) => {
+            param_plan.check_round_trip(&result.params, &final_full)?;
+            result.params = est_indices.iter().map(|&i| final_full[i]).collect();
+            Ok(result)
+        }
+        sim::inference::parameter_plan::DecodeOutcome::OutOfBox { .. } => {
+            unreachable!("NLopt refuses boxed joint targets at entry")
+        }
+        sim::inference::parameter_plan::DecodeOutcome::CoordinateOverflow => {
+            Err("reparameterization final optimum saturated float64 coordinate bounds".into())
+        }
+    }
 }
 
 /// One gradient-path objective evaluation: score `full_params` on the ODE

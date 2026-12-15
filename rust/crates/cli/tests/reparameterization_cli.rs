@@ -512,6 +512,341 @@ f = 0.25
     std::fs::remove_dir_all(&dir).ok();
 }
 
+fn read_mle_params(store: &Path) -> (f64, std::collections::BTreeMap<String, f64>) {
+    let mut found = Vec::new();
+    for id_path in walk_identity_json(store) {
+        let text = std::fs::read_to_string(&id_path).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        if v["kind"].as_str() == Some("fit_run") {
+            let folder = id_path.parent().unwrap();
+            let mle_path = folder.join("mle_params.toml");
+            if mle_path.exists() {
+                found.push(mle_path);
+            }
+        }
+    }
+    assert_eq!(found.len(), 1, "expected 1 mle_params.toml in {}", store.display());
+    let text = std::fs::read_to_string(&found[0]).unwrap();
+    let doc: toml::Table = text.parse().unwrap();
+    let ll = doc["provenance"]["log_likelihood"].as_float().unwrap();
+    let mut params = std::collections::BTreeMap::new();
+    for (k, v) in &doc {
+        if let Some(x) = v.as_float() {
+            params.insert(k.clone(), x);
+        }
+    }
+    (ll, params)
+}
+
+#[test]
+fn nlopt_sbplx_bobyqa_and_lbfgs_recover_same_mle_without_determinant_penalty() {
+    let dir = tempdir("nlopt_mle_invariance");
+    copy_fixture(&dir);
+
+    let run_opt = |tag: &str, algo: &str, reparam: &str| -> (f64, std::collections::BTreeMap<String, f64>) {
+        let fit_text = format!(
+            r#"
+[model]
+camdl = "model.camdl"
+
+[data.observations]
+cases = "cases.tsv"
+
+[estimate]
+d_E = {{ start = 7.0 }}
+d_I = {{ start = 6.0 }}
+
+[fixed]
+R0 = 4.0
+rho = 0.5
+N0 = 100000
+
+[method]
+algorithm = "{algo}"
+backend = "ode"
+chains = 1
+tolerance = 1e-7
+max_evals = 2000
+starts = "single"
+dt_check = {{ enabled = false }}
+{reparam}
+"#
+        );
+        let fit_file = dir.join(format!("fit_{tag}.toml"));
+        std::fs::write(&fit_file, fit_text).unwrap();
+        let store = dir.join(format!("store_{tag}"));
+        let out = camdl_cmd(&dir, &store)
+            .args([
+                "fit",
+                "run",
+                fit_file.to_str().unwrap(),
+                "--store",
+                store.to_str().unwrap(),
+                "--progress",
+                "none",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "nlopt `{tag}` failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        read_mle_params(&store)
+    };
+
+    // Baseline unmapped nl-sbplx MLE
+    let (ll_base, p_base) = run_opt("sbplx_base", "nl-sbplx", "");
+
+    // All three optimizers under `generation_time` must hit the EXACT same likelihood
+    // optimum (zero determinant penalty!).
+    for algo in ["nl-sbplx", "nl-bobyqa", "nl-lbfgs"] {
+        let (ll_map, p_map) = run_opt(
+            &format!("{algo}_gt"),
+            algo,
+            r#"reparameterizations = ["generation_time"]"#,
+        );
+        assert!(
+            (ll_map - ll_base).abs() < 1e-2,
+            "{algo} with generation_time: ll={ll_map:.6} vs base={ll_base:.6} (determinant penalty leak?)"
+        );
+        assert!(
+            (p_map["d_E"] - p_base["d_E"]).abs() < 5e-2 && (p_map["d_I"] - p_base["d_I"]).abs() < 5e-2,
+            "{algo} with generation_time: MLE ({:.4}, {:.4}) vs base ({:.4}, {:.4})",
+            p_map["d_E"],
+            p_map["d_I"],
+            p_base["d_E"],
+            p_base["d_I"]
+        );
+    }
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn mle_methods_refuse_boxed_targets() {
+    let dir = tempdir("mle_refuse_boxed");
+    copy_fixture(&dir);
+
+    for (algo, backend, extra) in [
+        ("nl-sbplx", "ode", "chains = 1\ndt_check = { enabled = false }"),
+        ("nl-bobyqa", "ode", "chains = 1\ndt_check = { enabled = false }"),
+        ("nl-lbfgs", "ode", "chains = 1\ndt_check = { enabled = false }"),
+        ("if2", "chain_binomial", "chains = 1\nparticles = 20\niterations = 2\ncooling = 0.9\ndt_check = { enabled = false }"),
+    ] {
+        let fit_text = format!(
+            r#"
+[model]
+camdl = "model.camdl"
+
+[data.observations]
+cases = "cases.tsv"
+
+[estimate]
+d_E = {{ start = 8.0, bounds = [2.0, 20.0] }}
+d_I = {{ start = 5.0 }}
+
+[fixed]
+R0 = 4.0
+rho = 0.5
+N0 = 100000
+
+[method]
+algorithm = "{algo}"
+backend = "{backend}"
+starts = "single"
+reparameterizations = ["total_and_share"]
+{extra}
+"#
+        );
+        let fit_file = dir.join(format!("fit_boxed_{algo}.toml"));
+        std::fs::write(&fit_file, fit_text).unwrap();
+        let store = dir.join(format!("store_{algo}"));
+        let out = camdl_cmd(&dir, &store)
+            .args([
+                "fit",
+                "run",
+                fit_file.to_str().unwrap(),
+                "--store",
+                store.to_str().unwrap(),
+                "--progress",
+                "none",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "{algo} must refuse boxed target d_E under reparameterization"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("box") || stderr.contains("narrower"),
+            "{algo} refusal should mention boxed target, got:\n{stderr}"
+        );
+    }
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn if2_reparameterization_runs_with_subtable_perturbations_and_refuses_simplex_overlap() {
+    let dir = tempdir("if2_reparam");
+    copy_fixture(&dir);
+
+    let fit_if2 = r#"
+[model]
+camdl = "model.camdl"
+
+[data.observations]
+cases = "cases.tsv"
+
+[estimate]
+d_E = { start = 8.0 }
+d_I = { start = 5.0 }
+R0 = { start = 4.0 }
+rho = { start = 0.5 }
+
+[fixed]
+N0 = 100000
+
+[method]
+algorithm = "if2"
+backend = "chain_binomial"
+chains = 1
+particles = 100
+iterations = 4
+cooling = 0.8
+starts = "single"
+reparameterizations = ["total_and_share"]
+dt_check = { enabled = false }
+
+[method.loglik_eval]
+n_particles = 100
+n_replicates = 2
+
+[method.perturbation]
+R0 = 0.005
+rho = 0.005
+d_E = 0.04
+
+[method.perturbation.total_and_share]
+total = 0.005
+share = 0.015
+
+[method.perturbation.generation_time]
+G = 0.03
+"#;
+    std::fs::write(dir.join("fit_if2.toml"), fit_if2).unwrap();
+    let store = dir.join("store_if2");
+    let out = camdl_cmd(&dir, &store)
+        .args([
+            "fit",
+            "run",
+            "fit_if2.toml",
+            "--store",
+            store.to_str().unwrap(),
+            "--progress",
+            "none",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "IF2 reparam fit failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("total_and_share.total"), "{stderr}");
+    assert!(stderr.contains("total_and_share.share"), "{stderr}");
+    assert!(stderr.contains("unused perturbation scales"), "{stderr}");
+
+    let (ll, mle) = read_mle_params(&store);
+    assert!(ll.is_finite(), "IF2 MLE loglik must be finite, got {ll}");
+    assert!(mle["d_E"] > 0.0 && mle["d_I"] > 0.0, "canonical MLE params: {mle:?}");
+
+    // Simplex overlap refusal:
+    let simplex_model = r#"
+time_unit = 'days
+compartments { S, I, R }
+parameters {
+  a : probability
+  b : probability
+  gamma : rate
+}
+transitions {
+  inf : S --> I @ (a + b) * 0.5 'per_day * S * I / (S + I + R)
+  rec : I --> R @ gamma * I
+}
+init { S = 990  I = 10  R = 0 }
+observations {
+  cases {
+    columns { time : time, cases : count }
+    covers = closing_at(time, 7 'days)
+    projected = incidence(inf)
+    emit_schedule = every 7 'days
+    cases ~ poisson(rate = projected)
+  }
+}
+simulate { from = 0 'days  to = 35 'days  dt = 1 'days }
+reparameterizations {
+  ab_alt {
+    replaces = [a, b]
+    coordinates { u : probability  v : probability }
+    to_model { a = u  b = v }
+    from_model { u = a  v = b }
+  }
+}
+"#;
+    std::fs::write(dir.join("simplex.camdl"), simplex_model).unwrap();
+    let simplex_fit = r#"
+[model]
+camdl = "simplex.camdl"
+
+[data.observations]
+cases = "cases.tsv"
+
+[[simplex_groups]]
+params = ["a", "b"]
+
+[estimate]
+a = { start = 0.6 }
+b = { start = 0.4 }
+
+[fixed]
+gamma = 0.2
+
+[method]
+algorithm = "if2"
+backend = "chain_binomial"
+chains = 1
+particles = 20
+iterations = 2
+cooling = 0.8
+starts = "single"
+reparameterizations = ["ab_alt"]
+dt_check = { enabled = false }
+"#;
+    std::fs::write(dir.join("fit_simplex.toml"), simplex_fit).unwrap();
+    let store_s = dir.join("store_simplex");
+    let out_s = camdl_cmd(&dir, &store_s)
+        .args([
+            "fit",
+            "run",
+            "fit_simplex.toml",
+            "--store",
+            store_s.to_str().unwrap(),
+            "--progress",
+            "none",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out_s.status.success(), "must refuse simplex_groups overlap with selected map");
+    let stderr_s = String::from_utf8_lossy(&out_s.stderr);
+    assert!(stderr_s.contains("simplex_groups"), "{stderr_s}");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn map_listing_order_invariance_and_profile_notice() {
     let dir = tempdir("order_and_profile");

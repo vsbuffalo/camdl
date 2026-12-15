@@ -15,7 +15,7 @@ use crate::params_resolver::resolved_bounds;
 use sim::{
     compiled_model::CompiledModel,
     inference::{
-        if2::{run_if2_with_progress, IF2Config, EstimatedParam, IF2Result, If2Step, PerturbAt, Transform, ZSd},
+        if2::{run_if2_with_plan, IF2Config, EstimatedParam, IF2Result, If2Step, PerturbAt, Transform, ZSd},
     parameter_plan::ParameterPlan,
         particle_filter::Observation,
         pmmh::Prior,
@@ -2671,8 +2671,9 @@ fn run_one_chain(
     // propagate the error rather than `process::exit`-ing here. Flush the
     // streaming trace first so a bailed chain doesn't leave a truncated
     // partial file.
-    let result = match run_if2_with_progress(
+    let result = match run_if2_with_plan(
         &process, &obs_model, &config.base_params, if2_params,
+        &config.parameter_plan,
         &config.if2_config, chain_seed,
         Some(&progress_cb),
     ) {
