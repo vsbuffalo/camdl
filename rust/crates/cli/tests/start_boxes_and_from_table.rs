@@ -316,3 +316,142 @@ gamma = 0.05
         "expected short-table message, got:\n{stderr}"
     );
 }
+
+/// gh#1454: an unbounded estimated parameter (`beta = {}`, `gamma = {}` on
+/// `rate` parameters with no `in [lo, hi]` and no prior) runs cleanly when a
+/// start table (`from_table` or `from_posterior`) supplies the starts, gives
+/// the exact start-rule refusal (not "has no value") under default / `single`
+/// starts, and refuses `bounds = [0.0, inf]` with a message saying to omit
+/// `bounds`.
+#[test]
+fn unbounded_bare_estimate_entries_run_with_start_tables_and_refuse_inf_bounds() {
+    let bin = binary();
+    assert!(bin.exists(), "release camdl binary missing: {}", bin.display());
+    let camdlc = camdlc_bin();
+    assert!(camdlc.exists(), "camdlc missing: {}", camdlc.display());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let model = dir.join("sir.camdl");
+    std::fs::write(&model, UNBOUNDED_SIR).unwrap();
+    let data = dir.join("obs.tsv");
+    std::fs::write(&data, "time\tcases\n7\t3\n14\t5\n21\t7\n28\t6\n35\t4\n").unwrap();
+    let starts_tsv = dir.join("starts.tsv");
+    std::fs::write(&starts_tsv, "beta\tgamma\n0.3\t0.1\n0.5\t0.2\n").unwrap();
+
+    let run_cfg = |name: &str, est_block: &str, starts_line: &str| {
+        let cfg = dir.join(format!("{name}.toml"));
+        std::fs::write(
+            &cfg,
+            format!(
+                r#"
+[model]
+camdl = "sir.camdl"
+
+[data.observations]
+cases = "obs.tsv"
+
+[estimate]
+{est_block}
+
+[fixed]
+rho = 0.5
+N0  = 1000
+I0  = 10
+
+[method]
+algorithm  = "if2"
+backend    = "chain_binomial"
+chains     = 2
+particles  = 30
+iterations = 2
+cooling    = 0.7
+{starts_line}
+
+[method.perturbation]
+beta  = 0.05
+gamma = 0.05
+"#
+            ),
+        )
+        .unwrap();
+        let store = dir.join(format!("store_{name}"));
+        let out = Command::new(&bin)
+            .args(["fit", "run"])
+            .arg(&cfg)
+            .args(["--seed", "1"])
+            .arg("--store")
+            .arg(&store)
+            .env("CAMDLC", &camdlc)
+            .output()
+            .unwrap();
+        (out, store)
+    };
+
+    // 1. Bare `{}` + from_table -> runs, chain i starts at row i.
+    let (out, store) = run_cfg(
+        "bare_from_table",
+        "beta = {}\ngamma = {}",
+        "starts = { from_table = \"starts.tsv\" }",
+    );
+    assert!(
+        out.status.success(),
+        "bare {{}} + from_table failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let runs = fit_store_support::runs_of_method(&store, "if2");
+    assert_eq!(runs.len(), 1);
+    let (cols, rows) = parse_chain_starts(&runs[0].join("chain_starts.tsv"));
+    let beta_col = cols.iter().position(|c| c == "beta").unwrap();
+    let gamma_col = cols.iter().position(|c| c == "gamma").unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!((rows[0][beta_col].parse::<f64>().unwrap() - 0.3).abs() < 1e-12);
+    assert!((rows[0][gamma_col].parse::<f64>().unwrap() - 0.1).abs() < 1e-12);
+    assert!((rows[1][beta_col].parse::<f64>().unwrap() - 0.5).abs() < 1e-12);
+    assert!((rows[1][gamma_col].parse::<f64>().unwrap() - 0.2).abs() < 1e-12);
+
+    // 2. Bare `{}` + from_posterior (TSV) -> runs.
+    let (out, _) = run_cfg(
+        "bare_from_posterior",
+        "beta = {}\ngamma = {}",
+        "starts = { from_posterior = \"starts.tsv\" }",
+    );
+    assert!(
+        out.status.success(),
+        "bare {{}} + from_posterior failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 3. Bare `{}` + default starts (2 chains) -> NoFiniteBox (NOT "has no value").
+    let (out, _) = run_cfg("bare_default", "beta = {}\ngamma = {}", "");
+    assert!(!out.status.success(), "bare {{}} + default starts should refuse");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("has no value")
+            && stderr.contains("no finite")
+            && stderr.contains("starts = [lo, hi]"),
+        "expected NoFiniteBox refusal (not 'has no value'), got:\n{stderr}"
+    );
+
+    // 4. Bare `{}` + starts = "single" -> NoBaseStart (never silently runs at placeholder).
+    let (out, _) = run_cfg("bare_single", "beta = {}\ngamma = {}", "starts = \"single\"");
+    assert!(!out.status.success(), "bare {{}} + single should refuse");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("has no value") && stderr.contains("no base start"),
+        "expected NoBaseStart refusal, got:\n{stderr}"
+    );
+
+    // 5. bounds = [0.0, inf] -> refused with message saying to omit `bounds`.
+    let (out, _) = run_cfg(
+        "inf_bounds",
+        "beta = { bounds = [0.0, inf] }\ngamma = {}",
+        "starts = { from_table = \"starts.tsv\" }",
+    );
+    assert!(!out.status.success(), "bounds = [0.0, inf] should refuse");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("omit `bounds`") && stderr.contains("must be finite"),
+        "expected message saying to omit bounds, got:\n{stderr}"
+    );
+}

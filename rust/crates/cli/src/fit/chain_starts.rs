@@ -308,6 +308,11 @@ pub enum InitError {
     /// over a parameter whose search box has an infinite end: there is no
     /// interval to draw within. Lists `name [lo, hi]` per parameter.
     NoFiniteBox { params: Vec<String> },
+    /// A rule that puts a chain at the base point (`single`, 1-chain spread,
+    /// or a point source missing a parameter with no finite box) encountered
+    /// unbounded parameter(s) that have no declared `start`, no finite
+    /// `starts`/`bounds`, and no sampleable prior. Lists `name [lo, hi]`.
+    NoBaseStart { params: Vec<String> },
     /// A sourced rule reached the draw without its source resolved — a
     /// wiring bug ([`resolve_starts`] must run first), never user input.
     Unresolved { rule: String },
@@ -334,8 +339,16 @@ impl std::fmt::Display for InitError {
                  and these parameters have no finite one: {}. Give them a start box \
                  (`starts = [lo, hi]` in [estimate], which does not wall the search) or \
                  bounds (`bounds = [lo, hi]` in [estimate] or `in [lo, hi]` in the model), \
-                 or choose a different --starts rule: `from_prior` draws from each parameter's prior, `single` \
-                 starts every chain at the declared starts.",
+                 or choose a different --starts rule: `from_prior` draws from each parameter's prior, \
+                 `from_table` reads a start-points TSV, `single` starts every chain at the declared starts.",
+                params.join(", ")),
+            InitError::NoBaseStart { params } => write!(
+                f,
+                "this rule puts a chain at the base point, and these unbounded parameters have \
+                 no base start: {}. Give them a declared `start = X` or a finite start box \
+                 (`starts = [lo, hi]` in [estimate], which does not wall the search), or use a \
+                 sourced start rule such as `starts = {{ from_table = \"starts.tsv\" }}` or \
+                 `starts = {{ from_posterior = \"@handle\" }}`.",
                 params.join(", ")),
             InitError::Unresolved { rule } => write!(
                 f, "internal: starts rule `{rule}` reached the draw with its source \
@@ -721,8 +734,12 @@ fn draw_chain_starts_once(
         refuse_spread_without_finite_box(ctx.draw_specs)?;
     }
     let drawn = match &rule {
-        ChainStarts::Point(Point::Declared) => draw_single(ctx.resolved, n_chains),
+        ChainStarts::Point(Point::Declared) => {
+            refuse_unseeded_base(ctx.resolved, ctx.base_specs, None)?;
+            draw_single(ctx.resolved, n_chains)
+        }
         ChainStarts::Spread(Spread::Uniform) => {
+            refuse_unseeded_base(ctx.resolved, ctx.base_specs, None)?;
             if n_chains < 2 {
                 draw_single(ctx.resolved, n_chains)
             } else {
@@ -734,6 +751,7 @@ fn draw_chain_starts_once(
         }
         ChainStarts::Spread(Spread::Lhs) => {
             if n_chains < 2 {
+                refuse_unseeded_base(ctx.resolved, ctx.base_specs, None)?;
                 draw_single(ctx.resolved, n_chains)
             } else {
                 from_specs(
@@ -744,6 +762,7 @@ fn draw_chain_starts_once(
         }
         ChainStarts::Spread(Spread::UniformUnconstrained) => {
             if n_chains < 2 {
+                refuse_unseeded_base(ctx.resolved, ctx.base_specs, None)?;
                 draw_single(ctx.resolved, n_chains)
             } else {
                 from_specs(
@@ -768,11 +787,11 @@ fn draw_chain_starts_once(
             draw_from_table(ctx.resolved, ctx.base_specs, &source.file, &source.text()?, n_chains)?
         }
         ChainStarts::Point(Point::FromMle { .. }) => {
-            draw_from_mle(ctx.resolved, &source()?.file, n_chains)?
+            draw_from_mle(ctx.resolved, ctx.base_specs, &source()?.file, n_chains)?
         }
         ChainStarts::Point(Point::FromParams { .. }) => {
             let source = source()?;
-            draw_from_params(ctx.resolved, &source.file, &source.text()?, n_chains)?
+            draw_from_params(ctx.resolved, ctx.base_specs, &source.file, &source.text()?, n_chains)?
         }
     };
     Ok(DrawnStarts::fresh(drawn, rule))
@@ -796,6 +815,40 @@ fn refuse_spread_without_finite_box(
         Ok(())
     } else {
         Err(InitError::NoFiniteBox { params })
+    }
+}
+
+/// Refuse any estimated parameter whose base value is only a structural
+/// placeholder (`ValueSource::EstimatePlaceholder`) — i.e., an unbounded
+/// parameter with no `start`, no finite `starts`/`bounds`, and no sampleable
+/// prior — whenever a rule would read that base value as a chain start.
+/// When `only_names` is `Some(set)`, restricts the check to those names (used
+/// by `from_mle` / `from_params` when a parameter is absent from the file).
+fn refuse_unseeded_base(
+    resolved: &ResolvedParameters,
+    base_specs: &[EstimatedParam],
+    only_names: Option<&HashSet<&str>>,
+) -> Result<(), InitError> {
+    use crate::params_resolver::ValueSource;
+    let spec_bounds: HashMap<&str, (f64, f64)> =
+        base_specs.iter().map(|s| (s.name.as_str(), s.bounds())).collect();
+    let params: Vec<String> = resolved
+        .params
+        .iter()
+        .filter(|rp| {
+            resolved.estimate_set.contains(&rp.name)
+                && matches!(rp.source, ValueSource::EstimatePlaceholder)
+                && only_names.is_none_or(|set| set.contains(rp.name.as_str()))
+        })
+        .map(|rp| match spec_bounds.get(rp.name.as_str()) {
+            Some(&(lo, hi)) => format!("`{}` [{}, {}]", rp.name, lo, hi),
+            None => format!("`{}`", rp.name),
+        })
+        .collect();
+    if params.is_empty() {
+        Ok(())
+    } else {
+        Err(InitError::NoBaseStart { params })
     }
 }
 
@@ -1311,6 +1364,7 @@ pub(crate) fn select_chain_rows(
 /// before this runs ([`refuse_sampler_as_mle_source`]).
 fn draw_from_mle(
     resolved: &ResolvedParameters,
+    base_specs: &[EstimatedParam],
     path: &Path,
     n_chains: usize,
 ) -> Result<Vec<ChainStart>, InitError> {
@@ -1327,7 +1381,7 @@ fn draw_from_mle(
         }
     })?;
     let values_in_file: HashMap<String, f64> = state.start_values.into_iter().collect();
-    apply_point_to_all_chains(resolved, &path_buf, &values_in_file, n_chains,
+    apply_point_to_all_chains(resolved, base_specs, &path_buf, &values_in_file, n_chains,
         |path| InitSource::MlePoint { path })
 }
 
@@ -1335,6 +1389,7 @@ fn draw_from_mle(
 /// is `text`, read from `path`.
 fn draw_from_params(
     resolved: &ResolvedParameters,
+    base_specs: &[EstimatedParam],
     path: &Path,
     text: &str,
     n_chains: usize,
@@ -1371,12 +1426,13 @@ fn draw_from_params(
             expected: "flat params TOML (top-level keys = parameter names)",
             msg,
         })?;
-    apply_point_to_all_chains(resolved, &path_buf, &values_in_file, n_chains,
+    apply_point_to_all_chains(resolved, base_specs, &path_buf, &values_in_file, n_chains,
         |path| InitSource::ParamsPoint { path })
 }
 
 fn apply_point_to_all_chains<F>(
     resolved: &ResolvedParameters,
+    base_specs: &[EstimatedParam],
     path: &Path,
     values_in_file: &HashMap<String, f64>,
     n_chains: usize,
@@ -1392,6 +1448,18 @@ where F: Fn(PathBuf) -> InitSource,
         .filter(|n| !values_in_file.contains_key(**n))
         .map(|s| (*s).to_string())
         .collect();
+    let missing_unbounded: HashSet<&str> = missing
+        .iter()
+        .filter(|n| {
+            !bounds_map
+                .get(n.as_str())
+                .is_some_and(|&(lo, hi)| lo.is_finite() && hi.is_finite())
+        })
+        .map(|s| s.as_str())
+        .collect();
+    if !missing_unbounded.is_empty() {
+        refuse_unseeded_base(resolved, base_specs, Some(&missing_unbounded))?;
+    }
     if !missing.is_empty() {
         crate::out::detached().say(format_args!(
             "{w} starts source `{}` is missing \

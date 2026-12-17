@@ -954,13 +954,17 @@ The model file is the source of truth for what _can_ be estimated; the
 - **Unbounded parameters.** With no `bounds` here and no `in [lo, hi]` in the
   model, a `real` or `instant` parameter is searched over `(−∞, ∞)` with the
   identity transform; the positive kinds (`rate`, `positive`, `count`,
-  `duration`) over `[0, ∞)` with θ = eᶻ; a `probability` over `[0, 1]`. A `real`
-  or `instant` on `(−∞, ∞)` has no default step (there is no scale to take one
-  from); under `if2`, `pmmh` and `mh` write its step in the method's table
-  ("Step sizes"). At two or more chains the `uniform`, `lhs` and
-  `uniform_unconstrained` starts refuse it, the default `uniform_unconstrained`
-  included. `from_prior` draws it from its prior, and `single` starts every
-  chain at its `start`.
+  `duration`) over `[0, ∞)` with θ = eᶻ; a `probability` over `[0, 1]`. Omit
+  `bounds` to keep the full declared domain — `[estimate.<p>] bounds` takes
+  finite endpoints only (`bounds = [0, inf]` is refused with a message pointing
+  here). A `real` or `instant` on `(−∞, ∞)` has no default step (there is no
+  scale to take one from); under `if2`, `pmmh` and `mh` write its step in the
+  method's table ("Step sizes"). At two or more chains the `uniform`, `lhs` and
+  `uniform_unconstrained` starts refuse an unbounded parameter unless you give
+  it a finite start box (`[estimate.<p>] starts = [lo, hi]`, which does not wall
+  the search); `from_prior` draws it from its prior, `from_table` /
+  `from_posterior` read its start from a table, and `single` starts every chain
+  at its declared `start`.
 - **Hierarchical parameters** (`a ~ normal(mu, 1)`) may not have bounds that cut
   into their prior's support under `pmmh` or `mh`: the prior is not renormalised
   to the bounds, and for a hierarchical parameter the missing constant depends

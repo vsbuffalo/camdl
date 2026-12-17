@@ -4186,6 +4186,20 @@ impl Problem {
         // dim-check phase has already validated that box.
         for (name, spec) in &self.estimate {
             if let Some((lo, hi)) = spec.bounds {
+                if lo.is_nan() || hi.is_nan() {
+                    return Err(format!(
+                        "estimate.{name}: bounds [{lo}, {hi}] must be finite numbers"
+                    ));
+                }
+                if !lo.is_finite() || !hi.is_finite() {
+                    return Err(format!(
+                        "estimate.{name}: bounds [{lo}, {hi}] must be finite — to search an \
+                         unbounded parameter over its full declared domain (e.g. [0, ∞) for \
+                         `rate`/`positive` or (−∞, ∞) for `real`), omit `bounds` in \
+                         [estimate.{name}] (and supply `starts = [lo, hi]` or a start table \
+                         if needed)"
+                    ));
+                }
                 if lo >= hi {
                     return Err(format!(
                         "estimate.{}: bounds [{}, {}] are empty (lo must be < hi)",

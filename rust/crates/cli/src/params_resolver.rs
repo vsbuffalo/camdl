@@ -157,6 +157,14 @@ pub enum ValueSource {
     /// Attributed after resolution by
     /// [`ResolvedParameters::attribute_seeded_starts`].
     EstimateStart { drawn: bool },
+    /// Structural placeholder for an unbounded `[estimate]` parameter that has
+    /// no declared `start`, no finite `starts`/`bounds` box, and no sampleable
+    /// prior. Keeps parameter resolution and compilation well-formed so a
+    /// sourced starts rule (`from_table`, `from_posterior`, `from_mle`,
+    /// `from_params`) can supply every chain's start; rules that read the base
+    /// point (`single`, `uniform`, or 1-chain spreads) refuse any parameter
+    /// still sourced here rather than starting at the placeholder.
+    EstimatePlaceholder,
 }
 
 /// Where a single-point `--starts` rule's values came from.
@@ -196,6 +204,7 @@ impl ValueSource {
             ValueSource::Starts(StartsOrigin::Mle { .. })    => "starts_from_mle",
             ValueSource::EstimateStart { drawn: false } => "estimate_start",
             ValueSource::EstimateStart { drawn: true }  => "estimate_start_drawn",
+            ValueSource::EstimatePlaceholder            => "estimate_placeholder",
         }
     }
 }
@@ -2369,6 +2378,8 @@ fn origin_phrase(src: &ValueSource, ctx: &ResolveContext) -> String {
         ValueSource::EstimateStart { drawn: false } => "[estimate].start".to_string(),
         ValueSource::EstimateStart { drawn: true } =>
             "a start drawn within the [estimate] bounds".to_string(),
+        ValueSource::EstimatePlaceholder =>
+            "an unseeded placeholder (supplied by the starts rule)".to_string(),
     }
 }
 

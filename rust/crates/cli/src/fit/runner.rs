@@ -146,6 +146,13 @@ pub struct FitRunConfig {
     pub model_declared: ir::Model,
     pub model_ir_json: String,
     pub base_params: Vec<f64>,
+    /// Estimated parameter names whose `base_params` slot holds only a
+    /// structural placeholder (unbounded parameter with no `start`, no finite
+    /// `starts`/`bounds`, and no sampleable prior). Sourced rules like
+    /// `from_table` / `from_posterior` overwrite these slots; base-reading
+    /// rules (`single`, 1-chain spreads) refuse them rather than running at
+    /// the placeholder.
+    pub unseeded_base_params: std::collections::HashSet<String>,
     /// Names of all parameters, parallel to `base_params`. Built from
     /// `model.parameters` at setup time. Used by the PMMH / PGAS
     /// hierarchical-prior env to resolve `Expr::Param(name)` references
@@ -297,6 +304,29 @@ pub(crate) fn seed_estimate_starts(
                     seeded.insert(name.clone(), crate::params_resolver::ValueSource::EstimateStart {
                         drawn: spec.start.is_none(),
                     });
+                } else if kind.is_some() {
+                    // Unbounded parameter with no declared `start`, no finite
+                    // `starts`/`bounds` box, and no sampleable prior (e.g.
+                    // `beta : rate` with `beta = {}` in fit.toml). Seed a
+                    // strictly-interior placeholder so parameter resolution and
+                    // model compilation succeed; `draw_chain_starts` then either
+                    // overwrites it from a sourced rule (`from_table`,
+                    // `from_posterior`, `from_mle`, `from_params`) or refuses
+                    // rules that need a box / base point with the exact
+                    // start-rule diagnostic instead of "has no value".
+                    if let Ok((lo, hi)) = resolve_search_box(name, spec.bounds, p) {
+                        let placeholder = match (lo.is_finite(), hi.is_finite()) {
+                            (true, false)  => lo + 1.0,
+                            (false, true)  => hi - 1.0,
+                            (false, false) => 0.0,
+                            (true, true)   => 0.5 * (lo + hi),
+                        };
+                        p.value = p.value.with_value(placeholder);
+                        seeded.insert(
+                            name.clone(),
+                            crate::params_resolver::ValueSource::EstimatePlaceholder,
+                        );
+                    }
                 }
             }
         }
@@ -686,6 +716,12 @@ impl FitRunConfig {
 
         let param_names: Vec<String> =
             model.parameters.iter().map(|p| p.name.clone()).collect();
+        let unseeded_base_params: std::collections::HashSet<String> = resolved
+            .params
+            .iter()
+            .filter(|p| matches!(p.source, crate::params_resolver::ValueSource::EstimatePlaceholder))
+            .map(|p| p.name.clone())
+            .collect();
         let step_points = super::steps::conversion_points(&fit.estimate, &model_declared)?;
         let config = FitRunConfig {
             compiled: Arc::new(compiled),
@@ -693,6 +729,7 @@ impl FitRunConfig {
             model_declared,
             model_ir_json,
             base_params,
+            unseeded_base_params,
             param_names,
             estimated_params: if2_params,
             parameter_plan,
@@ -859,9 +896,14 @@ pub fn draw_chain_starts_for(
     n_chains: usize,
     seed: u64,
 ) -> Result<super::chain_starts::DrawnStarts, String> {
-    let resolved = super::chain_starts::build_resolved_view_for_init(
+    let mut resolved = super::chain_starts::build_resolved_view_for_init(
         &config.model, &config.base_params, &config.estimated_params,
     );
+    for rp in &mut resolved.params {
+        if config.unseeded_base_params.contains(&rp.name) {
+            rp.source = crate::params_resolver::ValueSource::EstimatePlaceholder;
+        }
+    }
     let priors: Vec<(String, Prior)> = config
         .estimated_params
         .iter()
@@ -979,9 +1021,14 @@ pub fn redraw_chain_start_for(
     seed: u64,
     attempt: usize,
 ) -> Result<super::chain_starts::ChainStart, String> {
-    let resolved = super::chain_starts::build_resolved_view_for_init(
+    let mut resolved = super::chain_starts::build_resolved_view_for_init(
         &config.model, &config.base_params, &config.estimated_params,
     );
+    for rp in &mut resolved.params {
+        if config.unseeded_base_params.contains(&rp.name) {
+            rp.source = crate::params_resolver::ValueSource::EstimatePlaceholder;
+        }
+    }
     let priors: Vec<(String, Prior)> = config
         .estimated_params
         .iter()

@@ -245,6 +245,14 @@ pub fn run_method(
         .map_err(|e| format!("{method_name}: {e}"))?;
     super::runner::refuse_starts_on_an_end(&config, &drawn).map_err(|e| format!("{method_name}: {e}"))?;
     let chain_starts: Vec<Vec<f64>> = drawn.to_param_vecs(&config.estimated_params, &base);
+    // When an unbounded parameter had no base start (e.g. `beta = {}` with
+    // `starts = { from_table = ... }`), `base` only holds a placeholder in its
+    // slot; evaluate the preflight check at chain 0's real start instead.
+    let preflight_base: &[f64] = if !config.unseeded_base_params.is_empty() && !chain_starts.is_empty() {
+        &chain_starts[0]
+    } else {
+        &base
+    };
 
     let ll_mean: f64;
     // The measured spread, carried to the method artifact as well as
@@ -259,7 +267,7 @@ pub fn run_method(
         let obs_model = ode_obs_model.as_ref()
             .expect("ode_obs_model built on the is_ode_mh path");
         ll_mean = match sim::inference::compute_ode_loglik(
-            &config.compiled, obs_model, &ode_obs_times, ode_dt, &base, ode_burnin_dt,
+            &config.compiled, obs_model, &ode_obs_times, ode_dt, preflight_base, ode_burnin_dt,
         ) {
             Ok(ll) => ll,
             Err(e) if e.is_structural() =>
@@ -277,9 +285,9 @@ pub fn run_method(
         // spread is estimator noise and not the curvature of the likelihood
         // surface — see `pf_noise::draw_proposed_theta`.
         let proposed = pf_noise::draw_proposed_theta_with_plan(
-            &base, &config.estimated_params, param_plan, &proposal_sd, seed)?;
+            preflight_base, &config.estimated_params, param_plan, &proposal_sd, seed)?;
         let (base_lls, proposed_lls) = pf_noise::measure(
-            &config, &base, &proposed, n_particles, pf_noise::NOISE_PAIRS, seed,
+            &config, preflight_base, &proposed, n_particles, pf_noise::NOISE_PAIRS, seed,
         ).map_err(|e| format!(
             "pmmh: structural error during PF-noise check at base θ: {}", e))?;
         ll_mean = base_lls.iter().sum::<f64>() / base_lls.len() as f64;
