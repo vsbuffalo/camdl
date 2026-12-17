@@ -613,6 +613,11 @@ pub fn run_method(
                             format!("none of {} starts drawn under `starts = {}` could be \
                                      scored by the filter; the last: ",
                                 attempt + 1, starts.rule.spelled())
+                        } else if matches!(
+                            starts.rule,
+                            super::starts::ChainStarts::Spread(super::starts::Spread::FromTable { .. })
+                        ) {
+                            format!("from_table row {chain_id}: ")
                         } else {
                             String::new()
                         };

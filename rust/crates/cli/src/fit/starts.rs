@@ -16,6 +16,7 @@
 //! starts = "from_prior"                   # one draw per chain from the priors
 //! starts = { from_posterior = "@base" }   # one posterior row of @base per chain
 //! starts = { from_posterior = "@base", chains = [0, 2] }  # rows of chains 0 and 2 only
+//! starts = { from_table = "starts.tsv" }  # row i of starts.tsv for chain i
 //! starts = { from_mle = "@mle" }          # every chain at @mle's estimate
 //! starts = { from_params = "theta.toml" } # every chain at a hand-written point
 //! ```
@@ -105,6 +106,11 @@ pub enum Spread {
     /// fewer rows than chains.
     /// `chains` restricts the cloud to those source chains' rows.
     FromPosterior { source: Handle, chains: Option<ChainSelection> },
+    /// One row per chain from an analyst-supplied TSV of start points:
+    /// chain `i` starts at row `i` (0-based, no shuffle and no redraw).
+    /// The file must have at least as many rows as chains and one column
+    /// per estimated parameter.
+    FromTable { path: PathBuf },
 }
 
 /// The point rules: every chain at one vector.
@@ -139,7 +145,8 @@ impl ChainStartsKind {
 pub const BARE_RULES: &str = "uniform_unconstrained, lhs, uniform, from_prior, single";
 /// The sourced spellings, for error messages.
 pub const SOURCED_RULES: &str =
-    "{ from_posterior = \"@handle\" } (optionally with `chains = [..]`), { from_mle = \"@handle\" }, \
+    "{ from_posterior = \"@handle\" } (optionally with `chains = [..]`), \
+     { from_table = \"starts.tsv\" }, { from_mle = \"@handle\" }, \
      { from_params = \"params.toml\" }";
 
 impl ChainStarts {
@@ -174,6 +181,7 @@ impl ChainStarts {
             ChainStarts::Spread(Spread::Uniform) => "uniform",
             ChainStarts::Spread(Spread::FromPrior) => "from_prior",
             ChainStarts::Spread(Spread::FromPosterior { .. }) => "from_posterior",
+            ChainStarts::Spread(Spread::FromTable { .. }) => "from_table",
             ChainStarts::Point(Point::Declared) => "single",
             ChainStarts::Point(Point::FromMle { .. }) => "from_mle",
             ChainStarts::Point(Point::FromParams { .. }) => "from_params",
@@ -244,7 +252,8 @@ impl ChainStarts {
         match self {
             ChainStarts::Spread(Spread::FromPosterior { source, .. })
             | ChainStarts::Point(Point::FromMle { source }) => Some(source.0.clone()),
-            ChainStarts::Point(Point::FromParams { path }) => {
+            ChainStarts::Spread(Spread::FromTable { path })
+            | ChainStarts::Point(Point::FromParams { path }) => {
                 Some(path.to_string_lossy().into_owned())
             }
             _ => None,
@@ -296,6 +305,7 @@ impl ChainStarts {
             }
             ChainStarts::Spread(Spread::FromPrior)
             | ChainStarts::Spread(Spread::FromPosterior { .. })
+            | ChainStarts::Spread(Spread::FromTable { .. })
             | ChainStarts::Point(Point::FromMle { .. })
             | ChainStarts::Point(Point::FromParams { .. }) => true,
         }
@@ -331,6 +341,16 @@ impl ChainStarts {
             "from_posterior" | "from-posterior" => {
                 let src = sourced("a fit handle or a draws TSV")?;
                 Ok(ChainStarts::Spread(Spread::FromPosterior { source: Handle(src), chains: None }))
+            }
+            "from_table" | "from-table" => {
+                let src = sourced("a start-points TSV path")?;
+                if src.starts_with('@') {
+                    return Err(format!(
+                        "`from_table` reads a TSV file of start points, not a fit handle (`{src}`); \
+                         use `starts = {{ from_posterior = \"{src}\" }}` to start from a stored fit's posterior"
+                    ));
+                }
+                Ok(ChainStarts::Spread(Spread::FromTable { path: PathBuf::from(src) }))
             }
             "from_mle" | "from-mle" => {
                 let src = sourced("a fit handle")?;
@@ -515,6 +535,10 @@ mod tests {
             ChainStarts::Spread(Spread::FromPosterior { source: Handle("@base".into()), chains: None })
         );
         assert_eq!(
+            parse("starts = { from_table = \"starts.tsv\" }").unwrap(),
+            ChainStarts::Spread(Spread::FromTable { path: PathBuf::from("starts.tsv") })
+        );
+        assert_eq!(
             parse("starts = { from_mle = \"@mle\" }").unwrap(),
             ChainStarts::Point(Point::FromMle { source: Handle("@mle".into()) })
         );
@@ -522,6 +546,10 @@ mod tests {
             parse("starts = { from_params = \"theta.toml\" }").unwrap(),
             ChainStarts::Point(Point::FromParams { path: PathBuf::from("theta.toml") })
         );
+        let err = parse("starts = { from_table = \"@base\" }").unwrap_err();
+        assert!(err.contains("not a fit handle") && err.contains("from_posterior"), "{err}");
+        let err = parse("starts = { from_table = \"starts.tsv\", chains = [0] }").unwrap_err();
+        assert!(err.contains("only `from_posterior`"), "{err}");
     }
 
     #[test]
@@ -646,6 +674,7 @@ mod tests {
             "starts = \"lhs\"",
             "starts = \"from_prior\"",
             "starts = { from_posterior = \"@base\" }",
+            "starts = { from_table = \"starts.tsv\" }",
             "starts = { from_mle = \"@mle\" }",
             "starts = { from_params = \"p.toml\" }",
         ] {
@@ -673,6 +702,7 @@ mod tests {
         assert!(ChainStarts::Point(Point::FromParams { path: "p".into() }).is_point());
         assert!(!ChainStarts::Spread(Spread::Uniform).is_point());
         assert!(!ChainStarts::Spread(Spread::FromPosterior { source: Handle("@a".into()), chains: None }).is_point());
+        assert!(!ChainStarts::Spread(Spread::FromTable { path: "s.tsv".into() }).is_point());
         assert_eq!(ChainStarts::from_prior().kind().as_str(), "spread");
         assert_eq!(ChainStarts::Point(Point::Declared).kind().as_str(), "point");
     }
@@ -685,6 +715,7 @@ mod tests {
             ChainStarts::Spread(Spread::Uniform),
             ChainStarts::Spread(Spread::FromPrior),
             ChainStarts::Spread(Spread::FromPosterior { source: Handle("@a".into()), chains: None }),
+            ChainStarts::Spread(Spread::FromTable { path: "s.tsv".into() }),
             ChainStarts::Point(Point::Declared),
             ChainStarts::Point(Point::FromMle { source: Handle("@a".into()) }),
             ChainStarts::Point(Point::FromParams { path: "p".into() }),

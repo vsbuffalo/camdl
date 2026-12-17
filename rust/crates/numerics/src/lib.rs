@@ -246,6 +246,83 @@ pub fn gammp_inv(a: f64, p: f64) -> f64 {
     x
 }
 
+/// Regularized incomplete beta function `I_x(a, b) = B(x; a, b) / B(a, b)`,
+/// the CDF of `Beta(a, b)` at `x ∈ [0, 1]`, for `a > 0`, `b > 0`.
+///
+/// Uses the symmetry relation `I_x(a, b) = 1 − I_{1−x}(b, a)` when
+/// `x > (a + 1) / (a + b + 2)` and evaluates Lentz's continued fraction
+/// (Numerical Recipes §6.4; DiDonato & Morris 1992). Returns a value in
+/// `[0, 1]`; `NaN` for `a ≤ 0`, `b ≤ 0`, or non-finite inputs.
+pub fn betai(a: f64, b: f64, x: f64) -> f64 {
+    if !a.is_finite() || !b.is_finite() || !x.is_finite() || a <= 0.0 || b <= 0.0 {
+        return f64::NAN;
+    }
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let bt = (lgamma(a + b) - lgamma(a) - lgamma(b) + a * x.ln() + b * (1.0 - x).ln()).exp();
+    if x < (a + 1.0) / (a + b + 2.0) {
+        (bt * betacf(a, b, x) / a).clamp(0.0, 1.0)
+    } else {
+        (1.0 - bt * betacf(b, a, 1.0 - x) / b).clamp(0.0, 1.0)
+    }
+}
+
+/// Continued fraction for the regularized incomplete beta function via
+/// modified Lentz's method.
+fn betacf(a: f64, b: f64, x: f64) -> f64 {
+    const MAX_IT: usize = 200;
+    const EPS: f64 = 3.0e-15;
+    const FPMIN: f64 = 1.0e-300;
+
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+    let mut c = 1.0;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < FPMIN {
+        d = FPMIN;
+    }
+    d = 1.0 / d;
+    let mut h = d;
+    for m in 1..=MAX_IT {
+        let mf = m as f64;
+        let m2 = 2.0 * mf;
+        // Even step.
+        let aa = mf * (b - mf) * x / ((qam + m2) * (a + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        h *= d * c;
+        // Odd step.
+        let aa = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        let del = d * c;
+        h *= del;
+        if (del - 1.0).abs() < EPS {
+            break;
+        }
+    }
+    h
+}
+
 /// Numerically stable log-sum-exp.
 ///
 /// The two infinite maxima are distinguished: if `max = +∞`, at least one
@@ -804,5 +881,24 @@ mod tests {
         assert_eq!((with_fail.n_ok, with_fail.n_collapsed, with_fail.n_failed), (2, 0, 1));
         assert_eq!(with_fail.loglik, None);
         assert_eq!((with_fail.loglik_se, with_fail.replicate_loglik_sd, with_fail.replicate_ess), (None, None, None));
+    }
+
+    #[test]
+    fn betai_matches_closed_forms_and_symmetry() {
+        for &x in &[0.0, 0.05, 0.25, 0.5, 0.73, 0.95, 1.0] {
+            // Beta(1, 1) = Uniform(0, 1): I_x(1, 1) = x
+            assert!((betai(1.0, 1.0, x) - x).abs() < 1e-13, "x={x}");
+            // Beta(2, 1): I_x(2, 1) = x^2
+            assert!((betai(2.0, 1.0, x) - x * x).abs() < 1e-13, "x={x}");
+            // Beta(1, 2): I_x(1, 2) = 1 - (1 - x)^2
+            assert!((betai(1.0, 2.0, x) - (1.0 - (1.0 - x).powi(2))).abs() < 1e-13, "x={x}");
+            // Beta(2, 3): I_x(2, 3) = x^2 * (6 - 8x + 3x^2)
+            let exact_2_3 = x * x * (6.0 - 8.0 * x + 3.0 * x * x);
+            assert!((betai(2.0, 3.0, x) - exact_2_3).abs() < 1e-13, "x={x}");
+            // Symmetry: I_x(a, b) + I_{1-x}(b, a) = 1
+            assert!((betai(12.0, 8.0, x) + betai(8.0, 12.0, 1.0 - x) - 1.0).abs() < 1e-12, "x={x}");
+        }
+        assert!(betai(0.0, 1.0, 0.5).is_nan());
+        assert!(betai(1.0, -1.0, 0.5).is_nan());
     }
 }

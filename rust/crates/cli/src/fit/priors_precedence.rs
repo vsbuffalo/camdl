@@ -317,6 +317,7 @@ mod tests {
             bounds: Some((0.01, 2.0)),
             prior: prior.map(crate::fit::config_v2::EstimatePriorSpec::Dist),
             start: None,
+            starts: None,
         }
     }
 

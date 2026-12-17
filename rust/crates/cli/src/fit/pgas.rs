@@ -1172,6 +1172,11 @@ pub fn run_method(
                     let tried = if attempt > 0 {
                         format!("none of {} starts drawn under `starts = {}` could run; the last: ",
                             attempt + 1, starts.rule.spelled())
+                    } else if matches!(
+                        starts.rule,
+                        super::starts::ChainStarts::Spread(super::starts::Spread::FromTable { .. })
+                    ) {
+                        format!("from_table row {chain_id}: ")
                     } else {
                         String::new()
                     };

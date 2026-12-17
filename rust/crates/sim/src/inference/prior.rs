@@ -513,6 +513,152 @@ impl Prior {
             K::Exponential => Density::Exponential { rate: arg("rate") },
         })
     }
+
+    /// Fraction of this prior's probability mass cut off by `[lo, hi]`,
+    /// returned as `Some((below_lo, above_hi))` where `below_lo = P(θ < lo)`
+    /// and `above_hi = P(θ > hi)`. Returns `None` for improper (`Flat`) or
+    /// `Hierarchical` priors (whose hyperparameters vary with sampler state).
+    pub fn truncated_mass(&self, lo: f64, hi: f64) -> Option<(f64, f64)> {
+        match self {
+            Prior::Fixed(d) => d.truncated_mass(lo, hi),
+            Prior::Hierarchical(_) => None,
+        }
+    }
+}
+
+impl Density<f64> {
+    /// Cumulative distribution function `F(x) = P(θ ≤ x)` on the natural scale.
+    /// Returns `None` for improper (`Flat`) or invalid-parameter densities.
+    pub fn cdf(&self, x: f64) -> Option<f64> {
+        if x.is_nan() {
+            return None;
+        }
+        let val = match *self {
+            Density::Flat => return None,
+            Density::Uniform { lower, upper } => {
+                if !lower.is_finite() || !upper.is_finite() || lower >= upper {
+                    return None;
+                }
+                if x <= lower {
+                    0.0
+                } else if x >= upper {
+                    1.0
+                } else {
+                    (x - lower) / (upper - lower)
+                }
+            }
+            Density::Normal { mean, sd } => {
+                if !mean.is_finite() || !sd.is_finite() || sd <= 0.0 {
+                    return None;
+                }
+                normal_cdf((x - mean) / sd)
+            }
+            Density::TransformedNormal { mean, sd } => {
+                if !mean.is_finite() || !sd.is_finite() || sd <= 0.0 {
+                    return None;
+                }
+                if x <= 0.0 {
+                    0.0
+                } else if x.is_infinite() {
+                    1.0
+                } else {
+                    normal_cdf((x.ln() - mean) / sd)
+                }
+            }
+            Density::HalfNormal { sigma } => {
+                if !sigma.is_finite() || sigma <= 0.0 {
+                    return None;
+                }
+                if x <= 0.0 {
+                    0.0
+                } else if x.is_infinite() {
+                    1.0
+                } else {
+                    (2.0 * normal_cdf(x / sigma) - 1.0).clamp(0.0, 1.0)
+                }
+            }
+            Density::Beta { alpha, beta } => {
+                if !alpha.is_finite() || !beta.is_finite() || alpha <= 0.0 || beta <= 0.0 {
+                    return None;
+                }
+                if x <= 0.0 {
+                    0.0
+                } else if x >= 1.0 {
+                    1.0
+                } else {
+                    numerics::betai(alpha, beta, x)
+                }
+            }
+            Density::Gamma { shape, rate } => {
+                if !shape.is_finite() || !rate.is_finite() || shape <= 0.0 || rate <= 0.0 {
+                    return None;
+                }
+                if x <= 0.0 {
+                    0.0
+                } else if x.is_infinite() {
+                    1.0
+                } else {
+                    numerics::gammp(shape, rate * x)
+                }
+            }
+            Density::Exponential { rate } => {
+                if !rate.is_finite() || rate <= 0.0 {
+                    return None;
+                }
+                if x <= 0.0 {
+                    0.0
+                } else if x.is_infinite() {
+                    1.0
+                } else {
+                    (-(-rate * x).exp_m1()).clamp(0.0, 1.0)
+                }
+            }
+            Density::LogUniform { lower, upper } => {
+                if !lower.is_finite() || !upper.is_finite() || lower <= 0.0 || lower >= upper {
+                    return None;
+                }
+                if x <= lower {
+                    0.0
+                } else if x >= upper {
+                    1.0
+                } else {
+                    ((x / lower).ln() / (upper / lower).ln()).clamp(0.0, 1.0)
+                }
+            }
+            Density::TruncatedNormal { mean, sd, lower, upper } => {
+                if !mean.is_finite()
+                    || !sd.is_finite()
+                    || sd <= 0.0
+                    || !lower.is_finite()
+                    || !upper.is_finite()
+                    || lower >= upper
+                {
+                    return None;
+                }
+                if x <= lower {
+                    0.0
+                } else if x >= upper {
+                    1.0
+                } else {
+                    let f_lo = normal_cdf((lower - mean) / sd);
+                    let f_hi = normal_cdf((upper - mean) / sd);
+                    let denom = f_hi - f_lo;
+                    if denom <= 0.0 {
+                        return None;
+                    }
+                    ((normal_cdf((x - mean) / sd) - f_lo) / denom).clamp(0.0, 1.0)
+                }
+            }
+        };
+        val.is_finite().then_some(val.clamp(0.0, 1.0))
+    }
+
+    /// Fraction of probability mass cut off below `lo` and above `hi`.
+    pub fn truncated_mass(&self, lo: f64, hi: f64) -> Option<(f64, f64)> {
+        let below = if lo.is_finite() { self.cdf(lo)? } else { 0.0 };
+        let above = if hi.is_finite() { 1.0 - self.cdf(hi)? } else { 0.0 };
+        Some((below.clamp(0.0, 1.0), above.clamp(0.0, 1.0)))
+    }
 }
 
 #[cfg(test)]
@@ -820,5 +966,42 @@ mod tests {
         assert_eq!(p.log_density(&t.prior_point(z)), -z - HALF_LN_2PI - 0.8_f64.ln() - 0.5 * u * u);
         assert_eq!(p.log_density(&PriorPoint::natural(t.inverse(z))), f64::NEG_INFINITY,
             "θ = 0 directly has no finite log");
+    }
+
+    #[test]
+    fn truncated_mass_matches_analytical_tails() {
+        // Exponential(rate = 20.8): lower bound 0.044 cuts ~60% below.
+        let exp_p = Prior::Fixed(Density::Exponential { rate: 20.8 });
+        let (below, above) = exp_p.truncated_mass(0.044, f64::INFINITY).unwrap();
+        let expected_below = 1.0 - (-20.8 * 0.044_f64).exp();
+        assert!((below - expected_below).abs() < 1e-12);
+        assert_eq!(above, 0.0);
+
+        // Beta(12, 8) (mean 0.6): upper bound 0.66 cuts ~30% above, 0 below 0.
+        let beta_p = Prior::Fixed(Density::Beta { alpha: 12.0, beta: 8.0 });
+        let (b_lo, b_hi) = beta_p.truncated_mass(0.0, 0.66).unwrap();
+        assert_eq!(b_lo, 0.0);
+        assert!(b_hi > 0.25 && b_hi < 0.35, "b_hi={b_hi}");
+
+        // Normal(0, 1) on [-1.96, 1.96]: ~2.5% each side.
+        let norm_p = Prior::Fixed(Density::Normal { mean: 0.0, sd: 1.0 });
+        let (n_lo, n_hi) = norm_p.truncated_mass(-1.9599639845, 1.9599639845).unwrap();
+        assert!((n_lo - 0.025).abs() < 1e-6);
+        assert!((n_hi - 0.025).abs() < 1e-6);
+
+        // LogNormal(0, 1) on [1, inf): median 1 cuts exactly 50% below.
+        let ln_p = Prior::Fixed(Density::TransformedNormal { mean: 0.0, sd: 1.0 });
+        let (l_lo, l_hi) = ln_p.truncated_mass(1.0, f64::INFINITY).unwrap();
+        assert!((l_lo - 0.5).abs() < 1e-12);
+        assert_eq!(l_hi, 0.0);
+
+        // Gamma(1, 2) == Exponential(2).
+        let gam_p = Prior::Fixed(Density::Gamma { shape: 1.0, rate: 2.0 });
+        let (g_lo, g_hi) = gam_p.truncated_mass(0.5, 2.0).unwrap();
+        assert!((g_lo - (1.0 - (-1.0_f64).exp())).abs() < 1e-12);
+        assert!((g_hi - (-4.0_f64).exp()).abs() < 1e-12);
+
+        // Flat returns None.
+        assert!(Prior::Fixed(Density::Flat).truncated_mass(0.0, 1.0).is_none());
     }
 }

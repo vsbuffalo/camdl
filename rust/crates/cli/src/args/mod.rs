@@ -1031,9 +1031,10 @@ pub struct FitRunFlags {
     /// Where the method's chains begin, overriding the file's `starts`. A
     /// rule name — `uniform_unconstrained`, `lhs`, `uniform`, `from_prior`,
     /// `single` — or a sourced rule with its source: `from_posterior=@base`
-    /// (one posterior row per chain), `from_mle=@mle` (every chain at that
-    /// fit's estimate), `from_params=theta.toml`. Default when neither the
-    /// file nor this flag says: `from_prior` if every estimated parameter
+    /// (one posterior row per chain), `from_table=starts.tsv` (row i for
+    /// chain i from an analyst-supplied TSV), `from_mle=@mle` (every chain at
+    /// that fit's estimate), `from_params=theta.toml`. Default when neither
+    /// the file nor this flag says: `from_prior` if every estimated parameter
     /// declares a prior, `uniform_unconstrained` otherwise. Keyed into the
     /// run's identity, like the file's own `starts`.
     #[arg(long, value_name = "SPEC")]
@@ -2929,6 +2930,7 @@ pub struct ProfileArgs {
     /// `uniform_unconstrained`, `lhs`, `uniform`, `from_prior`,
     /// `single` — or a sourced rule with its source:
     /// `from_posterior=@base` (one posterior row per chain),
+    /// `from_table=starts.tsv` (row i for chain i from a TSV),
     /// `from_mle=@mle` (every chain at that fit's estimate),
     /// `from_params=theta.toml`. The chains it draws span the
     /// non-focal estimated parameters' bounds, and a source binds those
@@ -4166,6 +4168,9 @@ mod tests {
             ("single", ChainStarts::Point(Point::Declared)),
             ("from_posterior=@base", ChainStarts::Spread(Spread::FromPosterior {
                 source: crate::fit::starts::Handle("@base".into()), chains: None,
+            })),
+            ("from_table=starts.tsv", ChainStarts::Spread(Spread::FromTable {
+                path: "starts.tsv".into(),
             })),
             ("from_mle=@mle", ChainStarts::Point(Point::FromMle {
                 source: crate::fit::starts::Handle("@mle".into()),

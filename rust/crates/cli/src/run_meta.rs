@@ -1193,6 +1193,9 @@ mod tests {
             (ChainStarts::Spread(Spread::FromPosterior {
                 source: Handle("draws.tsv".into()), chains: None
             }), "from_posterior"),
+            (ChainStarts::Spread(Spread::FromTable {
+                path: "starts.tsv".into(),
+            }), "from_table"),
             (ChainStarts::Point(Point::FromMle {
                 source: Handle("@mle".into()),
             }), "from_mle"),
@@ -1254,6 +1257,13 @@ mod tests {
                     path: "/tmp/params.toml".into(),
                 },
             },
+            ChainStart {
+                chain_id: 4,
+                values: HashMap::from([("beta".into(), 0.5_f64)]),
+                source: InitSource::TableRow {
+                    row: 4, path: "/tmp/starts.tsv".into(),
+                },
+            },
         ];
         let cs = DrawnStarts::fresh(starts, ChainStarts::from_prior());
         let prov = InitProvenance::from_chain_starts(&cs);
@@ -1262,6 +1272,7 @@ mod tests {
         assert_eq!(prov.chains[1]["beta"].source, "posterior_row");
         assert_eq!(prov.chains[2]["beta"].source, "mle_point");
         assert_eq!(prov.chains[3]["beta"].source, "params_point");
+        assert_eq!(prov.chains[4]["beta"].source, "table_row");
         // JSON round-trip preserves the tags.
         let json = serde_json::to_string(&prov).unwrap();
         let parsed: InitProvenance = serde_json::from_str(&json).unwrap();

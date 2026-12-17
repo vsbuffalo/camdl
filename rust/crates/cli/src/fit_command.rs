@@ -504,6 +504,19 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
         if let Err(e) = crate::fit::runner::validate_prior_transform_compat(&cell.problem.estimate, &model) {
             out.fail(format!("error: {e}"));
         }
+        if let Err(e) = crate::fit::runner::validate_start_boxes(&cell.problem.estimate, &model) {
+            out.fail(format!("error: {e}"));
+        }
+        let reads_priors = method.algorithm.requires_priors()
+            || matches!(
+                starts_rule,
+                crate::fit::starts::ChainStarts::Spread(crate::fit::starts::Spread::FromPrior)
+            );
+        if reads_priors {
+            for msg in crate::fit::runner::prior_truncation_warnings(&cell.problem.estimate, &model) {
+                out.say(format_args!("{} {msg}", crate::out::paint::warning_tag()));
+            }
+        }
         let attributes = ProblemAttributes {
             model: model_stem.clone(),
             sweep_point: (!cell.sweep_point.is_empty()).then(|| point_slug(&cell.sweep_point)),

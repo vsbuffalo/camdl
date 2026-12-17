@@ -1359,9 +1359,12 @@ fn run_profile(
         // `if2_params`, so that is the set the starts bind.
         let mut starts_view = resolved.clone();
         starts_view.estimate_set = if2_params.iter().map(|p| p.name.clone()).collect();
+        let draw_specs = crate::fit::runner::build_start_draw_specs(&if2_params, &fit_estimate, &resolved.model)
+            .unwrap_or_else(|e| out.fail(format!("error: {e}")));
         let ctx = crate::fit::chain_starts::StartContext {
             resolved: &starts_view,
             base_specs: &if2_params,
+            draw_specs: &draw_specs,
             priors: &priors,
         };
         crate::fit::chain_starts::draw_chain_starts(&ctx, &resolved_starts, n_starts, seed_base)

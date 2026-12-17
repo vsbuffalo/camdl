@@ -797,6 +797,79 @@ fn a_start_keys_the_run_and_not_the_problem() {
     assert_ne!(ra.key(), rb.key(), "a start is the run's");
 }
 
+/// A per-parameter start box (`[estimate.<p>] starts = [lo, hi]`) is part of
+/// the run's start source, not the scientific problem: changing it preserves
+/// the problem key, re-keys the run, and round-trips through `method.toml`.
+#[test]
+fn a_start_box_keys_the_run_and_not_the_problem() {
+    let fx = fixture();
+    let o = open();
+    let a = fx.config(&fit_toml_with("file = \"wide.tsv\"", "starts = [0.2, 0.8]", "beta = 0.05"));
+    let b = fx.config(&fit_toml_with("file = \"wide.tsv\"", "starts = [0.3, 0.7]", "beta = 0.05"));
+    let (pa, pb) = (resolved(&fx, &o, &a), resolved(&fx, &o, &b));
+    assert_eq!(pa.identity.key(), pb.identity.key(), "a start box is not the problem's");
+    let problem = store_problem(&o, &pa);
+    let (ra, _) = run_identity(&fx.model, &problem, &a);
+    let (rb, _) = run_identity(&fx.model, &problem, &b);
+    assert_ne!(ra.key(), rb.key(), "a start box keys the run");
+    let rendered = method_toml(a.inference.method.as_ref().unwrap(), &ra.chain).expect("method_toml renders");
+    let back = read_method_toml(&rendered).expect("method_toml parses back");
+    assert_eq!(back.estimate["beta"].starts, Some((0.2, 0.8)));
+}
+
+/// `starts = { from_table = "starts.tsv" }` keys the run by the table's bytes
+/// (not its filename), preserves the problem key, and produces a distinct run
+/// key from `starts = { from_posterior = "starts.tsv" }` on the same file.
+#[test]
+fn from_table_keys_by_file_bytes_and_differs_from_from_posterior() {
+    let fx = fixture();
+    let o = open();
+    let tsv1 = fx.dir.path().join("starts_a.tsv");
+    let tsv2 = fx.dir.path().join("starts_b.tsv");
+    let tsv_edited = fx.dir.path().join("starts_edited.tsv");
+    std::fs::write(&tsv1, "beta\tgamma\n0.2\t0.1\n0.4\t0.2\n").unwrap();
+    std::fs::write(&tsv2, "beta\tgamma\n0.2\t0.1\n0.4\t0.2\n").unwrap();
+    std::fs::write(&tsv_edited, "beta\tgamma\n0.2\t0.1\n0.5\t0.2\n").unwrap();
+
+    let cfg_with = |starts_line: &str| {
+        let mut toml = fit_toml_with("file = \"wide.tsv\"", "start = 0.4", "beta = 0.05");
+        toml = toml.replace("starts = \"from_prior\"", starts_line);
+        fx.config(&toml)
+    };
+    let a = cfg_with("starts = { from_table = \"starts_a.tsv\" }");
+    let b = cfg_with("starts = { from_table = \"starts_b.tsv\" }");
+    let c = cfg_with("starts = { from_table = \"starts_edited.tsv\" }");
+    let p = cfg_with("starts = { from_posterior = \"starts_a.tsv\" }");
+
+    let pa = resolved(&fx, &o, &a);
+    let problem = store_problem(&o, &pa);
+    let key_for = |cfg: &FitConfig| {
+        let method = cfg.inference.method.as_ref().unwrap();
+        let rule = method.starts.clone().unwrap();
+        let rs = crate::fit::chain_starts::resolve_starts(&rule, false, None).unwrap();
+        let input = rs.source.unwrap().input;
+        let starts = StartSource::of(method, &cfg.problem.estimate, input).unwrap();
+        let steps = crate::fit::steps::resolve_for(method, &cfg.problem, &fx.model).unwrap();
+        let (settings, length) = MethodIdentity::of(method, &steps, &fx.model.reparameterizations).unwrap();
+        FitRunIdentity {
+            chain: ChainIdentity {
+                problem: problem.dep_all(),
+                method: settings,
+                jacobian_model: None,
+                seed: ProcessSeed { seed: 1 },
+                starts,
+            },
+            length,
+            resumed_from: None,
+        }
+        .key()
+    };
+    let (ka, kb, kc, kp) = (key_for(&a), key_for(&b), key_for(&c), key_for(&p));
+    assert_eq!(ka, kb, "identical start-table bytes at two paths share one run key");
+    assert_ne!(ka, kc, "editing a row in starts.tsv re-keys the run");
+    assert_ne!(ka, kp, "from_table and from_posterior on the same TSV have distinct run keys");
+}
+
 /// A run stored before the steps moved to `[method]` wrote `rw_sd` and
 /// `perturb_only_at_t0` in its `method.toml`'s `[estimate]`. Reading it sets
 /// them aside and keeps the start; a live config with them is refused.

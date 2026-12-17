@@ -250,14 +250,14 @@ pub(crate) enum StartInput {
     /// `from_mle` or `from_posterior`: the part of a stored run's file the
     /// starts are read from.
     Run { source: Dep<FitRun> },
-    /// `from_params`: the file's bytes.
+    /// `from_params`, `from_table`, or a loose `from_posterior` TSV: the file's bytes.
     File { file: InputFile },
 }
 
 /// Where a run's chains start: the rule, what it reads, and the starts
 /// `[estimate]` writes.
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "fit_starts", version = 2)]
+#[identity(tag = "fit_starts", version = 3)]
 pub(crate) struct StartSource {
     /// The rule's identity value (`ChainStarts::identity_value`), as
     /// canonical JSON.
@@ -267,6 +267,10 @@ pub(crate) struct StartSource {
     /// It sits in `[estimate]` in the file and changes only where a run
     /// begins, so two runs that differ only in it share a problem.
     pub written: BTreeMap<String, Finite>,
+    /// `[estimate].starts`, by name: per-parameter start boxes drawn from by
+    /// spread rules without walling the search. Changes only where a run
+    /// begins, so two runs that differ only in it share a problem.
+    pub boxes: BTreeMap<String, (Finite, Finite)>,
 }
 
 /// Everything about a run except how long it is. A resume must match this
@@ -334,7 +338,15 @@ impl StartSource {
             .filter_map(|(name, spec)| spec.start.map(|s| (name, s)))
             .map(|(name, s)| Ok((name.clone(), finite(s, &format!("[estimate.{name}] start"))?)))
             .collect::<Result<BTreeMap<_, _>, String>>()?;
-        Ok(StartSource { rule: canonical_json(&rule)?, input, written })
+        let boxes = estimate
+            .iter()
+            .filter_map(|(name, spec)| spec.starts.map(|b| (name, b)))
+            .map(|(name, (lo, hi))| {
+                let what = format!("[estimate.{name}] starts");
+                Ok((name.clone(), (finite(lo, &what)?, finite(hi, &what)?)))
+            })
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
+        Ok(StartSource { rule: canonical_json(&rule)?, input, written, boxes })
     }
 }
 
@@ -862,7 +874,7 @@ pub(crate) fn resolve_problem(
 pub(crate) fn problem_estimate(estimate: &IndexMap<String, EstimateSpecV2>) -> Result<Estimate, String> {
     let mut problem = Vec::new();
     for (name, spec) in estimate {
-        let EstimateSpecV2 { bounds, prior, start: _ } = spec;
+        let EstimateSpecV2 { bounds, prior, start: _, starts: _ } = spec;
         let what = |key: &str| format!("[estimate.{name}] {key}");
         let bounds = match bounds {
             Some((lo, hi)) => Some((finite(*lo, &what("bounds"))?, finite(*hi, &what("bounds"))?)),
@@ -1219,12 +1231,14 @@ pub(crate) fn problem_files(problem: &ResolvedProblem) -> Vec<crate::result_file
     v
 }
 
-/// One estimated parameter's start, as `method.toml` writes it.
+/// One estimated parameter's start and/or start box, as `method.toml` writes it.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StartEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    starts: Option<(f64, f64)>,
 }
 
 /// What `method.toml` holds.
@@ -1305,8 +1319,13 @@ fn with_resolved_steps(method: &Method, id: &MethodIdentity) -> Result<Method, S
 /// source as the run stores it.
 fn method_toml(method: &Method, chain: &ChainIdentity) -> Result<String, String> {
     let method = &with_resolved_steps(method, &chain.method)?;
-    let estimate =
-        chain.starts.written.iter().map(|(name, s)| (name.clone(), StartEntry { start: Some(s.get()) })).collect();
+    let mut estimate: BTreeMap<String, StartEntry> = BTreeMap::new();
+    for (name, s) in &chain.starts.written {
+        estimate.entry(name.clone()).or_default().start = Some(s.get());
+    }
+    for (name, (lo, hi)) in &chain.starts.boxes {
+        estimate.entry(name.clone()).or_default().starts = Some((lo.get(), hi.get()));
+    }
     let doc = MethodToml { method: method.clone(), estimate };
     let text = toml::to_string(&doc).map_err(|e| format!("cannot write method.toml: {e}"))?;
     let back: MethodToml =
@@ -1528,8 +1547,9 @@ pub(crate) fn read_fit(store: &Store, handle: &Handle) -> Result<StoredFit, Stri
                 .estimate
                 .get_mut(&name)
                 .ok_or_else(|| format!("{METHOD_FILE}: `{name}` is not estimated in the run's problem"))?;
-            let StartEntry { start } = p;
+            let StartEntry { start, starts } = p;
             spec.start = start;
+            spec.starts = starts;
         }
         config.inference.method = Some(method);
         config.inference.predict = predict_defaults(r)?;

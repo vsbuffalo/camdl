@@ -649,6 +649,17 @@ pub struct EstimateSpecV2 {
     /// keys it.
     #[serde(default)]
     pub start: Option<f64>,
+
+    /// Optional per-parameter starting box `[lo, hi]`, separate from `bounds`.
+    /// When set, box-drawing start rules (`lhs`, `uniform`,
+    /// `uniform_unconstrained`, and `from_prior`'s no-prior fallback) draw
+    /// chain starts inside `starts` while the search transform, walls, and
+    /// prior truncation stay on `bounds` (the model domain when `bounds` is
+    /// omitted). Must be finite with `lo < hi` and lie inside the resolved
+    /// `bounds`. Belongs to the run (`fit_store::StartSource`), not the
+    /// problem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts: Option<(f64, f64)>,
 }
 
 /// One `[method.perturbation]` entry: IF2's random-walk SD for one estimated
@@ -3904,10 +3915,10 @@ impl ChainStarts {
         match self {
             ChainStarts::Spread(Spread::FromPosterior { source, .. })
             | ChainStarts::Point(Point::FromMle { source }) => anchor(&mut source.0),
-            ChainStarts::Point(Point::FromParams { path }) => {
-                let mut s = path.to_string_lossy().into_owned();
+            ChainStarts::Point(Point::FromParams { path })
+            | ChainStarts::Spread(Spread::FromTable { path }) => {
+                let s = path.to_string_lossy().into_owned();
                 *path = PathBuf::from(crate::util::resolve_relative_to_toml(toml_path, &s));
-                let _ = &mut s;
             }
             _ => {}
         }
@@ -6964,6 +6975,7 @@ cooling = 0.9
                 bounds: None,
                 prior: None,
                 start: None,
+                starts: None,
             });
         }
         m

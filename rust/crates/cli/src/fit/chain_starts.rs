@@ -59,6 +59,8 @@ pub enum InitSource {
     PriorDraw { seed: u64 },
     /// One row of a posterior draws TSV.
     PosteriorRow { row: usize, path: PathBuf },
+    /// Row `row` (0-based) of an analyst-supplied start-points TSV.
+    TableRow { row: usize, path: PathBuf },
     /// All chains at the point estimate a stored fit's `fit_state.toml`
     /// records.
     MlePoint { path: PathBuf },
@@ -76,6 +78,7 @@ impl InitSource {
             InitSource::LhsCell{..}     => "lhs_cell",
             InitSource::PriorDraw{..}   => "prior_draw",
             InitSource::PosteriorRow{..}=> "posterior_row",
+            InitSource::TableRow{..}    => "table_row",
             InitSource::MlePoint{..}    => "mle_point",
             InitSource::ParamsPoint{..} => "params_point",
         }
@@ -162,7 +165,7 @@ pub struct DrawnStarts {
 /// base point at one chain, so there is nothing new to draw there either.
 pub fn can_redraw(rule: &ChainStarts, n_chains: usize) -> bool {
     match rule {
-        ChainStarts::Point(_) => false,
+        ChainStarts::Point(_) | ChainStarts::Spread(Spread::FromTable { .. }) => false,
         ChainStarts::Spread(Spread::Uniform)
         | ChainStarts::Spread(Spread::Lhs)
         | ChainStarts::Spread(Spread::UniformUnconstrained) => n_chains >= 2,
@@ -327,10 +330,11 @@ impl std::fmt::Display for InitError {
                 params.join(", ")),
             InitError::NoFiniteBox { params } => write!(
                 f,
-                "this rule draws each chain's start within the parameter's search box, \
-                 and these parameters have no finite one: {}. Give them bounds (`in [lo, hi]` \
-                 in the model, or `bounds = [lo, hi]` in [estimate]), or choose a different \
-                 --starts rule: `from_prior` draws from each parameter's prior, `single` \
+                "this rule draws each chain's start within a finite box, \
+                 and these parameters have no finite one: {}. Give them a start box \
+                 (`starts = [lo, hi]` in [estimate], which does not wall the search) or \
+                 bounds (`bounds = [lo, hi]` in [estimate] or `in [lo, hi]` in the model), \
+                 or choose a different --starts rule: `from_prior` draws from each parameter's prior, `single` \
                  starts every chain at the declared starts.",
                 params.join(", ")),
             InitError::Unresolved { rule } => write!(
@@ -472,7 +476,8 @@ pub fn resolve_starts(
     store: Option<&store::Store>,
 ) -> Result<ResolvedStarts, String> {
     let handle = match rule {
-        ChainStarts::Point(Point::FromParams { path }) => {
+        ChainStarts::Point(Point::FromParams { path })
+        | ChainStarts::Spread(Spread::FromTable { path }) => {
             return ResolvedStarts::from_file(rule.clone(), path.clone());
         }
         ChainStarts::Spread(Spread::FromPosterior { source, .. })
@@ -567,7 +572,14 @@ pub fn refuse_sampler_as_mle_source(method: &str, handle: &str) -> Result<(), St
 /// sampler scores against — which is the distribution `from_prior` draws.
 pub struct StartContext<'a> {
     pub resolved: &'a ResolvedParameters,
+    /// Search-domain specs (derived from resolved `bounds`). Used for
+    /// `within_rounding_of_an_end` and `from_prior` box truncation.
     pub base_specs: &'a [EstimatedParam],
+    /// Start-drawing specs: identical to `base_specs` except any parameter with
+    /// `[estimate.<p>] starts = [lo, hi]` carries its start-box transform. Used
+    /// by box-spreading rules (`lhs`, `uniform`, `uniform_unconstrained`) and
+    /// `from_prior`'s uniform fallback for parameters without a prior.
+    pub draw_specs: &'a [EstimatedParam],
     pub priors: &'a [(String, Prior)],
 }
 
@@ -631,7 +643,7 @@ fn is_drawn(cs: &ChainStart) -> bool {
     match cs.source {
         InitSource::UniformDraw { .. } => cs.chain_id != 0,
         InitSource::UnconstrainedDraw { .. } | InitSource::LhsCell { .. } | InitSource::PriorDraw { .. } => true,
-        InitSource::SeededBase | InitSource::PosteriorRow { .. }
+        InitSource::SeededBase | InitSource::PosteriorRow { .. } | InitSource::TableRow { .. }
         | InitSource::MlePoint { .. } | InitSource::ParamsPoint { .. } => false,
     }
 }
@@ -706,7 +718,7 @@ fn draw_chain_starts_once(
             ChainStarts::Spread(Spread::Uniform | Spread::Lhs | Spread::UniformUnconstrained)
         )
     {
-        refuse_spread_without_finite_box(ctx.base_specs)?;
+        refuse_spread_without_finite_box(ctx.draw_specs)?;
     }
     let drawn = match &rule {
         ChainStarts::Point(Point::Declared) => draw_single(ctx.resolved, n_chains),
@@ -715,7 +727,7 @@ fn draw_chain_starts_once(
                 draw_single(ctx.resolved, n_chains)
             } else {
                 from_specs(
-                    super::init::build_uniform_chain_starts(ctx.base_specs, n_chains, seed),
+                    super::init::build_uniform_chain_starts(ctx.draw_specs, n_chains, seed),
                     |chain_id| InitSource::UniformDraw { seed: derive_chain_seed(seed, chain_id) },
                 )
             }
@@ -725,7 +737,7 @@ fn draw_chain_starts_once(
                 draw_single(ctx.resolved, n_chains)
             } else {
                 from_specs(
-                    super::init::build_lhs_chain_starts(ctx.base_specs, n_chains, seed),
+                    super::init::build_lhs_chain_starts(ctx.draw_specs, n_chains, seed),
                     |chain_id| InitSource::LhsCell { row: chain_id },
                 )
             }
@@ -736,7 +748,7 @@ fn draw_chain_starts_once(
             } else {
                 from_specs(
                     super::init::build_uniform_unconstrained_chain_starts(
-                        ctx.base_specs, n_chains, seed,
+                        ctx.draw_specs, n_chains, seed,
                     ),
                     |chain_id| InitSource::UnconstrainedDraw {
                         seed: derive_chain_seed(seed, chain_id),
@@ -745,11 +757,15 @@ fn draw_chain_starts_once(
             }
         }
         ChainStarts::Spread(Spread::FromPrior) => {
-            draw_from_prior(ctx.resolved, ctx.base_specs, ctx.priors, n_chains, seed)?
+            draw_from_prior(ctx.resolved, ctx.base_specs, ctx.draw_specs, ctx.priors, n_chains, seed)?
         }
         ChainStarts::Spread(Spread::FromPosterior { chains, .. }) => {
             let source = source()?;
             draw_from_posterior(ctx.resolved, &source.file, &source.text()?, chains.as_ref(), n_chains, seed)?
+        }
+        ChainStarts::Spread(Spread::FromTable { .. }) => {
+            let source = source()?;
+            draw_from_table(ctx.resolved, ctx.base_specs, &source.file, &source.text()?, n_chains)?
         }
         ChainStarts::Point(Point::FromMle { .. }) => {
             draw_from_mle(ctx.resolved, &source()?.file, n_chains)?
@@ -829,16 +845,23 @@ fn draw_single(resolved: &ResolvedParameters, n_chains: usize) -> Vec<ChainStart
 fn draw_from_prior(
     resolved: &ResolvedParameters,
     base_specs: &[EstimatedParam],
+    draw_specs: &[EstimatedParam],
     priors: &[(String, Prior)],
     n_chains: usize,
     seed: u64,
 ) -> Result<Vec<ChainStart>, InitError> {
     let model_bounds = bounds_map_for_estimate(resolved);
     let kept = kept_boxes(base_specs);
-    // The box a fall-back uniform draw uses: the one the transform keeps,
-    // else the model's declared range.
+    let fallback_boxes = kept_boxes(draw_specs);
+    // The box a fall-back uniform draw uses: the parameter's start box
+    // (`[estimate.<p>] starts`) if set, else its search box, else the model's
+    // declared range.
     let box_for = |name: &str| -> Option<(f64, f64)> {
-        kept.get(name).or_else(|| model_bounds.get(name)).copied()
+        fallback_boxes
+            .get(name)
+            .or_else(|| kept.get(name))
+            .or_else(|| model_bounds.get(name))
+            .copied()
     };
     let mut no_prior_names: Vec<String> = Vec::new();
     let mut no_prior_no_bounds: Vec<String> = Vec::new();
@@ -1033,6 +1056,135 @@ fn sample_gamma_shape_rate(rng: &mut StatefulRng, shape: f64, rate: f64) -> f64 
     }
 }
 
+/// Parse and validate every estimated parameter's column from an already-split
+/// TSV table. Refuses missing columns and unparseable or non-finite cells up
+/// front so an error in any row is surfaced regardless of which rows are used.
+fn parse_estimate_tsv_rows<'a>(
+    resolved: &'a ResolvedParameters,
+    path: &Path,
+    header: &[String],
+    rows: &[Vec<String>],
+    expected_label: &'static str,
+) -> Result<(Vec<&'a String>, Vec<Vec<f64>>), InitError> {
+    let col_for: HashMap<&str, usize> = header
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (h.as_str(), i))
+        .collect();
+    let missing: Vec<String> = resolved
+        .estimate_set
+        .iter()
+        .filter(|n| !col_for.contains_key(n.as_str()))
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        let expected_cols: Vec<&str> = resolved.estimate_set.iter().map(String::as_str).collect();
+        return Err(InitError::SchemaMismatch {
+            path: path.to_path_buf(),
+            expected: expected_label,
+            msg: format!(
+                "missing column(s): {} — the {} must have one column per estimated parameter ({}). \
+                 Present columns: {}.",
+                missing.join(", "),
+                expected_label,
+                expected_cols.join(", "),
+                header.join(", "),
+            ),
+        });
+    }
+    let names: Vec<&String> = resolved.estimate_set.iter().collect();
+    let mut parsed: Vec<Vec<f64>> = Vec::with_capacity(rows.len());
+    for (r, row) in rows.iter().enumerate() {
+        let mut vals = Vec::with_capacity(names.len());
+        for name in &names {
+            let col = col_for[name.as_str()];
+            let cell = row.get(col).map(String::as_str).unwrap_or("");
+            let v = cell.parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| {
+                InitError::SchemaMismatch {
+                    path: path.to_path_buf(),
+                    expected: expected_label,
+                    msg: format!(
+                        "column `{}` row {} has value `{}` that does not parse as a finite number",
+                        name,
+                        r + 1,
+                        cell,
+                    ),
+                }
+            })?;
+            vals.push(v);
+        }
+        parsed.push(vals);
+    }
+    Ok((names, parsed))
+}
+
+/// `from_table`: one row per chain from an analyst-supplied TSV of start
+/// points, with the identity map — chain `i` starts at row `i` (0-based, no
+/// shuffle and no silent replacement). Refuses tables with fewer rows than
+/// chains, missing columns, non-numeric cells, or values outside a parameter's
+/// resolved bounds.
+fn draw_from_table(
+    resolved: &ResolvedParameters,
+    base_specs: &[EstimatedParam],
+    path: &Path,
+    text: &str,
+    n_chains: usize,
+) -> Result<Vec<ChainStart>, InitError> {
+    let path = path.to_path_buf();
+    let (header, rows) = parse_tsv(&path, text)?;
+    if rows.is_empty() {
+        return Err(InitError::SchemaMismatch {
+            path: path.clone(),
+            expected: "start-points TSV with at least one row",
+            msg: "file has a header but no data rows".into(),
+        });
+    }
+    let (names, parsed) =
+        parse_estimate_tsv_rows(resolved, &path, &header, &rows, "start-points TSV")?;
+    if parsed.len() < n_chains {
+        return Err(InitError::SchemaMismatch {
+            path: path.clone(),
+            expected: "start-points TSV with at least one row per chain",
+            msg: format!(
+                "fit requests {} chain(s) but `{}` has only {} data row(s) — `from_table` assigns \
+                 row i to chain i and does not reuse rows; add at least {} row(s) or reduce `chains`",
+                n_chains,
+                path.display(),
+                parsed.len(),
+                n_chains - parsed.len(),
+            ),
+        });
+    }
+    let bounds_by_name: HashMap<&str, (f64, f64)> =
+        base_specs.iter().map(|s| (s.name.as_str(), s.bounds())).collect();
+    let mut starts = Vec::with_capacity(n_chains);
+    for (chain_id, row_vals) in parsed.iter().take(n_chains).enumerate() {
+        let mut values = HashMap::with_capacity(names.len());
+        for (k, name) in names.iter().enumerate() {
+            let v = row_vals[k];
+            if let Some(&(lo, hi)) = bounds_by_name.get(name.as_str()) {
+                if v < lo || v > hi {
+                    return Err(InitError::SchemaMismatch {
+                        path: path.clone(),
+                        expected: "start-points TSV with values inside resolved bounds",
+                        msg: format!(
+                            "row {} (chain {}) has `{}` = {}, outside resolved bounds [{}, {}]",
+                            chain_id, chain_id, name, v, lo, hi,
+                        ),
+                    });
+                }
+            }
+            values.insert((*name).clone(), v);
+        }
+        starts.push(ChainStart {
+            chain_id,
+            values,
+            source: InitSource::TableRow { row: chain_id, path: path.clone() },
+        });
+    }
+    Ok(starts)
+}
+
 /// `from_posterior`: one row per chain from a draws TSV, drawn without
 /// replacement. The eligible rows (the whole file, or a chain subset's) are put
 /// in a seeded random order and chain `i` takes the `i`-th, so when there are
@@ -1069,54 +1221,8 @@ fn draw_from_posterior(
         None => (0..rows.len()).collect(),
         Some(subset) => select_chain_rows(&path, &header, &rows, subset)?,
     };
-    // Map header → column index for each estimate-set name.
-    let col_for: HashMap<String, usize> = header.iter().enumerate()
-        .map(|(i, h)| (h.clone(), i))
-        .collect();
-    // Every estimated parameter must have a matching column. A silent
-    // bounds-uniform substitution would start a stiff model at extreme
-    // uniform draws, where its chains can fail at the first output with
-    // nothing logged to say the starts did not come from the source.
-    let missing: Vec<String> = resolved.estimate_set.iter()
-        .filter(|n| !col_for.contains_key(n.as_str()))
-        .cloned()
-        .collect();
-    if !missing.is_empty() {
-        let expected_cols: Vec<&str> =
-            resolved.estimate_set.iter().map(String::as_str).collect();
-        return Err(InitError::SchemaMismatch {
-            path: path.clone(),
-            expected: "posterior draws TSV",
-            msg: format!(
-                "missing column(s): {} — the draws TSV must have one \
-                 column per estimated parameter ({}). Present columns: {}.",
-                missing.join(", "),
-                expected_cols.join(", "),
-                header.join(", ")),
-        });
-    }
-    // Parse the estimate-set columns for every row up front, so an
-    // unparseable cell is an error whichever rows get sampled. After this
-    // the sampling loop only indexes into already-parsed values.
-    let names: Vec<&String> = resolved.estimate_set.iter().collect();
-    let mut parsed: Vec<Vec<f64>> = Vec::with_capacity(rows.len());
-    for (r, row) in rows.iter().enumerate() {
-        let mut vals = Vec::with_capacity(names.len());
-        for name in &names {
-            let col = col_for[name.as_str()]; // present: checked above
-            let cell = row.get(col).map(String::as_str).unwrap_or("");
-            let v = cell.parse::<f64>().map_err(|_| InitError::SchemaMismatch {
-                path: path.clone(),
-                expected: "posterior draws TSV",
-                msg: format!(
-                    "column `{}` row {} has value `{}` that does not \
-                     parse as a number",
-                    name, r + 1, cell),
-            })?;
-            vals.push(v);
-        }
-        parsed.push(vals);
-    }
+    let (names, parsed) =
+        parse_estimate_tsv_rows(resolved, &path, &header, &rows, "posterior draws TSV")?;
     // The literal is grouped to spell its mnemonic, not in equal-width groups.
     #[allow(clippy::unusual_byte_groupings)]
     let mut rng = StatefulRng::new(seed ^ 0xb05_e_05u64);
@@ -1687,7 +1793,7 @@ mod tests {
     ) -> Result<DrawnStarts, InitError> {
         let base_specs = specs_for(resolved);
         let priors = priors_for(resolved);
-        let ctx = StartContext { resolved, base_specs: &base_specs, priors: &priors };
+        let ctx = StartContext { resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
         draw_chain_starts(&ctx, starts, n_chains, seed)
     }
 
@@ -1933,7 +2039,7 @@ mod tests {
         );
         let base_specs = specs_for(&resolved);
         let priors = priors_for(&resolved);
-        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, priors: &priors };
+        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
         for rule in [
             ChainStarts::Spread(Spread::FromPrior),
             ChainStarts::Spread(Spread::UniformUnconstrained),
@@ -2221,7 +2327,7 @@ mod tests {
             "beta".to_string(),
             Prior::Fixed(Density::Uniform { lower: 0.4, upper: 0.5 }),
         )];
-        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, priors: &priors };
+        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
         let starts = draw_chain_starts(
             &ctx, &ResolvedStarts::bare(ChainStarts::from_prior()), 32, 7,
         ).unwrap();
@@ -2247,7 +2353,7 @@ mod tests {
             "beta".to_string(),
             Prior::Fixed(Density::Beta { alpha: 0.05, beta: 1.0 }),
         )];
-        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, priors: &priors };
+        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
         let rule = ResolvedStarts::bare(ChainStarts::from_prior());
         let once = draw_chain_starts_once(&ctx, &rule, 32, 7).unwrap();
         let on_end = |d: &DrawnStarts| d.starts.iter()
@@ -2275,7 +2381,7 @@ mod tests {
         );
         let base_specs = specs_for(&resolved);
         let priors = priors_for(&resolved);
-        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, priors: &priors };
+        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
         for rule in [ChainStarts::Spread(Spread::Uniform), ChainStarts::Point(Point::Declared)] {
             let drawn = draw_chain_starts(&ctx, &ResolvedStarts::bare(rule), 4, 3).unwrap();
             assert_eq!(drawn.starts[0].values["beta"], 0.0);
@@ -2309,7 +2415,7 @@ mod tests {
     fn a_box_spreading_rule_refuses_an_unbounded_real_parameter() {
         let (resolved, base_specs) = unbounded_real();
         let priors = priors_for(&resolved);
-        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, priors: &priors };
+        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
         for rule in [Spread::Uniform, Spread::Lhs, Spread::UniformUnconstrained] {
             let rule = ChainStarts::Spread(rule);
             let err = draw_chain_starts(&ctx, &ResolvedStarts::bare(rule.clone()), 4, 1)
@@ -2329,7 +2435,7 @@ mod tests {
         let (resolved, base_specs) = unbounded(ir::parameter::ParamKind::Rate);
         assert!(matches!(base_specs[0].transform, Transform::LowerBounded { .. }));
         let priors = priors_for(&resolved);
-        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, priors: &priors };
+        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
         for rule in [Spread::Uniform, Spread::Lhs, Spread::UniformUnconstrained] {
             let rule = ChainStarts::Spread(rule);
             let err = draw_chain_starts(&ctx, &ResolvedStarts::bare(rule.clone()), 4, 1)
@@ -2344,7 +2450,7 @@ mod tests {
     fn from_prior_starts_an_unbounded_real_parameter_below_zero() {
         let (resolved, base_specs) = unbounded_real();
         let priors = priors_for(&resolved);
-        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, priors: &priors };
+        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
         let starts = draw_chain_starts(
             &ctx, &ResolvedStarts::bare(ChainStarts::from_prior()), 32, 7,
         ).unwrap();
@@ -2719,5 +2825,80 @@ mod tests {
         }
         assert!(txt.contains("# chain_id counts from 0"),
             "the header states the file's own convention:\n{txt}");
+    }
+
+    #[test]
+    fn from_table_assigns_row_i_to_chain_i_independent_of_seed() {
+        let resolved = mk_resolved(
+            vec![
+                mk_param("beta", 0.3, None, Some((0.0, 2.0))),
+                mk_param("gamma", 0.1, None, Some((0.0, 1.0))),
+                mk_param("rho", 0.5, None, Some((0.0, 1.0))),
+            ],
+            &["beta", "gamma"],
+        );
+        let path = write_tmp(
+            "from_table_identity",
+            "point_id\tbeta\tgamma\trho\n\
+             p0\t0.15\t0.05\t0.9\n\
+             p1\t0.45\t0.25\t0.8\n\
+             p2\t0.85\t0.55\t0.7\n\
+             p3\t1.25\t0.75\t0.6\n",
+        );
+        let rule = ChainStarts::Spread(Spread::FromTable { path: path.clone() });
+        assert!(!can_redraw(&rule, 3), "from_table never silently replaces a chain's row");
+        let rs = resolve_starts(&rule, false, None).unwrap();
+        let a = draw(&resolved, &rs, 3, 1).unwrap();
+        let b = draw(&resolved, &rs, 3, 99999).unwrap();
+        assert_eq!(a.starts.len(), 3);
+        let expected = [(0.15, 0.05), (0.45, 0.25), (0.85, 0.55)];
+        for (i, (eb, eg)) in expected.iter().enumerate() {
+            assert_eq!(a.starts[i].chain_id, i);
+            assert_eq!(a.starts[i].values.len(), 2, "fixed param `rho` must not enter estimate_set");
+            assert_eq!(a.starts[i].values["beta"], *eb);
+            assert_eq!(a.starts[i].values["gamma"], *eg);
+            assert_eq!(a.starts[i].values, b.starts[i].values, "row-to-chain map is independent of seed");
+            assert_eq!(a.starts[i].source, InitSource::TableRow { row: i, path: path.clone() });
+            assert_eq!(a.starts[i].source.tag(), "table_row");
+        }
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn from_table_refuses_fewer_rows_than_chains_missing_cols_and_out_of_bounds() {
+        let resolved = mk_resolved(
+            vec![
+                mk_param("beta", 0.3, None, Some((0.0, 1.0))),
+                mk_param("gamma", 0.1, None, Some((0.0, 1.0))),
+            ],
+            &["beta", "gamma"],
+        );
+        // Fewer rows than chains is refused (no silent reuse).
+        let short = write_tmp("from_table_short", "beta\tgamma\n0.2\t0.1\n0.4\t0.2\n");
+        let rs = resolve_starts(&ChainStarts::Spread(Spread::FromTable { path: short.clone() }), false, None).unwrap();
+        let err = draw(&resolved, &rs, 3, 1).unwrap_err().to_string();
+        assert!(err.contains("only 2 data row") && err.contains("3 chain"), "{err}");
+        std::fs::remove_file(&short).ok();
+
+        // Missing column is refused.
+        let missing = write_tmp("from_table_missing", "beta\n0.2\n0.4\n");
+        let rs = resolve_starts(&ChainStarts::Spread(Spread::FromTable { path: missing.clone() }), false, None).unwrap();
+        let err = draw(&resolved, &rs, 2, 1).unwrap_err().to_string();
+        assert!(err.contains("missing column") && err.contains("gamma"), "{err}");
+        std::fs::remove_file(&missing).ok();
+
+        // Out-of-bounds value names the 0-based row and bounds.
+        let oob = write_tmp("from_table_oob", "beta\tgamma\n0.2\t0.1\n1.5\t0.2\n");
+        let rs = resolve_starts(&ChainStarts::Spread(Spread::FromTable { path: oob.clone() }), false, None).unwrap();
+        let err = draw(&resolved, &rs, 2, 1).unwrap_err().to_string();
+        assert!(err.contains("row 1") && err.contains("beta") && err.contains("1.5"), "{err}");
+        std::fs::remove_file(&oob).ok();
+
+        // Non-finite cell is refused.
+        let nan = write_tmp("from_table_nan", "beta\tgamma\nNaN\t0.1\n");
+        let rs = resolve_starts(&ChainStarts::Spread(Spread::FromTable { path: nan.clone() }), false, None).unwrap();
+        let err = draw(&resolved, &rs, 1, 1).unwrap_err().to_string();
+        assert!(err.contains("finite number"), "{err}");
+        std::fs::remove_file(&nan).ok();
     }
 }

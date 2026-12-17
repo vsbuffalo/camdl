@@ -262,7 +262,7 @@ pub(crate) fn seed_estimate_starts(
     for (name, spec) in estimate {
         if let Some(p) = model.parameters.iter_mut().find(|p| p.name == *name) {
             if p.value.resolved_value().is_none() {
-                let bounds = spec.bounds.or_else(|| resolved_bounds(p));
+                let bounds = spec.starts.or(spec.bounds).or_else(|| resolved_bounds(p));
                 // A parameter with no kind gets no seeded start; resolution
                 // refuses it below ([`estimated_kind`]).
                 let kind = p.param_kind;
@@ -867,9 +867,11 @@ pub fn draw_chain_starts_for(
         .iter()
         .map(|s| (s.name.clone(), resolve_prior(&s.name, estimate, &config.model).0))
         .collect();
+    let draw_specs = build_start_draw_specs(&config.estimated_params, estimate, &config.model)?;
     let ctx = super::chain_starts::StartContext {
         resolved: &resolved,
         base_specs: &config.estimated_params,
+        draw_specs: &draw_specs,
         priors: &priors,
     };
     super::chain_starts::draw_chain_starts(&ctx, starts, n_chains, seed)
@@ -940,7 +942,9 @@ fn start_origin(source: &super::chain_starts::InitSource) -> String {
             "the declared start: `start` in [estimate], or the model's value".into(),
         InitSource::MlePoint { path } | InitSource::ParamsPoint { path } =>
             format!("from {}", path.display()),
-        InitSource::PosteriorRow { row, path } => format!("row {row} of {}", path.display()),
+        InitSource::PosteriorRow { row, path } | InitSource::TableRow { row, path } => {
+            format!("row {row} of {}", path.display())
+        }
         other => format!("drawn by `{}`", other.tag()),
     }
 }
@@ -983,9 +987,11 @@ pub fn redraw_chain_start_for(
         .iter()
         .map(|s| (s.name.clone(), resolve_prior(&s.name, estimate, &config.model).0))
         .collect();
+    let draw_specs = build_start_draw_specs(&config.estimated_params, estimate, &config.model)?;
     let ctx = super::chain_starts::StartContext {
         resolved: &resolved,
         base_specs: &config.estimated_params,
+        draw_specs: &draw_specs,
         priors: &priors,
     };
     super::chain_starts::redraw_chain_start(&ctx, starts, n_chains, chain_id, seed, attempt)
@@ -4025,6 +4031,146 @@ pub fn validate_prior_transform_compat(
     Ok(())
 }
 
+/// Validate optional per-parameter start boxes (`[estimate.<p>] starts = [lo, hi]`):
+/// each box must be finite with `lo < hi` and lie inside the parameter's
+/// resolved search bounds (gh#1452).
+pub fn validate_start_boxes(
+    estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
+    model: &ir::Model,
+) -> Result<(), String> {
+    let show = |x: f64| {
+        if x.is_infinite() {
+            if x > 0.0 { "∞".to_string() } else { "−∞".to_string() }
+        } else {
+            format!("{x}")
+        }
+    };
+    for (name, spec) in estimate {
+        let Some((s_lo, s_hi)) = spec.starts else { continue };
+        if !s_lo.is_finite() || !s_hi.is_finite() || s_lo >= s_hi {
+            return Err(format!(
+                "parameter '{name}': [estimate.{name}] starts = [{s_lo}, {s_hi}] must be a finite \
+                 interval with lower < upper."
+            ));
+        }
+        let Some(ir_param) = model.parameters.iter().find(|p| p.name == *name) else {
+            continue;
+        };
+        let (b_lo, b_hi) = resolve_search_box(name, spec.bounds, ir_param)?;
+        if s_lo < b_lo || s_hi > b_hi {
+            return Err(format!(
+                "parameter '{name}': [estimate.{name}] starts = [{s_lo}, {s_hi}] reaches outside \
+                 resolved bounds [{}, {}]. Narrow `starts` to lie within [{}, {}], or widen \
+                 the bounds.",
+                show(b_lo),
+                show(b_hi),
+                show(b_lo),
+                show(b_hi),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Build start-drawing [`EstimatedParam`] specs from the search-domain
+/// `base_specs` and `[estimate.<p>] starts = [lo, hi]` overrides. Parameters
+/// without `starts` keep their search-domain transform; parameters with
+/// `starts` receive a transform derived from their start box and declared kind
+/// (so positive parameters with `lo > 0` draw on the log scale under `lhs` and
+/// `uniform_unconstrained`), while the search itself keeps `base_specs`.
+pub fn build_start_draw_specs(
+    base_specs: &[EstimatedParam],
+    estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
+    model: &ir::Model,
+) -> Result<Vec<EstimatedParam>, String> {
+    validate_start_boxes(estimate, model)?;
+    let mut out = Vec::with_capacity(base_specs.len());
+    for spec in base_specs {
+        if let Some((s_lo, s_hi)) = estimate.get(&spec.name).and_then(|e| e.starts) {
+            let ir_param = model
+                .parameters
+                .iter()
+                .find(|p| p.name == spec.name)
+                .ok_or_else(|| format!("parameter '{}' not in model", spec.name))?;
+            let transform = derive_transform_with_bounds(estimated_kind(ir_param)?, (s_lo, s_hi))
+                .map_err(|e| format!("estimate.{}.starts: {e}", spec.name))?;
+            out.push(EstimatedParam { transform, ..spec.clone() });
+        } else {
+            out.push(spec.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// Fraction of a fixed prior's probability mass cut off by resolved bounds
+/// above which `fit run` warns at startup (gh#1452).
+pub const PRIOR_TRUNCATION_WARN_THRESHOLD: f64 = 0.05;
+
+/// Startup warnings when a parameter's resolved inference bounds truncate more
+/// than [`PRIOR_TRUNCATION_WARN_THRESHOLD`] (5%) of a fixed prior's mass.
+///
+/// Only meaningful when the fit actually reads priors (Bayesian samplers or
+/// `starts = "from_prior"`). Each warning names the parameter, the prior
+/// family, the resolved bounds, and the percentage cut off below `lo` and above
+/// `hi` so a user who put a search box into `bounds` or the model's `in [lo, hi]`
+/// notices the unintended prior truncation before sampling begins.
+pub fn prior_truncation_warnings(
+    estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
+    model: &ir::Model,
+) -> Vec<String> {
+    let show = |x: f64| {
+        if x.is_infinite() {
+            if x > 0.0 { "∞".to_string() } else { "−∞".to_string() }
+        } else {
+            format!("{x}")
+        }
+    };
+    let mut warnings = Vec::new();
+    for name in estimate.keys() {
+        let Some(ir_param) = model.parameters.iter().find(|p| p.name == *name) else {
+            continue;
+        };
+        let fit_bounds = estimate.get(name).and_then(|e| e.bounds);
+        let Ok(search_box) = resolve_search_box(name, fit_bounds, ir_param) else {
+            continue;
+        };
+        let Ok(kind) = estimated_kind(ir_param) else {
+            continue;
+        };
+        let Ok(transform) = derive_transform_with_bounds(kind, search_box) else {
+            continue;
+        };
+        let (lo, hi) = transform.bounds();
+        let (prior, source) = resolve_prior(name, estimate, model);
+        // `truncated_normal` explicitly declares truncation to the bounds.
+        if matches!(&prior, Prior::Fixed(Density::TruncatedNormal { .. })) {
+            continue;
+        }
+        let Some((below, above)) = prior.truncated_mass(lo, hi) else {
+            continue;
+        };
+        let total = (below + above).min(1.0);
+        if total > PRIOR_TRUNCATION_WARN_THRESHOLD {
+            warnings.push(format!(
+                "parameter '{name}': bounds [{}, {}] cut off {:.1}% of the {} prior's mass \
+                 ({:.1}% below {}, {:.1}% above {}; prior source: {source}). \
+                 A model `in [lo, hi]` or fit.toml `bounds` truncates the prior; \
+                 widen the bounds (or use `[estimate.{name}] starts = [lo, hi]` for a start box \
+                 without a search wall).",
+                show(lo),
+                show(hi),
+                total * 100.0,
+                prior.kind_str(),
+                below * 100.0,
+                show(lo),
+                above * 100.0,
+                show(hi),
+            ));
+        }
+    }
+    warnings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4678,6 +4824,7 @@ mod tests {
                 prior: Some(crate::fit::config_v2::EstimatePriorSpec::Dist(
                     PriorDist::Normal(NormalPrior { mean, sd }))),
                 start: None,
+                starts: None,
             });
             m
         };
@@ -4764,7 +4911,8 @@ mod tests {
             bounds: Some((0.05, 1.0)), 
             prior: Some(EstimatePriorSpec::UniformOverBounds {
                 uniform: UniformOverBoundsMarker {} }),
-            start: None });
+            start: None,
+            starts: None });
 
         let (prior, src) = resolve_prior("beta", &est, &model);
         match prior {
@@ -4809,7 +4957,7 @@ mod tests {
         let mut est: IndexMap<String, EstimateSpecV2> = IndexMap::new();
         est.insert("kappa".into(), EstimateSpecV2 {
             bounds: Some((1e-5, 1e-2)), prior: None,
-            start: None });
+            start: None, starts: None });
 
         // A rate (→ LogInterval) and a real (→ Interval) on the prior's own
         // box are both within its support.
@@ -4857,7 +5005,7 @@ mod tests {
                 bounds: Some((blo, bhi)), 
                 prior: Some(EstimatePriorSpec::Dist(PriorDist::TruncatedNormal(
                     TruncatedNormalPrior { mean: 0.7, sd: 0.2, lower: lo, upper: hi }))),
-                start: None });
+                start: None, starts: None });
             m
         };
 
@@ -5294,6 +5442,7 @@ dt = 1.0
             prior: Some(crate::fit::config_v2::EstimatePriorSpec::Dist(
                 PriorDist::Normal(NormalPrior { mean: 0.25, sd: 0.05 }))),
             start: None,
+            starts: None,
         });
 
         let (p, src) = resolve_prior("beta", &estimate, &model);
@@ -5850,6 +5999,7 @@ dt = 1.0
             prior: Some(EstimatePriorSpec::Dist(ir::parameter::PriorDist::Beta(
                 ir::parameter::BetaPrior { alpha: 2.0, beta: 5.0 }))),
             start: Some(0.5),
+            starts: None,
         };
         let mut estimate = indexmap::IndexMap::new();
         estimate.insert("rho".to_string(), beta_spec());
@@ -5893,7 +6043,7 @@ dt = 1.0
         let mut m = indexmap::IndexMap::new();
         m.insert(name.to_string(), super::super::config_v2::EstimateSpecV2 {
             bounds, prior: None,
-            start: Some(0.4) });
+            start: Some(0.4), starts: None });
         m
     }
 
@@ -7377,5 +7527,149 @@ dt = 1.0
             vec!["rho".to_string()],
             "CompressedLogitPosition must fire for non-simplex `rho` only, never for simplex members"
         );
+    }
+
+    #[test]
+    fn prior_truncation_warnings_flag_cut_mass_and_skip_untruncated() {
+        use super::super::config_v2::{EstimatePriorSpec, EstimateSpecV2};
+        use ir::parameter::{BetaPrior, ExponentialPrior, ParamKind, ParamValue, Parameter, PriorDist, PriorSpec};
+
+        let sigma_se = Parameter {
+            name: "sigmaSE".into(),
+            value: ParamValue::Estimated {
+                init: Some(0.1),
+                bounds: None,
+                prior: PriorSpec::Dist(PriorDist::Exponential(ExponentialPrior { rate: 20.8 })),
+            },
+            param_kind: Some(ParamKind::Positive),
+            param_dim: None,
+        };
+        let rho = Parameter {
+            name: "rho".into(),
+            value: ParamValue::Estimated {
+                init: Some(0.5),
+                bounds: None,
+                prior: PriorSpec::Dist(PriorDist::Beta(BetaPrior { alpha: 12.0, beta: 8.0 })),
+            },
+            param_kind: Some(ParamKind::Probability),
+            param_dim: None,
+        };
+        let mut model = model_with_param(sigma_se);
+        model.parameters.push(rho);
+
+        // Full domains [0, inf) and [0, 1]: zero mass cut off -> no warnings.
+        let mut wide = indexmap::IndexMap::new();
+        wide.insert("sigmaSE".into(), EstimateSpecV2 { bounds: None, prior: None, start: None, starts: None });
+        wide.insert("rho".into(), EstimateSpecV2 { bounds: None, prior: None, start: None, starts: None });
+        assert!(prior_truncation_warnings(&wide, &model).is_empty());
+
+        // Narrowed bounds cutting ~60% of sigmaSE below 0.044 and ~30% of rho above 0.66.
+        let mut narrow = indexmap::IndexMap::new();
+        narrow.insert(
+            "sigmaSE".into(),
+            EstimateSpecV2 { bounds: Some((0.044, 0.18)), prior: None, start: None, starts: None },
+        );
+        narrow.insert(
+            "rho".into(),
+            EstimateSpecV2 {
+                bounds: Some((0.0, 0.66)),
+                prior: Some(EstimatePriorSpec::Dist(PriorDist::Beta(BetaPrior { alpha: 12.0, beta: 8.0 }))),
+                start: None,
+                starts: None,
+            },
+        );
+        let warns = prior_truncation_warnings(&narrow, &model);
+        assert_eq!(warns.len(), 2, "expected 2 truncation warnings, got: {warns:?}");
+        assert!(warns[0].contains("sigmaSE") && warns[0].contains("below 0.044"), "{}", warns[0]);
+        assert!(warns[1].contains("rho") && warns[1].contains("above 0.66"), "{}", warns[1]);
+    }
+
+    #[test]
+    fn start_box_allows_unwalled_search_and_rejects_out_of_bounds_starts() {
+        use super::super::config_v2::EstimateSpecV2;
+        use ir::parameter::{ParamKind, ParamValue, Parameter, PriorSpec};
+
+        let r0 = Parameter {
+            name: "R0".into(),
+            value: ParamValue::Estimated { init: Some(25.0), bounds: None, prior: PriorSpec::Flat },
+            param_kind: Some(ParamKind::Positive),
+            param_dim: None,
+        };
+        let sigma = Parameter {
+            name: "sigma".into(),
+            value: ParamValue::Estimated {
+                init: Some(40.0),
+                bounds: Some((5.0, 2000.0)),
+                prior: PriorSpec::Flat,
+            },
+            param_kind: Some(ParamKind::Rate),
+            param_dim: None,
+        };
+        let mut model = model_with_param(r0);
+        model.parameters.push(sigma);
+
+        // R0 has NO search wall ([0, inf)), only a finite start box [10, 189].
+        let mut est = indexmap::IndexMap::new();
+        est.insert("R0".into(), EstimateSpecV2 { bounds: None, prior: None, start: None, starts: Some((10.0, 189.0)) });
+        est.insert(
+            "sigma".into(),
+            EstimateSpecV2 { bounds: Some((5.0, 2000.0)), prior: None, start: None, starts: Some((14.45, 205.0)) },
+        );
+        validate_start_boxes(&est, &model).expect("valid start boxes pass");
+
+        let base_specs = vec![
+            EstimatedParam {
+                name: "R0".into(),
+                index: 0,
+                initial: 25.0,
+                transform: Transform::LowerBounded { lo: 0.0 },
+            },
+            EstimatedParam {
+                name: "sigma".into(),
+                index: 1,
+                initial: 40.0,
+                transform: Transform::LogInterval { lo: 5.0, hi: 2000.0 },
+            },
+        ];
+        let draw_specs = build_start_draw_specs(&base_specs, &est, &model).expect("draw specs build");
+        assert_eq!(base_specs[0].bounds(), (0.0, f64::INFINITY), "search transform stays unwalled");
+        assert_eq!(draw_specs[0].bounds(), (10.0, 189.0), "start-draw box uses [10, 189]");
+        assert!(draw_specs[0].transform.log_spaced(), "positive start box with lo > 0 is log-spaced");
+        assert_eq!(draw_specs[1].bounds(), (14.45, 205.0));
+
+        // Drawing 8 LHS starts succeeds even though R0 has infinite search bounds,
+        // and every R0 start lands inside [10, 189].
+        let resolved = super::super::chain_starts::build_resolved_view_for_init(&model, &[25.0, 40.0], &base_specs);
+        let priors = vec![];
+        let ctx = super::super::chain_starts::StartContext {
+            resolved: &resolved,
+            base_specs: &base_specs,
+            draw_specs: &draw_specs,
+            priors: &priors,
+        };
+        let rs = super::super::chain_starts::ResolvedStarts {
+            rule: super::super::starts::ChainStarts::Spread(super::super::starts::Spread::Lhs),
+            source: None,
+        };
+        let drawn = super::super::chain_starts::draw_chain_starts(&ctx, &rs, 8, 42).expect("LHS draws inside starts box");
+        assert_eq!(drawn.starts.len(), 8);
+        for cs in &drawn.starts {
+            let r0 = cs.values["R0"];
+            let sig = cs.values["sigma"];
+            assert!(r0 > 10.0 && r0 < 189.0, "R0 start {r0} outside [10, 189]");
+            assert!(sig > 14.45 && sig < 205.0, "sigma start {sig} outside [14.45, 205]");
+        }
+
+        // Starts box reaching outside resolved bounds is refused.
+        let mut bad = est.clone();
+        bad.get_mut("sigma").unwrap().starts = Some((1.0, 205.0));
+        let err = validate_start_boxes(&bad, &model).unwrap_err();
+        assert!(err.contains("reaches outside resolved bounds"), "{err}");
+
+        // Inverted starts box is refused.
+        let mut inv = est.clone();
+        inv.get_mut("R0").unwrap().starts = Some((50.0, 10.0));
+        let err = validate_start_boxes(&inv, &model).unwrap_err();
+        assert!(err.contains("lower < upper"), "{err}");
     }
 }
