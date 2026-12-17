@@ -193,9 +193,9 @@ knowledge constrains the plausible region.
    clamps: a finite end is z = ±∞, so no target has a wall and a sampler near a
    bound sees the log-Jacobian's tail rather than a cliff. A start exactly on an
    end has no finite z, so IF2, PMMH, MH and PGAS refuse one the user gives (a
-   declared `start`, a `from_mle` / `from_params` point, a posterior row), with
-   an interior value to start from instead, and redraw one the fit draws. There
-   is no `transform` override.
+   declared `start`, a `from_mle` / `from_params` point, a posterior row, or a
+   `from_table` row), with an interior value to start from instead, and redraw
+   one the fit draws. There is no `transform` override.
 
    The box is a hard constraint: the target the samplers draw from is the
    posterior truncated to it, and IF2 maximises the likelihood over it. Under
@@ -216,27 +216,27 @@ knowledge constrains the plausible region.
    `real` or `instant` is drawn from its prior unrestricted, negative values
    included.
 
-4. **Boundary proximity warning.** If the MLE is within 1% of the width from
-   either end of a box finite at both ends, warn that the true MLE may be on the
-   bound or outside the search region. IF2 cannot place an estimate exactly on a
-   bound; to test whether the maximum is on it, profile the parameter, or refit
-   with `nl-sbplx` (ODE backend only). A domain with an infinite end, such as
-   `[0, ∞)`, has no width and gets no warning:
+4. **Boundary proximity warning (`ParamNearBound`, IF2 only).** If any IF2
+   chain's clean-eval `θ̂` is within 1% of the linear natural-scale width
+   `(hi - lo)` from either end of a box finite at both ends, IF2 records a
+   `ParamNearBound` warning in `diagnostics.json` (`"type": "param_near_bound"`)
+   and `camdl fit summary` prints:
 
-   ```
-   ⚠ R0 = 30.2 is within 1% of fit lower bound (30.0).
-     The MLE may be outside the search region.
-     Consider widening: R0 = { bounds = [15.0, 80.0] }
+   ```text
+   'R0' = 30.2 is near lower bound 30 and may be on it. IF2 cannot place an
+   estimate exactly on a bound; to test whether the maximum is on it, profile
+   'R0', or refit with nl-sbplx (ODE backend only), which can.
    ```
 
-   This is reported in `{method}_summary.json` and `camdl fit summary`:
-
-   ```
-   R0 = 30.2   bounds=[30, 80]  ⚠ AT LOWER BOUND
-   ```
+   A domain with an infinite end, such as `[0, ∞)`, has no width and gets no
+   warning. PGAS, PMMH, MH, and NLopt do not emit `ParamNearBound` (for Bayesian
+   fits inspect posterior quantiles in `draws.tsv` against the bounds, or
+   `out_of_box_rejections` under reparameterized PMMH/MH).
 
    The warning is the safety net. Without it, narrowed bounds can hide the true
-   MLE. With it, they're a useful search tool.
+   MLE. With it, they're a useful search tool — though when you only want a
+   finite box to draw starting points without walling the search, use
+   `[estimate.<p>] starts = [lo, hi]` instead of `bounds`.
 
 5. **A hierarchical parameter's bounds may not cut into its prior's support
    under PMMH or MH.** The samplers score a bounded parameter against its prior

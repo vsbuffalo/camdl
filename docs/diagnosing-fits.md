@@ -702,6 +702,51 @@ These are the optimizer contorting one parameter to absorb a structural misfit
 elsewhere. When you see one, the estimate is telling you the model is wrong, not
 giving you the answer — go back to §1.
 
+### Parameters near or at a bound (`ParamNearBound`)
+
+When a parameter piles up against a bound, distinguish **what fired** from **why
+it happened** before editing any bounds:
+
+1. **What `ParamNearBound` actually checks (and its blind spots).**
+   - Emitted **only by IF2**, on parameters whose resolved search box `[lo, hi]`
+     is finite at both ends, when any chain's clean-eval `θ̂` satisfies
+     `(v - lo) / (hi - lo) < 0.01` or `(hi - v) / (hi - lo) < 0.01`.
+   - Half-infinite domains (`[0, ∞)`) and unbounded domains have no width and
+     never trigger `ParamNearBound`.
+   - **PGAS, PMMH, MH, and NLopt do not emit `ParamNearBound`.** For Bayesian
+     fits, inspect posterior quantiles in `draws.tsv` against the declared
+     bounds (and `out_of_box_rejections` in `pmmh_summary.json` /
+     `mh_summary.json` when using reparameterizations).
+   - **Wide `LogInterval` boxes:** because the 1% threshold is measured in
+     linear natural-scale width `hi - lo`, a wide positive box such as
+     `[1e-4, 100]` flags any estimate below `1.0` even though `0.5` is orders of
+     magnitude above `1e-4`.
+2. **Why IF2 stops just inside the bound.** Every finite box maps its endpoints
+   to `z = ±∞` (`Interval` / `LogInterval`), so IF2 approaches a boundary
+   maximum without landing on it. To test whether the true MLE sits on the
+   bound, profile the parameter (`camdl profile --fit`) or refit with `nl-sbplx`
+   (ODE backend).
+3. **Four causes — pick the fix that matches the cause:**
+   - _Artificial search box_ (a narrow `fit.toml` `bounds` or a search range
+     placed in the model's `in [lo, hi]`): widen `bounds` in `fit.toml` (or move
+     the search box to `[estimate.<p>] starts = [lo, hi]` so the search itself
+     has no wall). Remember `fit.toml` can only narrow the model's
+     `in [lo, hi]`, never widen past it.
+   - _Physical boundary_ (for example `rho → 1`, `iota → 0`, or zero
+     seasonality): do not widen past physical support; profile the parameter to
+     see whether the boundary value is compatible with the data.
+   - _Compensation / model misspecification_ (for example shared
+     negative-binomial dispersion `k` pinned at its floor, below): widening
+     hides the structural misfit; diagnose with §1–§5.
+   - _Weakly identified ridge_: the parameter drifts along a ridge until it hits
+     the wall; profile the coupled pair or use a `reparameterizations { }` map.
+4. **Do not confuse with start-time `CompressedLogitPosition`
+   (`start near
+   bound`).** A launch-table note `start near bound` (and
+   `CompressedLogitPosition` when `|z| > 2`) means the _starting value_ sits
+   near an end of a finite box where steps in `z` are compressed before sampling
+   begins. Move the initial start inward rather than blaming the fit.
+
 A common specific case: a single negative-binomial dispersion `k` **pinned at
 its floor (maximum overdispersion) across all strata**. The data are burstier
 than one shared `k` can represent, and the fix is not a looser bound but more

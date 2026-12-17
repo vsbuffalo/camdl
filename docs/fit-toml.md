@@ -195,11 +195,12 @@ stored fit records the model with its start, so `camdl predict` and
 
 **`[estimate]`** — the parameters to infer. Each value is an inline table:
 
-| key                 | meaning                                                                                                                                                                                                               |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bounds = [lo, hi]` | search range. _Optional_ — defaults to the model's `parameters { p : rate in [lo,hi] }` range; a `fit.toml` `bounds` may only **narrow** it, never loosen.                                                            |
-| `start = X`         | the base starting value. Optional — defaults to a draw within the bounds (a model carries no parameter value to start from). See "Where a chain starts" below.                                                        |
-| `prior = { … }`     | prior distribution. **Required** for a `pgas`/`pmmh`/`mh` method. It also picks the default chain starts under every method, `if2` included: `from_prior` when every estimated parameter has one. See "Priors" below. |
+| key                 | meaning                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bounds = [lo, hi]` | search range (hard wall; also truncates priors on Bayesian fits — `fit run` warns when resolved bounds cut off >5% of a fixed prior's mass). _Optional_ — defaults to the model's `parameters { p : rate in [lo,hi] }` domain; a `fit.toml` `bounds` may only **narrow** it, never loosen.                                                                                                                               |
+| `starts = [lo, hi]` | per-parameter starting box for spread rules (`lhs`, `uniform`, `uniform_unconstrained`, and `from_prior`'s no-prior fallback), separate from `bounds`. _Optional_ — defaults to `bounds`; must be finite with `lo < hi` and lie inside resolved `bounds`. Lets you draw starts in a finite box on an unbounded parameter (e.g. `R0 = { starts = [10, 189] }`) without walling the search or triggering `ParamNearBound`. |
+| `start = X`         | the base starting value. Optional — defaults to a draw within `starts` (else `bounds`; a model carries no parameter value to start from). See "Where a chain starts" below.                                                                                                                                                                                                                                              |
+| `prior = { … }`     | prior distribution. **Required** for a `pgas`/`pmmh`/`mh` method. It also picks the default chain starts under every method, `if2` included: `from_prior` when every estimated parameter has one. See "Priors" below.                                                                                                                                                                                                    |
 
 A parameter's step is not an `[estimate]` key: it is a setting of the method
 that takes it, `[method.perturbation]` under `if2` and `[method.proposal]` under
@@ -582,6 +583,7 @@ starts = "uniform"
 starts = "single" # every chain at the base point
 starts = { from_posterior = "@base" } # one row of @base's posterior per chain
 starts = { from_posterior = "@base", chains = [0, 1, 3] } # rows of those chains only
+starts = { from_table = "starts.tsv" } # row i of starts.tsv for chain i (no shuffle, no redraw)
 starts = { from_mle = "@mle" } # every chain at @mle's point estimate
 starts = { from_params = "theta.toml" } # every chain at the values in the file
 ```
@@ -594,15 +596,25 @@ whether the chains found the same posterior:
 | `starts`                          | where the chains start                                                                                                                                      |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `from_prior`                      | one draw from the declared priors per chain, restricted to `bounds`; base point unused                                                                      |
-| `uniform_unconstrained`           | Stan-style boundary-avoiding draws on the unconstrained scale; base point unused                                                                            |
-| `lhs`                             | Latin-hypercube stratified over `bounds`; base point unused                                                                                                 |
-| `uniform`                         | chain 0 at the base point; the rest uniform within `bounds`                                                                                                 |
+| `uniform_unconstrained`           | Stan-style boundary-avoiding draws on the unconstrained scale over `starts` (else `bounds`); base point unused                                              |
+| `lhs`                             | Latin-hypercube stratified over `starts` (else `bounds`); base point unused                                                                                 |
+| `uniform`                         | chain 0 at the base point; the rest uniform within `starts` (else `bounds`)                                                                                 |
 | `{ from_posterior = "<handle>" }` | a distinct row of a stored fit's posterior per chain (or of a draws TSV named directly); a source that lacks a column for an estimated parameter is refused |
+| `{ from_table = "<tsv>" }`        | analyst-supplied start-points TSV: chain `i` starts at row `i` (0-based, no shuffle and no redraw); fewer rows than chains or a missing column is refused   |
 
 `from_posterior` assigns rows without replacement, in an order set by the seed,
 so no two chains start from the same row while the source has at least as many
 rows as chains. With fewer rows, every row is used before any is reused, and a
 warning names how many chains share a start.
+
+`from_table` takes an analyst-ordered TSV of start points (for example a Latin
+hypercube or hand-picked design for IF2). Chain `i` starts at row `i` (0-based)
+regardless of `seed`, the table must have at least as many rows as `chains` and
+one column per estimated parameter (extra columns are ignored), every assigned
+row must lie within resolved `bounds`, and a row the filter cannot score is
+reported/dropped rather than silently replaced by another row. Its file is
+copied into the run as `inputs/starts.tsv` and keyed by its bytes. Fit handles
+(`@label`) are refused — use `from_posterior` for a stored fit's posterior.
 
 **Point** rules put every chain at one point. R̂ is then _not assessed_ — chains
 that began together agree by construction, and the summary says so instead of

@@ -864,13 +864,13 @@ instant     : dimension [T], absolute time. Renders as a date in anchored
 duration    : dimension [T], a span. Renders as a span.
 ```
 
-A kind fixes the parameter's dimension, its search range under inference when it
+A kind fixes the parameter's dimension, the values the parameter may take when it
 declares no bounds, and the transform inference uses (§4.4). `count` and
 `duration` take the same transforms as `rate`, and `real` and `instant` the
 identity, or a one- or two-sided map when bounded. σ is the logistic function.
 
 The range of `rate`, `positive`, `count` and `duration` is [0, ∞), closed at
-0, and it is their search range under inference. A value supplied for a
+0, and it is the values the parameter may take. A value supplied for a
 parameter of these kinds that declares no `in [lo, hi]` is checked against it
 when parameter values are resolved: a value below 0, from `--param`, a params
 file, a scenario or a fit's fixed values, is refused with an error naming the
@@ -1029,33 +1029,53 @@ let urban = 1.0   # W103: let binding 'urban' shadows stratum value 'urban'
 
 ### 4.4 Parameter Bounds
 
-An `in [lo, hi]` clause states the range of a parameter's values:
+An `in [lo, hi]` clause restricts a parameter to the values the model allows.
+The bounds record what is known about the parameter before any data are seen,
+from its definition, from the form of the model's equations, or from the biology
+of the disease. A range chosen for one fit's search (or where its chains start)
+is set in that fit's `fit.toml` (run spec §12).
 
 ```camdl
 parameters {
-  R0       : positive in [1.0, 20.0]    # scalar with bounds
-  rho      : probability in [0.0, 1.0]  # redundant but explicit
-  R0[patch]: positive in [0.5, 15.0]    # all strata get same bounds
-  gamma    : rate                        # unbounded (beyond type constraint)
+  R0            : positive in [1, 80]   # published measles estimates run from 7 to 57
+  amplitude     : positive in [0, 1]    # above 1, beta * (1 + amplitude * cos(...)) goes negative
+  rho           : probability           # [0, 1] by its kind
+  gamma         : rate                  # [0, ∞) by its kind
+  R0_patch[patch] : positive in [1, 80] # every stratum takes the same bounds
 }
 ```
 
-**Meaning.** The bounds apply to every scalar of an indexed family and are
-stored in the IR. Inference searches within them and chooses its transform from
-them (§4.1). A supplied value outside them is refused when parameter values are
-resolved; the compiler never sees values, so the check is made by the runtime,
-and a simulation does not clamp a value during a run.
+**Meaning.** The bounds apply to every scalar of an indexed family, are stored
+in the IR, and apply wherever the model is used. A value outside them is refused
+when parameter values are resolved, whether it comes from `--param`, a params
+file, a scenario, or a fit's fixed values; the compiler never sees values, so
+the check is made by the runtime, and a simulation does not clamp a value during
+a run. A simulation of the model above at `R0 = 100` therefore stops with an
+error.
 
-A parameter with no `in [lo, hi]` takes the range its kind carries.
-`probability` carries [0, 1], so the `rho` line above declares what its kind
-already does, with the same search range and the same logit transform. No other
-kind carries a finite range (`rate`, `positive`, `count` and `duration` are
-[0, ∞), `real` and `instant` unbounded), so for those kinds `in [lo, hi]` is
-the only way to give inference a finite search range. The bounds of an
-`instant` parameter are an instant position (§2.1).
+Under inference, the search stays within the bounds, and its transform is chosen
+from them (§4.1). A prior on the parameter is truncated to the bounds; when
+resolved bounds cut off more than 5% of a fixed prior's mass, `fit run` warns
+with the shares cut off below and above (run spec §12.4). A `fit.toml` `bounds`
+entry may narrow the bounds for one fit and may not widen them (run spec §12).
+Bounds are part of the model's content-addressed IR identity, so changing the
+bounds changes the model and fits of the earlier model are not reused.
 
-Related sections: §17 (scenarios), §20 (parameter files and priors), §21.5
-(inference).
+A parameter with no `in [lo, hi]` takes the range its kind carries:
+`probability` carries [0, 1], `rate`, `positive`, `count` and `duration` carry
+[0, ∞), and `real` and `instant` are unbounded. The bounds of an `instant`
+parameter are an instant position (§2.1).
+
+Where a bound belongs depends on what it records. A bound in the model states
+that values outside it are wrong for the model, so a simulation there should be
+refused — `R0 = 100` is such a value for measles. A bound in `fit.toml` states
+only where one fit searches (or, with `[estimate.<p>] starts = [lo, hi]`, where
+its chains start without walling the search). An IF2 search over `R0` from 10 to
+189 is a search range: a simulation at `R0 = 200` is still a valid question to
+ask of the model, and the data decide whether it is supported.
+
+Related sections: §4.1 (kinds and transforms), §17 (scenarios), §20.2 (priors),
+run spec §12 (`[estimate]` in `fit.toml`).
 
 ---
 
@@ -6662,10 +6682,11 @@ any simulation, so they may use parameters, literals and arithmetic on them.
 - `log_uniform` and `truncated_normal` take constant arguments only; a
   hyperparameter in their arguments, or a `| dim` suffix, is **E286**.
 
-Whether a prior puts mass on the whole of a parameter's search box (for
+Whether a prior puts mass on the whole of a parameter's resolved domain (for
 example, `log_uniform(lower = L, upper = U)` on bounds outside `[L, U]`, or a
-`beta` prior on a `rate`) is not checked when the model is compiled. It is
-checked when a fit starts (run spec §12.4).
+`beta` prior on a `rate`), or whether resolved bounds truncate more than 5% of a
+fixed prior's mass, is not checked when the model is compiled. It is checked
+when a fit starts (run spec §12.4).
 
 Related sections: §4 (parameter declarations and bounds), §4.4 (bounds),
 run spec §12 (prior precedence and the `fit.toml` forms).

@@ -148,11 +148,14 @@ than guessing: `camdl mre fit fit.toml` bundles the model, its compile-time
   `camdl fit diff`.
 - Edit a `.camdl` model file in response to a compile error from the error table
   (typo fix, missing declaration, dim-correction).
-- Widen the search range in response to `ParamNearBound`: relax a _narrowed_
-  `fit.toml` bound back toward the model's declared range, or widen the declared
-  bounds in the **model** itself — a `fit.toml` bound may only narrow the model,
-  never widen past it (see the idiom below). Add a missing `[estimate.X.prior]`
-  block (asking what shape the user wants if not obvious).
+- Respond to `ParamNearBound` (IF2 only): first check whether the bound is a
+  physical boundary, model misspecification/compensation, or an artificial
+  search box (`camdl docs diagnosing-fits`, §6). Only widen artificial boxes —
+  relax a _narrowed_ `fit.toml` bound back toward the model's declared domain,
+  or widen the domain in the **model** itself (a `fit.toml` bound may only
+  narrow the model, never widen past it; use `[estimate.<p>] starts = [lo, hi]`
+  when you want a start box without a search wall). Add a missing
+  `[estimate.X.prior]` block (asking what shape the user wants if not obvious).
 - Add `Cond` guards to rate expressions in response to
   `NumericalCollapse{DivByZero}` (this is the _correct_ fix, not a bypass).
 - Run `make build && make install` after pulling.
@@ -216,20 +219,21 @@ Run-time errors from `camdl simulate` / `pfilter` / `fit`:
 After `camdl fit run`, `camdl fit summary <run>` shows diagnostics. They're not
 all "the fit failed"; they're typed signals.
 
-| Diagnostic                   | Threshold                                               | What it means                                                                                                  | What to do                                                                                                                                                               |
-| ---------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `RhatHigh`                   | R̂ > 1.1 (warn), > 1.5 (error)                           | Chains haven't agreed on this parameter's posterior                                                            | More sweeps; check for multimodality with more chains from separate starts. R̂ > 1.5 → almost certainly a real basin problem.                                             |
-| `LowESSAtMLE`                | ESS < 5% × n_particles                                  | Particle filter is struggling at the point estimate. Loglik estimate has wide variance.                        | Increase `n_particles` for the likelihood evaluation, or check for model misspecification at the MLE.                                                                    |
-| `ParamNearBound`             | within 1% of natural-scale bound                        | Posterior pile-up at a bound                                                                                   | Almost always: widen the bound. The data is telling you the parameter wants to live outside your prior support.                                                          |
-| `DivergentTransitions`       | any post-burn-in divergence                             | NUTS hit a divergent trajectory (high curvature in posterior geometry)                                         | Reparameterise (log/logit transforms), shrink the step size, or check for funnel geometry. Stan-canonical: any post-burn divergence is suspicious.                       |
-| `ChainLoglikDiffers`         | leave-one-out Z above the Bonferroni cutoff (α = 0.001) | One chain's mean log-likelihood differs from the other chains' by more than its standard error explains        | Compare that chain's posterior with the others': a side mode, a weakly identified ridge, or a chain that has not mixed. It corroborates R̂; it is not the verdict.        |
-| `ChainFrozen`                | every retained draw of a chain is one parameter vector  | The chain took no step after burn-in: its draws are a point mass, and the fit is not converged whatever R̂ says | Under PGAS/NUTS, lengthen `burn_in` so step-size adaptation settles, or raise `particles`; under PMMH, raise `particles`.                                                |
-| `MaxTreeDepthHits`           | > 5% of post-burn-in sweeps                             | NUTS trees not finishing — step size too small or posterior too elongated                                      | Increase `max_tree_depth`, or reparameterise.                                                                                                                            |
-| `DegenerateAncestorSampling` | > 10% of post-burn-in CSMC substeps                     | Reference trajectory too far from particle cloud                                                               | More particles, or smaller PGAS proposal SDs.                                                                                                                            |
-| `LowTrajectoryRenewal`       | mean post-burn renewal < 10%                            | PGAS reference trajectory not getting refreshed — possibly stuck                                               | More particles. Check that CSMC is actually proposing diverse trajectories (run with `RUST_LOG=sim::inference::pgas=debug`).                                             |
-| `MultimodalLikelihood`       | ll spread > 50 nats with R̂ > 1.5                        | Different chains are in different basins                                                                       | Score a Latin-hypercube design with `camdl pfilter` (`camdl docs workflow`). Likely need more chains or different initialisation.                                        |
-| `ConvergenceIncomplete`      | max R̂ > 1.1 with finite agreements                      | Some parameters haven't converged                                                                              | More sweeps; check the per-parameter R̂ table to see which.                                                                                                               |
-| `AcceptanceRateUnhealthy`    | < 10% or > 50%                                          | MH proposal SD is too big (low accept) or too small (high accept)                                              | Let burn-in run longer; the Robbins-Monro adapter usually fixes this. If not, write the proposal SD, in z, in `[method.proposal]` (`camdl docs fit-toml`, "Step sizes"). |
+| Diagnostic                   | Threshold                                                                                     | What it means                                                                                                                            | What to do                                                                                                                                                                                                                                       |
+| ---------------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `RhatHigh`                   | R̂ > 1.1 (warn), > 1.5 (error)                                                                 | Chains haven't agreed on this parameter's posterior                                                                                      | More sweeps; check for multimodality with more chains from separate starts. R̂ > 1.5 → almost certainly a real basin problem.                                                                                                                     |
+| `LowESSAtMLE`                | ESS < 5% × n_particles                                                                        | Particle filter is struggling at the point estimate. Loglik estimate has wide variance.                                                  | Increase `n_particles` for the likelihood evaluation, or check for model misspecification at the MLE.                                                                                                                                            |
+| `ParamNearBound`             | IF2 only: chain `θ̂` within 1% of natural-scale width `(hi - lo)` of a finite two-sided box    | IF2 estimate approaches a finite search bound (not emitted by PGAS, PMMH, MH, or NLopt; half-infinite `[0, ∞)` domains never trigger it) | Do not reflexively widen. Check whether the bound is artificial, physical, or compensation (`camdl docs diagnosing-fits`, §6); profile the parameter (`camdl profile --fit`) or refit with `nl-sbplx` (ODE); widen only artificial search boxes. |
+| `CompressedLogitPosition`    | start `\|z\| > 2` in a finite two-sided box (shown as `start near bound` in the launch table) | Start-time compression: a step in `z` moves `θ` much less than at the box midpoint before the fit even moves                             | Move the initial `start` inward (or check whether the box is too tight around the start); distinct from post-fit `ParamNearBound`.                                                                                                               |
+| `DivergentTransitions`       | any post-burn-in divergence                                                                   | NUTS hit a divergent trajectory (high curvature in posterior geometry)                                                                   | Reparameterise (log/logit transforms), shrink the step size, or check for funnel geometry. Stan-canonical: any post-burn divergence is suspicious.                                                                                               |
+| `ChainLoglikDiffers`         | leave-one-out Z above the Bonferroni cutoff (α = 0.001)                                       | One chain's mean log-likelihood differs from the other chains' by more than its standard error explains                                  | Compare that chain's posterior with the others': a side mode, a weakly identified ridge, or a chain that has not mixed. It corroborates R̂; it is not the verdict.                                                                                |
+| `ChainFrozen`                | every retained draw of a chain is one parameter vector                                        | The chain took no step after burn-in: its draws are a point mass, and the fit is not converged whatever R̂ says                           | Under PGAS/NUTS, lengthen `burn_in` so step-size adaptation settles, or raise `particles`; under PMMH, raise `particles`.                                                                                                                        |
+| `MaxTreeDepthHits`           | > 5% of post-burn-in sweeps                                                                   | NUTS trees not finishing — step size too small or posterior too elongated                                                                | Increase `max_tree_depth`, or reparameterise.                                                                                                                                                                                                    |
+| `DegenerateAncestorSampling` | > 10% of post-burn-in CSMC substeps                                                           | Reference trajectory too far from particle cloud                                                                                         | More particles, or smaller PGAS proposal SDs.                                                                                                                                                                                                    |
+| `LowTrajectoryRenewal`       | mean post-burn renewal < 10%                                                                  | PGAS reference trajectory not getting refreshed — possibly stuck                                                                         | More particles. Check that CSMC is actually proposing diverse trajectories (run with `RUST_LOG=sim::inference::pgas=debug`).                                                                                                                     |
+| `MultimodalLikelihood`       | ll spread > 50 nats with R̂ > 1.5                                                              | Different chains are in different basins                                                                                                 | Score a Latin-hypercube design with `camdl pfilter` (`camdl docs workflow`). Likely need more chains or different initialisation.                                                                                                                |
+| `ConvergenceIncomplete`      | max R̂ > 1.1 with finite agreements                                                            | Some parameters haven't converged                                                                                                        | More sweeps; check the per-parameter R̂ table to see which.                                                                                                                                                                                       |
+| `AcceptanceRateUnhealthy`    | < 10% or > 50%                                                                                | MH proposal SD is too big (low accept) or too small (high accept)                                                                        | Let burn-in run longer; the Robbins-Monro adapter usually fixes this. If not, write the proposal SD, in z, in `[method.proposal]` (`camdl docs fit-toml`, "Step sizes").                                                                         |
 
 `eval-stats` summary at end of run (separate from diagnostics) shows the
 counters that moved during the run; a run in which none moved prints no summary.
@@ -523,20 +527,23 @@ silent-zero (the runtime no longer silently zeros — it errors).
 no override. The MCMC moves on the transformed scale; bounds are enforced by
 construction.
 
-**A `fit.toml` `bounds` may only _narrow_ the model, never widen it.** The
-model's `parameters { p : rate in [lo, hi] }` range is the scientific claim
-about where `p` can plausibly live — the source of truth. A `[estimate.p]`
-`bounds` override is for a _tighter_ experiment-specific search (restrict a fit
-to a sub-range, pin a sensitivity sweep), so it must be a **subset** of the
-declared range. camdl enforces this: a fit whose bounds fall outside the model's
-— `p : rate in [0.001, 1.0]` in the model, `bounds = [0.01, 2.0]` in the
-fit.toml — is **rejected** at config resolution
-(`estimate.p: fit.toml bounds …
-lie outside model bounds …; a fit can tighten bounds but not loosen them`).
-To search a wider range the answer is not to loosen it in the config: **edit the
-declared bounds in the model.** That change is visible in the model file,
-travels with it, and re-keys the run identity; the same widening buried in a
-fit.toml would not, which is exactly why it's disallowed.
+**Put domains in the model, search ranges and start boxes in `fit.toml`.** A
+model's `parameters { p : rate in [lo, hi] }` is the parameter's **domain** —
+values outside it are wrong for the model and are refused even by `simulate`. A
+fit's search range belongs in `fit.toml` `[estimate.p] bounds = [lo, hi]` (which
+may only _narrow_ the model's domain, never widen it; widening requires editing
+the model so the IR identity updates). If you only want a finite box to draw
+initial points from — without walling the search or truncating a prior — use
+`[estimate.p] starts = [lo, hi]` instead of narrowing `bounds`. When resolved
+`bounds` cut off more than 5% of a fixed prior's mass, `fit run` warns at
+startup with the tail shares below and above.
+
+**Use `from_table` for analyst-chosen start tables, not `from_posterior`.** To
+start chain `i` at row `i` of a TSV (e.g., an LHS or hand-built design for IF2),
+write `starts = { from_table = "starts.tsv" }`. It assigns row `i` to chain `i`
+without shuffling or silently replacing a failed row, requires at least as many
+rows as chains, and keys the run by the file's bytes. Reserve
+`starts = { from_posterior = ... }` for starting from a stored fit's posterior.
 
 **Reach for `camdl fit summary`, not eyeballed traces.** The summary already
 extracts R̂, ESS, the MLE table, and any fired diagnostics. Eyeballing trace TSVs

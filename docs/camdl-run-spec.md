@@ -474,8 +474,8 @@ problem, what generated its data: the true parameters file's bytes, the
 dataset's one seed and the block's other settings. Two fit files that pose one
 problem and differ in `[method]` share one problem folder. The steps, in
 `[method.perturbation]` or `[method.proposal]`, belong to the method, and
-`start`, though written under `[estimate.<parameter>]`, belongs to where the
-chains start, so two runs that differ only in them share a problem.
+`start` and `starts`, though written under `[estimate.<parameter>]`, belong to
+where the chains start, so two runs that differ only in them share a problem.
 `[synthetic]` and `--emit-every` generate training rows, which the problem keys
 like any data. A `[data.holdout]` table's values enter no fit; its rows' dates
 are held-out rows like a cutoff's.
@@ -492,14 +492,15 @@ parameter's resolved proposal SD in z; the larger compile with the state
 Jacobian when the method needs it (`nl-lbfgs` on the ODE backend), the process
 seed, where the chains start, the length (PGAS `sweeps`, PMMH and `mh`
 `iterations`), and for a resume the base run (below). Where the chains start is
-the `starts` rule, what it reads, and the `start` values `[estimate]` writes. A
-step is keyed as resolved, so a step written at its default value and a step
-left out give one run, and two values that differ in a bit give two. A sourced
-`starts` (`from_mle`, `from_posterior`, `from_params` on a stored fit) holds a
-dependency on the file it reads from the source run, so refitting the source
-with identical inputs leaves the dependency, and every run started from it,
-unchanged; a `--starts` file named directly is stored in the run as
-`inputs/starts.<ext>` and keyed by its bytes.
+the `starts` rule, what it reads, and the `start` values and `starts` boxes
+`[estimate]` writes. A step is keyed as resolved, so a step written at its
+default value and a step left out give one run, and two values that differ in a
+bit give two. A sourced `starts` (`from_mle`, `from_posterior`, `from_table`,
+`from_params`) holds a dependency on the file it reads from the source run (for
+stored fits), so refitting the source with identical inputs leaves the
+dependency, and every run started from it, unchanged; a `--starts` file named
+directly (`from_table`, `from_params`, or a loose `from_posterior` TSV) is
+stored in the run as `inputs/starts.<ext>` and keyed by its bytes.
 
 **The files a problem and a run hold.**
 
@@ -532,12 +533,12 @@ unchanged; a `--starts` file named directly is stored in the run as
   `method.toml` is the `[method]` table after the command line's method flags
   are applied, with every estimated parameter's resolved step written into
   `[method.perturbation]` or `[method.proposal]`, followed by an
-  `[estimate.<parameter>]` table with its `start` for each parameter whose start
-  the file writes; with `problem.toml` it parses to the configuration the run
-  computed. `run_inputs.json` records the method, backend, seed, chain count,
-  starts rule and source, binomial sampler, best chain and log-likelihood, each
-  parameter's step (§9.5), and resume lineage; every reader of a run reads its
-  method and backend there.
+  `[estimate.<parameter>]` table with its `start` and `starts` box for each
+  parameter that sets them; with `problem.toml` it parses to the configuration
+  the run computed. `run_inputs.json` records the method, backend, seed, chain
+  count, starts rule and source, binomial sampler, best chain and
+  log-likelihood, each parameter's step (§9.5), and resume lineage; every reader
+  of a run reads its method and backend there.
 
 A reader of a stored fit reads the problem through these files and the stored
 compile, never through the user's fit file, model or data: an edit to any of
@@ -5295,7 +5296,8 @@ Each entry is `[estimate.<param>]` (or an inline table under `[estimate]`).
 | key      | type         | default                     | meaning                                                                                                                                                                                                                                                                                                                                                                                 |
 | -------- | ------------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `bounds` | `[lo, hi]`   | the model's `in [lo, hi]`   | Search box. May only **narrow** the model's declared range; loosening is an error.                                                                                                                                                                                                                                                                                                      |
-| `start`  | float        | a draw within the bounds    | The base point: where `starts = "single"` puts every chain, and where `uniform` puts chain 1; the other spread rules read it only at one chain, and the sourced rules not at all. Under `pmmh`/`mh` it is also the point of the pre-run likelihood check. A written `start` is θ₀, the point at which the launch table and `run_inputs.json` give each step's natural-scale equivalent. |
+| `starts` | `[lo, hi]`   | `bounds`                    | Finite box `[lo, hi]` (`lo < hi`, inside the resolved `bounds`) from which box-spreading start rules (`lhs`, `uniform`, `uniform_unconstrained`, and `from_prior`'s no-prior fallback) draw initial values. Does not wall the search or truncate the prior, and belongs to the run's start identity rather than the scientific problem.                                                 |
+| `start`  | float        | a draw within the start box | The base point: where `starts = "single"` puts every chain, and where `uniform` puts chain 1; the other spread rules read it only at one chain, and the sourced rules not at all. Under `pmmh`/`mh` it is also the point of the pre-run likelihood check. A written `start` is θ₀, the point at which the launch table and `run_inputs.json` give each step's natural-scale equivalent. |
 | `prior`  | inline table | the model's `~` declaration | See the wire format below. Required in some form for `pgas`/`pmmh`/`mh`.                                                                                                                                                                                                                                                                                                                |
 
 An entry with no fields at all (`beta = {}`) is legal: it means "estimate this,
@@ -5585,16 +5587,17 @@ R̂ over the chains is a verdict; a **point** rule puts every chain at one point
 so the chains agree by construction and R̂ cannot say whether the posterior was
 explored.
 
-| `starts`                          | kind   | where the chains start                                                                                                                                            |
-| --------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `from_prior`                      | spread | One draw per chain from each parameter's resolved prior (`fit.toml` `prior` over the model's `~`, §12.1). The default whenever every estimated parameter has one. |
-| `uniform_unconstrained`           | spread | i.i.d. `U(-2, 2)` on the unconstrained scale, squashed and mapped into bounds. Boundary-avoiding and scale-invariant; Stan's default. The fallback default.       |
-| `lhs`                             | spread | Latin-hypercube stratified over bounds, log-scale-aware for `Log` parameters. Best full-bounds coverage at low chain counts.                                      |
-| `uniform`                         | spread | Per-chain uniform draw within natural-scale bounds. Clumps for `Log` parameters.                                                                                  |
-| `{ from_posterior = "<handle>" }` | spread | One row per chain, drawn uniformly with replacement from a fit's `draws.tsv` (or a draws TSV path). Refused on a source that wrote no `draws.tsv`.                |
-| `single`                          | point  | Every chain at the base point (`[estimate].start`, else the model's value).                                                                                       |
-| `{ from_mle = "<handle>" }`       | point  | Every chain at a stored fit's estimate (its leaf's `fit_state.toml`).                                                                                             |
-| `{ from_params = "<path>" }`      | point  | Every chain at the point in a hand-written flat params TOML.                                                                                                      |
+| `starts`                          | kind   | where the chains start                                                                                                                                                           |
+| --------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `from_prior`                      | spread | One draw per chain from each parameter's resolved prior (`fit.toml` `prior` over the model's `~`, §12.1). The default whenever every estimated parameter has one.                |
+| `uniform_unconstrained`           | spread | i.i.d. `U(-2, 2)` on the unconstrained scale, squashed and mapped into bounds. Boundary-avoiding and scale-invariant; Stan's default. The fallback default.                      |
+| `lhs`                             | spread | Latin-hypercube stratified over bounds, log-scale-aware for `Log` parameters. Best full-bounds coverage at low chain counts.                                                     |
+| `uniform`                         | spread | Per-chain uniform draw within natural-scale bounds. Clumps for `Log` parameters.                                                                                                 |
+| `{ from_posterior = "<handle>" }` | spread | One row per chain, drawn without replacement from a fit's `draws.tsv` (or a draws TSV path) in a seed-determined order. Refused on a source that wrote no `draws.tsv`.           |
+| `{ from_table = "<path>" }`       | spread | Analyst-supplied start-points TSV: chain `i` starts at row `i` (0-based, no shuffle, no redraw). Fewer rows than chains, a missing column, or an out-of-bounds value is refused. |
+| `single`                          | point  | Every chain at the base point (`[estimate].start`, else the model's value).                                                                                                      |
+| `{ from_mle = "<handle>" }`       | point  | Every chain at a stored fit's estimate (its leaf's `fit_state.toml`).                                                                                                            |
+| `{ from_params = "<path>" }`      | point  | Every chain at the point in a hand-written flat params TOML.                                                                                                                     |
 
 `uniform`, `lhs`, and `uniform_unconstrained` collapse to the base point at
 `chains = 1`; the source-reading rules do not. At two or more chains they refuse
@@ -5629,20 +5632,22 @@ sourced rule's consumed file (the source run's `fit_state.toml` or `draws.tsv`,
 a params TOML) is a dependency of the run on that file, so two runs differing
 only in `starts` are two results and a regenerated source re-keys its consumer.
 A sourced rule enters the identity by its kind (`from_mle`, `from_posterior`,
-`from_params`) and its source, not by its handle as typed: `@scout`, the scout's
-folder and a prefix of its `run_id` name one source and key one run. A
-`--starts` file named directly is stored in the run as `inputs/starts.<ext>` and
-keyed by its bytes. The handle as typed is kept, unhashed, in the run's
-`run_inputs.json` (`starts_source`).
+`from_table`, `from_params`) and its source, not by its handle as typed:
+`@scout`, the scout's folder and a prefix of its `run_id` name one source and
+key one run. A `--starts` file named directly is stored in the run as
+`inputs/starts.<ext>` and keyed by its bytes. The handle as typed is kept,
+unhashed, in the run's `run_inputs.json` (`starts_source`).
 
 **A refused spread start is redrawn** (gh#887). A spread rule is a lottery over
 one draw, so a start the filter cannot score is one unlucky draw rather than a
 verdict on the chain: it is redrawn under the same rule, at a seed derived from
 the run's seed and the attempt index, up to `MAX_START_ATTEMPTS = 10` per chain,
 and the chain is refused only when every attempt fails. A point rule has nothing
-to redraw and gets one try; so do `uniform`, `lhs` and `uniform_unconstrained`
-at one chain, whose single draw is the base point. IF2 scores every chain's
-start with one particle-filter pass before the swarm is perturbed
+to redraw and gets one try; so do `from_table` (whose rows are analyst-assigned
+one-to-one with chains — a failed row is dropped and recorded, not silently
+replaced) and `uniform`, `lhs` and `uniform_unconstrained` at one chain, whose
+single draw is the base point. IF2 scores every chain's start with one
+particle-filter pass before the swarm is perturbed
 (`runner::preflight_spread_starts`); PGAS retries on a start whose complete-data
 log-posterior is still non-finite after the first trajectory update; PMMH
 retries on the init-eval's `PFDegenerate`. Each attempt is announced
@@ -8445,6 +8450,17 @@ The error names the parameter, the prior's support, the search box that reaches
 outside it, the two fixes (narrow `bounds` in `[estimate.<p>]`, or choose a
 prior whose support covers the box), and the resolved prior's source
 (`validate_prior_transform_compat`).
+
+**Prior truncation warning.** When a fit reads priors (Bayesian methods `pgas`,
+`pmmh`, `mh`, or `starts = "from_prior"`), `fit run` also checks whether the
+resolved bounds cut off more than 5% of any fixed prior's probability mass
+(`prior_truncation_warnings`). When they do — except for `truncated_normal`,
+which declares truncation explicitly — `fit run` prints a warning naming the
+parameter, the prior family, the resolved bounds, and the percentage of mass cut
+off below `lo` and above `hi`. To supply a finite starting box without
+truncating the prior or walling the search, use
+`[estimate.<p>] starts = [lo,
+hi]` instead of narrowing `bounds`.
 
 ---
 
