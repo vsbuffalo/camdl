@@ -733,6 +733,76 @@ let run_parameters ppf (model : Ir.model) (ctx : Expander.context) =
   Term_style.bold Fmt.string ppf (fmt_number n);
   Fmt.pf ppf " declared parameters@\n"
 
+(* ── --parameters --format json ──────────────────────────────────────────── *)
+
+(* Kind support and transform rules mirror the Rust runtime
+   (`runner::kind_support`, `runner::derive_transform_with_bounds`, and
+   `sim::inference::types::Transform::for_domain`) exhaustively over
+   [Ir.param_kind]. *)
+let kind_domain (k : Ir.param_kind) : float * float =
+  match k with
+  | Ir.Probability -> (0.0, 1.0)
+  | Ir.Rate | Ir.Positive | Ir.Count | Ir.Duration -> (0.0, Float.infinity)
+  | Ir.Real | Ir.Instant -> (Float.neg_infinity, Float.infinity)
+
+let is_positive_kind (k : Ir.param_kind) : bool =
+  match k with
+  | Ir.Rate | Ir.Positive | Ir.Count | Ir.Duration -> true
+  | Ir.Probability | Ir.Real | Ir.Instant -> false
+
+let scale_and_transform (k : Ir.param_kind) (lo, hi) : string * string =
+  match (Float.is_finite lo, Float.is_finite hi) with
+  | (false, false) -> ("identity", "identity")
+  | (true,  false) -> ("log", "lower_bounded")
+  | (false, true)  -> ("log", "upper_bounded")
+  | (true,  true)  ->
+    if is_positive_kind k && lo > 0.0 then ("log_logit", "log_interval")
+    else ("logit", "interval")
+
+(** Machine-readable parameter listing: one JSON object per expanded parameter
+    in declaration order with [name], [kind], [declared_bounds], [domain],
+    [search_scale], [transform], [symbol], and [description]. *)
+let parameters_to_json (model : Ir.model) (ctx : Expander.context) : Yojson.Safe.t =
+  let json_bound x : Yojson.Safe.t =
+    if Float.is_finite x then `Float x else `Null
+  in
+  let doc_of (p : Ir.parameter) =
+    match decl_of_param ctx p with
+    | Some (Ast.PScalar pd)  -> pd.pdoc
+    | Some (Ast.PIndexed pd) -> pd.pdoc
+    | None -> None
+  in
+  `List (List.map (fun (p : Ir.parameter) ->
+    let kind = Option.value ~default:Ir.Real p.param_kind in
+    let declared = Ir.param_bounds p in
+    let domain = match declared with
+      | Some b -> b
+      | None   -> kind_domain kind
+    in
+    let (search_scale, transform) = scale_and_transform kind domain in
+    let doc = doc_of p in
+    let symbol = match doc with Some { d_symbol = Some s; _ } -> `String s | _ -> `Null in
+    let desc   = match doc with Some { d_text   = Some t; _ } -> `String t | _ -> `Null in
+    let declared_json = match declared with
+      | None -> `Null
+      | Some (lo, hi) -> `List [ json_bound lo; json_bound hi ]
+    in
+    let (dlo, dhi) = domain in
+    `Assoc [
+      ("name",            `String p.name);
+      ("kind",            `String (Ir.param_kind_name kind));
+      ("declared_bounds", declared_json);
+      ("domain",          `List [ json_bound dlo; json_bound dhi ]);
+      ("search_scale",    `String search_scale);
+      ("transform",       `String transform);
+      ("symbol",          symbol);
+      ("description",     desc);
+    ]
+  ) model.parameters)
+
+let run_parameters_json ppf (model : Ir.model) (ctx : Expander.context) =
+  Fmt.pf ppf "%s@\n" (Yojson.Safe.pretty_to_string (parameters_to_json model ctx))
+
 (* ── --transitions [PATTERN] ────────────────────────────────────────────── *)
 
 let run_transitions ppf (model : Ir.model) ctx (pattern : string option) ~ascii =
@@ -1446,11 +1516,15 @@ type inspect_cmd =
   | Reparameterization of string option (** [--reparameterization [NAME]]: one declared reparameterization, or all when omitted. *)
   | CostReport                          (** [--cost-report]: where the work of evaluating the rates lies. *)
 
+(** Output format for [camdlc inspect]. *)
+type inspect_format = Text | Json
+
 (** The options of one [camdlc inspect] run. *)
 type inspect_opts = {
-  cmd      : inspect_cmd;  (** The report to print. *)
-  ascii    : bool;   (** [--ascii]: write operators in ASCII, [*] rather than [×]. Only the [--transitions] and [--count] reports read it. *)
-  no_color : bool;   (** [--no-color]: turn colour off, overriding the environment. *)
+  cmd      : inspect_cmd;    (** The report to print. *)
+  format   : inspect_format; (** [--format text|json]: JSON is supported for [--parameters]. *)
+  ascii    : bool;           (** [--ascii]: write operators in ASCII, [*] rather than [×]. Only the [--transitions] and [--count] reports read it. *)
+  no_color : bool;           (** [--no-color]: turn colour off, overriding the environment. *)
 }
 
 (* ── Noise process inspection (`--noise [PATTERN]`) ──────────────────────── *)
@@ -1724,32 +1798,37 @@ let run_inspect path opts =
     if ctx.diags.diags <> [] then
       Diagnostics.render_all ctx.diags source Fmt.stderr;
     let ppf = Fmt.stdout in
-    (match opts.cmd with
-     | Summary ->
+    (match opts.cmd, opts.format with
+     | Parameters, Json ->
+       run_parameters_json ppf model ctx
+     | _, Json ->
+       Fmt.epr "error: --format json is supported only with --parameters@\n";
+       exit 1
+     | Summary, Text ->
        run_summary ppf model ctx summary
-     | Compartments ->
+     | Compartments, Text ->
        run_compartments ppf model ctx
-     | Parameters ->
+     | Parameters, Text ->
        run_parameters ppf model ctx
-     | Transitions pat ->
+     | Transitions pat, Text ->
        run_transitions ppf model ctx pat ~ascii:opts.ascii
-     | TransitionRate name ->
+     | TransitionRate name, Text ->
        run_transition_rate ppf model ctx name
-     | TransitionCount pat ->
+     | TransitionCount pat, Text ->
        run_transition_count ppf model ctx pat ~ascii:opts.ascii
-     | LetBinding name ->
+     | LetBinding name, Text ->
        run_let ppf ctx name
-     | Dims ->
+     | Dims, Text ->
        run_dims ppf model ctx
-     | Tables pat ->
+     | Tables pat, Text ->
        run_tables ppf model ctx pat
-     | Forcings pat ->
+     | Forcings pat, Text ->
        run_forcings ppf model pat
-     | Noise pat ->
+     | Noise pat, Text ->
        run_noise ppf model ctx pat ~ascii:opts.ascii
-     | Reparameterization name ->
+     | Reparameterization name, Text ->
        run_reparameterization ppf model ctx name ~ascii:opts.ascii
-     | CostReport ->
+     | CostReport, Text ->
        run_cost_report ppf model ctx)
 
 (** [camdlc check]: report the diagnostics of a full compile — errors, on

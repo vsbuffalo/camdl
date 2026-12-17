@@ -171,6 +171,7 @@ per grid point (TSV, or `--format json`).
 camdl check model.camdl                       # dimension + type check
 camdl simulate model.camdl --param beta=0.4 --backend chain-binomial
 camdl inspect model.camdl --summary           # compiled structure
+camdl inspect model.camdl --parameters --format json  # machine-readable kinds, domains, search scales
 camdl inspect model.camdl --cost-report       # per-step eval cost analysis
 ```
 

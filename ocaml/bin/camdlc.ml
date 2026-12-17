@@ -51,6 +51,7 @@ Reports (one per run; when several are given, the first listed here wins):
 A PATTERN is a name, or a glob in which `*` matches any text.
 
 Display:
+  --format text|json       output format (default: text; `json` supported with --parameters)
   --ascii                  write operators in ASCII (`*` rather than `×`)
   --no-color               turn colour off
   --help, -h               print this help
@@ -127,6 +128,14 @@ let () =
     let do_reparam = ref false in
     let reparam_name = ref None in
     let do_parameters = ref false in
+    let format    = ref Inspect.Text in
+    let set_format = function
+      | "text" -> format := Inspect.Text
+      | "json" -> format := Inspect.Json
+      | other  ->
+        Printf.eprintf "error: unknown --format '%s' (want text|json)\n" other;
+        exit 1
+    in
     let rec parse = function
       | [] -> ()
       | "--summary"      :: tl -> summary := true;         parse tl
@@ -171,6 +180,12 @@ let () =
            reparam_name := Some s; parse tl2
          | _ -> parse tl)
       | ("--help" | "-h") :: _ -> print_string inspect_usage_text; exit 0
+      | "--format" :: fmt :: tl -> set_format fmt; parse tl
+      | "--format" :: [] ->
+        Printf.eprintf "error: --format requires an argument (text|json)\n";
+        exit 1
+      | s :: tl when String.length s >= 9 && String.sub s 0 9 = "--format=" ->
+        set_format (String.sub s 9 (String.length s - 9)); parse tl
       | "--ascii"    :: tl -> ascii     := true; parse tl
       | "--no-color" :: tl -> no_color  := true; parse tl
       | s :: tl when not (String.length s > 0 && s.[0] = '-') ->
@@ -210,8 +225,14 @@ let () =
         | Some name -> Inspect.LetBinding name
         | None -> Inspect.Summary)
     in
+    (match cmd, !format with
+     | Inspect.Parameters, Inspect.Json | _, Inspect.Text -> ()
+     | _, Inspect.Json ->
+       Printf.eprintf "error: --format json is supported only with --parameters\n";
+       exit 1);
     let opts : Inspect.inspect_opts = {
       cmd;
+      format   = !format;
       ascii    = !ascii;
       no_color = !no_color;
     } in
