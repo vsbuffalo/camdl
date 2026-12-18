@@ -1,6 +1,6 @@
 # Derived compartments
 
-**Design proposal · 17 December 2026 · Implemented (rev 4, IR 0.56)**
+**Design proposal · 17 December 2026 · Status: Implemented (rev 4, IR 0.56)**
 
 ## 1. Why a modeler needs this
 

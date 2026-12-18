@@ -1,6 +1,6 @@
 # Fitting one camdl model in several parameterizations
 
-**Design proposal · 14 December 2026 · Implemented (IR 0.55)**
+**Design proposal · 14 December 2026 · Status: Implemented (IR 0.55)**
 
 Supersedes _A prior on a derived quantity: declared change of variables_ (2
 September 2026). This design is implemented in camdl (IR 0.55) across PMMH, ODE
