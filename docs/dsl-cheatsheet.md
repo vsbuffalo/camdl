@@ -422,6 +422,55 @@ transitions {
   processes). Gillespie and ODE refuse `OVERDISPERSION` at dispatch.
 - Full section: language spec §9.8.1.
 
+## Derived compartments — `: derived = expr`
+
+Declare a conceptual population compartment whose value is determined
+algebraically rather than stored as an independent state variable (spec §3.1):
+
+```camdl-doctest-preamble derived-cheatsheet
+parameters {
+  gamma : rate
+  cov   : probability
+}
+forcing {
+  pop : interpolated 'count {
+    times  = [0 'days, 365 'days]
+    values = [100000.0, 102000.0]
+  }
+}
+init { S = 98000  E = 1000  I = 1000 }
+simulate { from = 0 'days  to = 365 'days  dt = 1 'days }
+```
+
+```camdl preamble=derived-cheatsheet
+compartments {
+  S, E, I,
+  R : derived = pop(t) - S - E - I
+}
+transitions {
+  recovery : I --> R @ gamma * I
+}
+interventions {
+  sia : transfer(fraction = cov, from = S, to = R) at [180 'days]
+}
+```
+
+- **Zero extra state:** `S`, `E`, `I` are the only simulated compartments; runs
+  on ODE, chain-binomial, Gillespie, and all inference methods. Skipped by
+  `c in compartments` and bare `stratify(by = dim)` (explicit
+  `stratify(..., only = [..., R])` is **E426**).
+- **Checked destinations:** transitions (`--> R`) and transfers (`to = R`) are
+  verified statically against `R`'s affine expression (`aᵀ ν = m_R`, **E427**)
+  before lowering `R` out of the compiled stoichiometry.
+- **Readable everywhere:** valid in rates, `let`, `projected = R`,
+  `quantities {}`, and `init {}` RHS; emitted directly as a column in `traj.tsv`
+  and accepted in `--columns`, rendered with `"kind": "derived"` (dashed) in
+  `camdl render`, excluded from `--save-final-state` / `--init-state`.
+- **Refused (**E426**):** transition source, `via` source, `transfer` `from`,
+  `init`/`ode` LHS, `balance` target, `set`/`add` target.
+- **Diagnostics:** evaluated as unrounded, unclamped `f64` at output times;
+  negative or non-finite samples print a non-fatal warning.
+
 ## Generated quantities — `quantities {}`
 
 Report derived summaries of a run — the non-scored twin of an observation (no
@@ -495,7 +544,7 @@ The compiler issues E-codes with source locations and fix-hints.
 | E301 | dim      | non-dimensionless argument to `exp`/`log`                                                                                                                                                    |
 | E302 | dim      | addition/subtraction of mismatched dimensions                                                                                                                                                |
 | E304 | dim      | `sqrt` of odd-exponent dimension                                                                                                                                                             |
-| E305 | dim      | balance expression must have dimension P                                                                                                                                                     |
+| E305 | dim      | balance or derived compartment expression must have dimension P                                                                                                                              |
 | E306 | dim      | ODE derivative must have dimension P·T⁻¹                                                                                                                                                     |
 | E308 | dim      | overdispersion σ² or `gamma_white_noise(intensity = σ²)` must have dimension T (`positive dim T`)                                                                                            |
 | E386 | noise    | unknown process constructor in `noise {}` — only `gamma_white_noise(intensity = ...)` is supported                                                                                           |
@@ -523,6 +572,8 @@ The compiler issues E-codes with source locations and fix-hints.
 | E327 | time     | `add_calendar_*` / `origin` / calendar-cadence `date_range` in unanchored model                                                                                                              |
 | E328 | time     | argument-shape error in `add_calendar_*` / `date_range`                                                                                                                                      |
 | E329 | time     | zero/negative cadence, `count < 1`, or `end` before `start` in `date_range`                                                                                                                  |
+| E426 | derived  | derived compartment used in a prohibited position (transition/`via` source, `transfer` `from`, `init`/`ode` LHS, `balance`/`set`/`add` target, or `stratify(..., only = [...])`)             |
+| E427 | derived  | derived transition or `transfer(..., to = R)` destination is non-affine in simulated state or its algebraic change disagrees with the declared multiplicity                                  |
 | E424 | forcing  | a negative or non-finite constant `lag` (`lag = -5 'days`); a lag reads the forcing's past, so a lead is written by shifting the table's time column                                         |
 | E425 | forcing  | a `lag` not known to be ≥ 0: a `real` parameter without a lower bound, a lower bound below 0, an `instant`, or a difference; declare `tau : duration`                                        |
 | W324 | time     | bare-numeric `simulate.from/to/dt` in anchored mode                                                                                                                                          |

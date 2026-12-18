@@ -399,6 +399,123 @@ clear capability error rather than silently ignoring the policy. See the spec
 
 ---
 
+## Derived compartments
+
+Epidemic models often separate a conceptual compartment from the independent
+state variables needed to simulate it. In a measles SEIR model driven by an
+external population series `pop(t)`, the recovered class `R` is biologically
+meaningful — people recover into `R`, vaccination campaigns move susceptible
+children into `R`, and readers expect to see an SEIR diagram and an `R` column
+in `traj.tsv` — yet `R` is determined algebraically as `pop(t) - S - E - I`.
+Without derived compartments, you had to choose between dropping `R` to a bare
+exit (`I -->`, making recovery look like death and turning the rendered diagram
+into SEI) or storing `R` as a fourth state variable with a chain-binomial-only
+`balance {}` block.
+
+A **derived compartment** declares `R` right inside `compartments {}` with its
+defining formula:
+
+```camdl-doctest-preamble derived-features
+parameters {
+  beta : rate
+  D_E  : duration
+  D_I  : duration
+  mu   : rate
+  cov  : probability
+}
+forcing {
+  pop : interpolated 'count {
+    times  = [0 'days, 365 'days]
+    values = [100000.0, 102000.0]
+  }
+}
+init { S = 98000  E = 1000  I = 1000 }
+simulate { from = 0 'days  to = 365 'days  dt = 1 'days }
+```
+
+```camdl preamble=derived-features
+compartments {
+  S, E, I,
+  #' Recovered and immune (population residual).
+  R : derived = pop(t) - S - E - I
+}
+
+transitions {
+  infection   : S --> E @ beta * S * I / pop(t)
+  progression : E --> I @ E / D_E
+  recovery    : I --> R @ I / D_I
+  death[c in compartments] : c --> @ mu * c
+}
+
+interventions {
+  sia : transfer(fraction = cov, from = S, to = R) at [180 'days]
+}
+```
+
+**Zero extra simulator state, across every backend.** The compiler lowers `R`
+out of the integrated state vector: `S`, `E`, and `I` are the only simulated
+compartments, so ODE dimensionality and particle-filter memory do not grow, and
+the model runs on ODE, chain-binomial, and Gillespie alike. `c in compartments`
+and bare `stratify(by = dim)` iterate only over simulated compartments, so
+`death[c in compartments]` applies to `S`, `E`, and `I` without touching `R`. An
+output-only derived compartment is never evaluated inside the stepping hot loop.
+
+**Stoichiometric verification of destinations.** Because `R` is not stored
+separately, camdl refuses to let a transition or transfer claim a flow into `R`
+that contradicts its formula. Before stripping `R` from the compiled
+stoichiometry, the compiler checks statically that `R`'s defining expression is
+affine in the simulated compartments ($R = b(t, \theta) + a^\top x$) and that
+the net change to the simulated state moves `R` by the exact declared
+multiplicity ($a^\top \nu_j = m_R$):
+
+- `I --> R` decreases `I` by 1, increasing `pop(t) - S - E - I` by `+1` —
+  accepted.
+- `transfer(fraction = cov, from = S, to = R)` removes individuals from `S`,
+  increasing `R` by the same count — accepted.
+- `I --> E + R` leaves `S + E + I` unchanged (`ΔR = 0 ≠ 1`) — refused with
+  **E427**.
+- `--> R` leaves `S + E + I` unchanged (`ΔR = 0 ≠ 1`) — refused with **E427**.
+
+That guarantee applies to `camdl render` too: an invalid derived destination is
+refused rather than drawn as a verified arrow.
+
+**First-class in outputs, diagrams, and expressions.** You can read `R` in
+transition rates, `let` bindings, `projected = R` observations (with full ODE
+and PGAS autodiff for both direct parameter dependence and indirect state
+sensitivity), and `quantities {}`. `camdl render --format graph` includes `R`
+with `"kind": "derived"` (dashed border) and preserves the `I --> R` edge;
+`camdl render --format document` prints the algebraic relation
+`R(t) = pop(t) - S(t) - E(t) - I(t)` rather than a differential equation
+`dR/dt`; `camdl inspect --compartments` reports simulated and derived
+compartments separately. `camdl simulate` emits `R` directly as a column in
+`traj.tsv` and accepts it in `--columns R,S,I`, while particle state exports
+(`--save-final-state`) and restarts (`--init-state`) carry only the simulated
+state.
+
+**Scientific meaning and diagnostics.** An algebraic residual
+`R(t) = pop(t) - S(t) - E(t) - I(t)` is not the same quantity as an
+independently integrated recovered compartment `dR/dt = I / D_I - mu * R` when
+`pop(t)` is supplied externally: exogenous population changes or pulsed births
+move `R(t)` implicitly to maintain the sum. Derived compartments evaluate as
+real numbers (`f64`) at output times — never rounded to integers and never
+clamped at zero. If `R` becomes negative or non-finite (`NaN`/`±inf`) at any
+recorded output time (for instance because `S + E + I` outgrew `pop(t)`), the
+run finishes and prints a sampled warning naming the compartment, first time,
+count of negative or non-finite samples, and minimum finite value.
+
+| Construct                                 | Occupies state?             | Transition endpoint?     | In `traj.tsv` & diagrams?    | Backends            |
+| ----------------------------------------- | --------------------------- | ------------------------ | ---------------------------- | ------------------- |
+| Ordinary compartment (`S`)                | Yes                         | Source & destination     | Yes                          | All                 |
+| Derived compartment (`R : derived = ...`) | No                          | Checked destination only | Yes (dashed in diagrams)     | All                 |
+| `let` binding                             | No                          | No                       | No                           | All                 |
+| `balance { R = ... }`                     | Yes (overwritten each step) | Source & destination     | Yes                          | Chain-binomial only |
+| `quantities { ... }`                      | No                          | No                       | Separate `quantities/` files | All                 |
+
+See the language specification (`camdl docs language`, §3.1) for the full rules,
+prohibited sites (**E426**), and stoichiometric check (**E427**).
+
+---
+
 ## Reporting derived quantities
 
 A `quantities {}` block reports summaries of a run without pretending they are

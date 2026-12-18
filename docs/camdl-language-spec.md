@@ -425,7 +425,7 @@ error.
 | transition rate                                                                       | P·T⁻¹                                         | E300 |
 | overdispersion σ² in `overdispersed(rate, σ²)` or `gamma_white_noise(intensity = σ²)` | T (the noise's Gamma shape is dt/σ²)          | E308 |
 | ODE derivative                                                                        | P·T⁻¹                                         | E306 |
-| balance expression                                                                    | P                                             | E305 |
+| balance or derived compartment expression                                             | P                                             | E305 |
 | forcing `lag`; periods, phases, breakpoints, knots; smooth `per`                      | T                                             | E309, E312 |
 | forcing values, amplitude, baseline, harmonics, identity-link spline coefficients     | the forcing's declared dimension D            | E312 |
 | log-link spline coefficients                                                          | 1                                             | E301 |
@@ -810,8 +810,133 @@ A stratified compartment has one cell per combination of its dimensions' levels
 (§5). A cell is read by indexing, `S[child]` or `S[child, female]`; a bare `S` in
 model dynamics is the total over all cells (§1).
 
-Related sections: §5 (stratification), §9 (transitions), §11 (ODE block), §15
-(initial conditions).
+### 3.1 Derived Compartments
+
+A derived compartment is a named, population-valued compartment defined
+algebraically from other compartments, forcings, parameters, or `let` bindings,
+rather than integrated as an independent state variable.
+
+```camdl-doctest-preamble comp-derived
+parameters {
+  beta  : rate
+  sigma : rate
+  gamma : rate
+}
+forcing {
+  pop : interpolated 'count {
+    times  = [0 'days, 365 'days]
+    values = [100000.0, 102000.0]
+  }
+}
+init { S = 98000  E = 1000  I = 1000 }
+simulate { from = 0 'days  to = 365 'days  dt = 1 'days }
+```
+
+```camdl preamble=comp-derived
+compartments {
+  S, E, I,
+  #' Recovered and immune (population residual).
+  R : derived = pop(t) - S - E - I
+}
+
+transitions {
+  infection   : S --> E @ beta * S * I / pop(t)
+  progression : E --> I @ sigma * E
+  recovery    : I --> R @ gamma * I
+}
+```
+
+**Meaning.** A derived compartment occupies no simulator state: it adds neither
+an ODE equation nor a stochastic state coordinate, requires no `init {}` entry,
+and does not change the particle state size during inference. Its defining
+expression must have dimension `P` (population count, **E305**), and may not
+form a circular definition with itself, another derived compartment, or a `let`
+binding (**E201**). Derived compartments are scalar in v1 (they are not indexed
+and are skipped automatically by bare `stratify(by = dim)` and by
+`c in compartments` iteration).
+
+A derived compartment may be read anywhere a population-valued expression is
+valid — transition rates, `let` bindings, observation projections
+(`projected = R`), observation likelihoods, `quantities {}`, and `init {}`
+expressions for simulated compartments (checked for acyclicity). Parameter-free
+derived expressions are hoisted to an IR binding; parameter-dependent derived
+expressions are inlined at their uses so exact automatic differentiation is
+preserved.
+
+**Stoichiometric consistency of destinations.** A derived compartment may
+appear as a destination of a transition (`I --> R`) or a transfer
+(`transfer(fraction = cov, from = S, to = R)`, §13.1). Because the derived
+compartment is not stored in the simulator state, the compiler checks statically
+that the net change to simulated compartments moves the derived expression by
+the declared destination multiplicity before stripping the derived endpoint from
+the compiled stoichiometry.
+
+Specifically, the defining expression of a derived destination must be affine
+in the simulated compartments,
+
+$$R = b(t, \theta) + a^\top x,$$
+
+recognized by a conservative recursive analysis over `+`, `-`, unary `-`,
+multiplication or division by compile-time constants, and acyclic `let` or
+derived bindings. For each expanded transition $j$ with compiled simulated
+stoichiometry $\nu_j$ and declared multiplicity $m_R \ge 1$ of $R$ on the right
+hand side, the compiler requires $a^\top \nu_j = m_R$ (**E427**):
+
+- `I --> R` with `R = pop(t) - S - E - I`: $\nu_I = -1$, so $a^\top \nu = (-1)(-1) = +1 = m_R$ (accepted).
+- `I --> E + R`: $\nu_I = -1, \nu_E = +1$, so $a^\top \nu = 0 \ne 1$ (**E427**).
+- `--> R`: $\nu = 0$, so $a^\top \nu = 0 \ne 1$ (**E427**).
+- `S + I --> R`: $a^\top \nu = +2 \ne 1$ (**E427**); `S + I --> 2 R` gives $+2 = 2$ (accepted).
+
+The same rule applies to `transfer(..., to = R)`: every source compartment cell
+(including every Erlang stage and every level of a bare stratified source) must
+carry coefficient $a_s = -1$ in $R$ (**E427**). For a multi-product or branching
+transition, each expanded transition is checked individually. Transitions and
+external forcings that do not name `R` (such as births, mortality, or time-varying
+`pop(t)`) may still change `R` implicitly; the check verifies only that flows
+explicitly drawn into `R` match the algebra.
+
+**Evaluation, outputs, and diagnostics.** A derived compartment evaluates as a
+real number (`f64`) at output times on every backend (ODE, chain-binomial, and
+Gillespie). It is never rounded to an integer and never clamped at zero:
+
+| Surface | Includes derived compartments? |
+| --- | --- |
+| `camdl render` compartment graph | Yes (marked `"kind": "derived"`, rendered dashed) |
+| `camdl render` equations document | Yes (algebraic equation `R(t) = ...`, never `dR/dt`) |
+| `camdl inspect` | Yes (counted and listed separately from simulated compartments) |
+| `traj.tsv` and `--columns` | Yes (evaluated at recorded output times) |
+| Particle state export (`--save-final-state`) and restart (`--init-state`) | No |
+| ODE integration vector and particle filter state | No |
+
+If a derived compartment evaluates to a negative or non-finite (`NaN`, `±inf`)
+value at any recorded output time, simulation continues without clamping and
+emits a non-fatal warning naming the compartment, first occurrence time, count
+of negative or non-finite samples, and minimum finite value. This check runs at
+output times only and does not prove non-negativity between output times or
+during inference.
+
+**Refused (**E426**).** A derived compartment cannot be:
+
+- a transition source (`R --> E`) or the source of an Erlang dwell (`R --> E via erlang(...)`),
+- the `from` compartment of a `transfer(...)`,
+- an `init {}` left-hand side (`init { R = ... }`),
+- an `ode {}` left-hand side,
+- a `balance {}` target,
+- the target of `set` or `add` in `interventions {}` or `events {}`,
+- explicitly named in `stratify(by = dim, only = [..., R])`.
+
+**Relationship to `let`, `balance`, and `quantities`.** Use `: derived = expr`
+for a population compartment that belongs in the model's conceptual structure,
+transition endpoints, diagrams, and `traj.tsv` without independent state. Use
+`let` for intermediate algebraic expressions (rates, denominators, totals) that
+are not compartments. Use `quantities {}` (§18) for post-hoc summaries, ratios,
+or reductions (`prevalence = I / N`, `peak = max(I)`). Use `balance {}` (§13.8)
+only when a chain-binomial model must overwrite a stored state variable after
+each step.
+
+Related sections: §5 (stratification), §9 (transitions), §11 (ODE block), §13.1
+(intervention actions), §13.8 (balance constraint), §15 (initial conditions), §18
+(quantities).
 
 ---
 
@@ -4737,6 +4862,14 @@ backend and under inference; the compiler does not check it. A count of zero
 moves nobody. To move people the other way, write the transfer in the other
 direction.
 
+**Derived transfer destinations.** In both `transfer(fraction = ...)` and
+`transfer(count = ...)`, `to` may name a derived compartment (§3.1) provided
+every transferred source compartment cell enters the derived compartment's
+affine expression with coefficient `-1` (**E427**). The transfer removes
+individuals from the source compartment(s), which increases the derived residual
+by the same count. Using a derived compartment as `from`, or as the target of
+`add` or `set`, is refused (**E426**).
+
 **`add(COMP, EXPR)`** and the block form are specified in §13.6.
 
 **Targets of `set` and `add`.** Each names one compartment cell. On a
@@ -5124,6 +5257,12 @@ Balance is applied on the chain-binomial backend only. A model with a
 `balance {}` block is refused on the ODE and Gillespie backends with a
 capability error naming the block. A drawn initial condition on the target is
 **E345** (§15.4).
+
+When the residual compartment is never a transition source and does not need to
+be stored as an independent state variable, prefer a derived compartment
+(`R : derived = pop(t) - S - E - I`, §3.1): it works across ODE, chain-binomial,
+and Gillespie with zero extra state and verifies transition destinations
+statically. Targeting a derived compartment in `balance {}` is **E426**.
 
 ### 13.9 Reactive Interventions
 
@@ -8006,6 +8145,8 @@ information.
 | E423 | Error   | A destination split's constant weights are not a probability distribution: a weight is not finite or lies outside [0, 1], or all are constant and do not sum to 1 (within `1e-9`) (§9.1.2) |
 | E424 | Error   | A forcing's `lag` is a constant below 0, or not a finite number (§7, "Lagged forcing") |
 | E425 | Error   | A forcing's `lag` that the compiler cannot establish is zero or more: it reads a parameter whose declared range admits a negative value or an `instant` parameter, or is an expression such as a difference (§7, "Lagged forcing") |
+| E426 | Error   | A derived compartment used in a prohibited state-mutating or unsupported position: transition source, `via` dwell source, `transfer` `from`, `init` LHS, `ode` LHS, `balance` target, `set`/`add` target, or explicit `stratify(..., only = [...])` (§3.1) |
+| E427 | Error   | A transition or `transfer(..., to = R)` names a derived compartment `R` as a destination, but `R`'s defining expression is not statically affine in simulated state or its algebraic change under the event's simulated stoichiometry disagrees with the declared multiplicity (§3.1) |
 | W103 | Warning | Let binding name shadows a stratum value in some dimension                                |
 
 `camdlc FILE.camdl --json-errors` writes the diagnostics to standard error as a

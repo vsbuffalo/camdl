@@ -13,6 +13,28 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## 2026-12-17 — Derived compartments (`: derived = expr`) and new `derived` keyword
+
+**What.** Compartments can now be declared algebraically inside
+`compartments { ... }` with `NAME : derived = EXPR` (for example
+`R : derived = pop(t) - S - E - I`). Derived compartments occupy no simulator
+state, work across ODE, chain-binomial, Gillespie, and all inference methods,
+appear in `traj.tsv` / `--columns` / `camdl render` / `camdl inspect`, and can
+be used as stoichiometrically verified destinations of transitions (`I --> R`)
+and transfers (`transfer(..., to = R)`). Invalid state-mutating positions are
+refused with **E426** and stoichiometrically inconsistent or non-affine
+destinations with **E427**. See `camdl docs language` §3.1 and
+`camdl docs features` ("Derived compartments").
+
+**Breaking change (reserved keyword).** `derived` is now a keyword in the lexer.
+A model that previously used `derived` as a parameter, compartment, `let`, or
+other identifier stops compiling.
+
+- **Migration:** Rename the identifier (for example `derived` → `derived_val`).
+- **Diagnostic:** `E001` (syntax error) at the identifier site.
+
+---
+
 ## 2026-12-14 — `reparameterizations { }` block and five new keywords
 
 **What.** Models can now declare alternative sampling parameterizations in a
@@ -26,7 +48,8 @@ scientific model identity.
 lexer. A model that previously used one of those words as a parameter,
 compartment, `let`, or other identifier stops compiling.
 
-- **Migration:** Rename the identifier (for example `replaces` → `replaces_val`).
+- **Migration:** Rename the identifier (for example `replaces` →
+  `replaces_val`).
 - **Diagnostic:** `E130` naming the reserved keyword and pointing here.
 
 ---

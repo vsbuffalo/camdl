@@ -596,6 +596,20 @@ because on a well-documented model it runs to dozens of lines before the first
 number. Reach for it when you need to know what a parameter _means_ or what its
 prior asserts, not when you need its value.
 
+**Residual compartments belong in `compartments {}` as `: derived = expr`, not
+bare exits + `let` or `balance {}`.** When a model takes total population from a
+forcing `pop(t)` and `R = pop(t) - S - E - I` is never a transition source,
+declare `R : derived = pop(t) - S - E - I` in `compartments {}` and write
+`recovery : I --> R` (and `transfer(fraction = cov, from = S, to = R)`). It adds
+zero simulator state, works on every backend (ODE, chain-binomial, Gillespie)
+and every inference method with full autodiff, emits `R` directly in `traj.tsv`,
+shows `R` dashed in `camdl render`, and statically verifies that declared flows
+into `R` match the residual algebra (**E427**). Reserve `balance {}` for models
+that genuinely need to overwrite a stored chain-binomial state variable (for
+example when transitions leave `R`). Reserve `let` for intermediate rates or
+denominators, and `quantities {}` for non-compartment outputs (ratios,
+prevalence, peaks).
+
 **Derived channels belong in `quantities {}`, not a downstream script.** When
 you want a time-varying quantity the model computes but doesn't carry as a
 compartment — force of infection `λ(t)`, effective reproduction number `Rₑ(t)`,
