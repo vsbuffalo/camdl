@@ -97,6 +97,7 @@ fn model_full(
         InitSpec::Deterministic(bin(BinOp::Sub, Expr::const_(5.0), pop("I")));
     let model = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "negative_initial_state".into(),

@@ -26,6 +26,7 @@ pub(crate) fn tiny_model() -> ir::Model {
     };
     Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "sir".into(),

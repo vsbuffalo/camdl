@@ -253,6 +253,12 @@ let run_summary ppf (model : Ir.model) ctx (sum : Expander.model_summary) =
        Fmt.pf ppf " expanded"
      )
    end);
+  let n_derived = List.length model.derived_compartments in
+  if n_derived > 0 then begin
+    Fmt.pf ppf " (+ ";
+    num n_derived;
+    Fmt.pf ppf " derived)"
+  end;
   Fmt.pf ppf "@\n";
   (* Transitions *)
   lbl "  transitions     ";
@@ -646,18 +652,54 @@ let run_compartments ppf (model : Ir.model) ctx =
     (match cd.cdoc with Some d -> render_doc ppf d | None -> ());
     Fmt.pf ppf "@\n"
   ) ctx.comp_decls;
+  List.iter (fun (dc : Ast.derived_compartment_decl) ->
+    Term_style.compartment (Term_style.bold Fmt.string) ppf dc.dcname;
+    Fmt.pf ppf "   ";
+    Term_style.dim_style Fmt.string ppf "derived";
+    Fmt.pf ppf "   ";
+    (match List.find_opt (fun (d : Ir.derived_compartment) -> d.dc_name = dc.dcname)
+             model.derived_compartments with
+     | Some ir_dc ->
+       let display_expr =
+         match ir_dc.dc_expr with
+         | Ir.BindingRef bname ->
+           (match List.find_opt (fun (b : Ir.binding) -> b.bname = bname) model.bindings with
+            | Some b -> b.bexpr
+            | None -> ir_dc.dc_expr)
+         | e -> e
+       in
+       Fmt.pf ppf "= ";
+       Pp_expr.pp ~mode:Pp_expr.Dsl ~split ~ascii:false ppf display_expr
+     | None -> ());
+    (match dc.dcdoc with Some d -> render_doc ppf d | None -> ());
+    Fmt.pf ppf "@\n"
+  ) ctx.Expander.derived_decls;
   Fmt.pf ppf "@\n";
   let n_exp = List.length model.compartments in
   let n_base = List.length ctx.comp_decls in
+  let n_derived = List.length model.derived_compartments in
   Term_style.bold Fmt.string ppf (fmt_number n_exp);
-  Fmt.pf ppf " expanded compartments (%d base" n_base;
-  List.iter (fun sd ->
-    let n = List.length
-      (Option.value ~default:[] (Expander.dim_values ctx sd.sdim)) in
-    Fmt.pf ppf " \xc3\x97 %d " n;
-    Term_style.dimension Fmt.string ppf sd.sdim
-  ) ctx.Expander.stratifies;
-  Fmt.pf ppf ")@\n"
+  if n_derived > 0 then begin
+    Fmt.pf ppf " simulated compartments (%d base" n_base;
+    List.iter (fun sd ->
+      let n = List.length
+        (Option.value ~default:[] (Expander.dim_values ctx sd.sdim)) in
+      Fmt.pf ppf " \xc3\x97 %d " n;
+      Term_style.dimension Fmt.string ppf sd.sdim
+    ) ctx.Expander.stratifies;
+    Fmt.pf ppf "), ";
+    Term_style.bold Fmt.string ppf (fmt_number n_derived);
+    Fmt.pf ppf " derived@\n"
+  end else begin
+    Fmt.pf ppf " expanded compartments (%d base" n_base;
+    List.iter (fun sd ->
+      let n = List.length
+        (Option.value ~default:[] (Expander.dim_values ctx sd.sdim)) in
+      Fmt.pf ppf " \xc3\x97 %d " n;
+      Term_style.dimension Fmt.string ppf sd.sdim
+    ) ctx.Expander.stratifies;
+    Fmt.pf ppf ")@\n"
+  end
 
 (* ── --parameters ────────────────────────────────────────────────────────── *)
 
@@ -862,7 +904,23 @@ let run_transitions ppf (model : Ir.model) ctx (pattern : string option) ~ascii 
            Term_style.dim_style Fmt.string ppf arrow;
            Fmt.pf ppf " ");
         (match dst_name with
-         | None -> ()
+         | None ->
+           let declared_derived_dsts =
+             let refs = match orig_tr.trdst with
+               | Ast.DstSum rs -> rs
+               | Ast.DstBranch bs -> List.map fst bs
+             in
+             List.filter_map (fun (c, _) ->
+               if Hashtbl.mem ctx.Expander.derived_tbl c then Some c else None) refs
+           in
+           (match declared_derived_dsts with
+            | [ d ] ->
+              Term_style.compartment Fmt.string ppf d;
+              Term_style.dim_style Fmt.string ppf " (derived)"
+            | ds when ds <> [] ->
+              Term_style.compartment Fmt.string ppf (String.concat " + " ds);
+              Term_style.dim_style Fmt.string ppf " (derived)"
+            | _ -> ())
          | Some d ->
            Pp_expr.pp_pop ~mode:Pp_expr.Dsl ~split ppf d);
         (* Rate: on the same line when it prints in at most 50 characters,

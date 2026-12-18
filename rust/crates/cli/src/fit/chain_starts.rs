@@ -1783,6 +1783,7 @@ mod tests {
         }).collect();
         let model = ir::Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "test".into(),

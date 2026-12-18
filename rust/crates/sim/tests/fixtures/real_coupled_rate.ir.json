@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.55",
+  "ir_version": "0.56",
   "validated_by": "hand-curated-incident-fixture",
   "model": {
     "name": "real_coupled_rate",

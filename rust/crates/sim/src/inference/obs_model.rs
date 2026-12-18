@@ -108,6 +108,23 @@ pub(crate) fn eval_likelihood_resolved(
     t: f64,
     projected: f64,
     observed: f64,
+    aux: &[(String, f64)],
+    params: &[f64],
+    compiled: &CompiledModel,
+    int_s: &IntState,
+    real_s: &RealState,
+) -> f64 {
+    eval_likelihood_resolved_with_override(
+        likelihood, t, projected, observed, aux, params, compiled, int_s, real_s, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_likelihood_resolved_with_override(
+    likelihood: &ResolvedLikelihood,
+    t: f64,
+    projected: f64,
+    observed: f64,
     // Per-observation auxiliary data (e.g. a binomial denominator `n = tested`),
     // keyed by declared column name. `Expr::ObsColumnRef` reads from this. Empty
     // when the likelihood references no aux column.
@@ -116,10 +133,11 @@ pub(crate) fn eval_likelihood_resolved(
     compiled: &CompiledModel,
     int_s: &IntState,
     real_s: &RealState,
+    int_float_override: Option<&[f64]>,
 ) -> f64 {
     let ctx = |proj: f64| EvalCtx {
         model: compiled, int_s, real_s, params, t, dt: 0.0, projected: Some(proj),
-        aux: Some(aux), int_float_override: None, per_eval: None,
+        aux: Some(aux), int_float_override, per_eval: None,
     };
 
     match likelihood {
@@ -453,9 +471,30 @@ pub(crate) fn eval_likelihood_resolved_grad(
     estimated_to_model: &[usize],
     grad: &mut [f64],
 ) {
+    eval_likelihood_resolved_grad_with_override(
+        likelihood, t, projected, observed, aux, params, compiled, int_s, real_s,
+        None, estimated_to_model, grad,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_likelihood_resolved_grad_with_override(
+    likelihood: &ResolvedLikelihood,
+    t: f64,
+    projected: f64,
+    observed: f64,
+    aux: &[(String, f64)],
+    params: &[f64],
+    compiled: &CompiledModel,
+    int_s: &IntState,
+    real_s: &RealState,
+    int_float_override: Option<&[f64]>,
+    estimated_to_model: &[usize],
+    grad: &mut [f64],
+) {
     let ctx_at = |proj: f64| EvalCtx {
         model: compiled, int_s, real_s, params, t, dt: 0.0,
-        projected: Some(proj), aux: Some(aux), int_float_override: None, per_eval: None,
+        projected: Some(proj), aux: Some(aux), int_float_override, per_eval: None,
     };
     let ctx = ctx_at(projected);
 
@@ -640,6 +679,7 @@ fn eval_proj_grad(proj: &ResolvedProjGrad, ctx: &EvalCtx<'_>) -> f64 {
 /// entering the distribution directly, `projected` held fixed) is
 /// `eval_likelihood_resolved_grad`. The two are orthogonal and summed by the
 /// caller.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn dlogp_dprojected(
     likelihood: &ResolvedLikelihood,
     t: f64,
@@ -650,10 +690,11 @@ pub(crate) fn dlogp_dprojected(
     compiled: &CompiledModel,
     int_s: &IntState,
     real_s: &RealState,
+    int_float_override: Option<&[f64]>,
 ) -> f64 {
     let ctx = EvalCtx {
         model: compiled, int_s, real_s, params, t, dt: 0.0,
-        projected: Some(projected), aux: Some(aux), int_float_override: None, per_eval: None,
+        projected: Some(projected), aux: Some(aux), int_float_override, per_eval: None,
     };
     match likelihood {
         ResolvedLikelihood::NegBinomial { mean, dispersion, mean_proj, dispersion_proj, .. } => {
@@ -1254,7 +1295,7 @@ mod tests {
             &int_s, &real_s, &[0], &mut grad,
         );
         let d_proj = dlogp_dprojected(
-            &likelihood, 0.0, 0.0, observed, &[], &params, &compiled, &int_s, &real_s,
+            &likelihood, 0.0, 0.0, observed, &[], &params, &compiled, &int_s, &real_s, None,
         );
         let cause = explain_likelihood_neg_inf(
             &likelihood, 0.0, 0.0, observed, &[], &params, &compiled, &int_s, &real_s,
@@ -1308,7 +1349,7 @@ mod tests {
             &int_s, &real_s, &[0], &mut grad,
         );
         let d_proj = dlogp_dprojected(
-            likelihood, 0.0, 0.0, observed, &[], &params, &compiled, &int_s, &real_s,
+            likelihood, 0.0, 0.0, observed, &[], &params, &compiled, &int_s, &real_s, None,
         );
         let cause = explain_likelihood_neg_inf(
             likelihood, 0.0, 0.0, observed, &[], &params, &compiled, &int_s, &real_s,
@@ -1473,7 +1514,7 @@ mod tests {
             &int_s, &real_s, &[0], &mut grad,
         );
         let d_proj = dlogp_dprojected(
-            &likelihood, 0.0, 0.0, observed, &[], &params, &compiled, &int_s, &real_s,
+            &likelihood, 0.0, 0.0, observed, &[], &params, &compiled, &int_s, &real_s, None,
         );
         (value, grad[0], d_proj)
     }
@@ -1617,7 +1658,7 @@ mod tests {
             &int_s, &real_s, &[0], &mut grad,
         );
         let d_proj = dlogp_dprojected(
-            &likelihood, 0.0, 0.0, observed, &[], &params, &compiled, &int_s, &real_s,
+            &likelihood, 0.0, 0.0, observed, &[], &params, &compiled, &int_s, &real_s, None,
         );
         (value, grad[0], d_proj)
     }

@@ -965,6 +965,7 @@ mod tests {
         // Source `I` mixes a deterministic recovery with a Poisson death.
         let model = Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "mixed_source_infer".into(),
@@ -1095,6 +1096,7 @@ mod tests {
         let build = |name: &str, rate: Expr| -> sim::CompiledModel {
             let model = Model {
                 constants: vec![],
+                derived_compartments: vec![],
                 reparameterizations: vec![],
                 ic_grad: Default::default(),
                 name: name.into(),

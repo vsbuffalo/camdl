@@ -10,14 +10,18 @@ use crate::effect_plan::{EffectPlan, FireClock, Origin};
 use crate::schedule::{Schedule, StepPolicy};
 use ir::intervention::{Action, InterventionSchedule};
 
+fn fmt_dst(dst: Option<&str>) -> &str {
+    dst.unwrap_or("<derived>")
+}
+
 /// `E_s1 -> R, E_s2 -> R`: the first and last pairs of a grouped transfer,
 /// which is enough to name the cells it spans.
 pub(crate) fn grouped_pairs_label(g: &ir::intervention::GroupedTransfer) -> String {
     match (g.pairs.first(), g.pairs.last()) {
         (Some((s0, d0)), Some((s1, d1))) if g.pairs.len() > 1 => {
-            format!("{s0} -> {d0} .. {s1} -> {d1}")
+            format!("{s0} -> {} .. {s1} -> {}", fmt_dst(d0.as_deref()), fmt_dst(d1.as_deref()))
         }
-        (Some((s, d)), _) => format!("{s} -> {d}"),
+        (Some((s, d)), _) => format!("{s} -> {}", fmt_dst(d.as_deref())),
         (None, _) => "(no cells)".to_string(),
     }
 }
@@ -28,8 +32,12 @@ fn action_label(action: &Action) -> String {
     match action {
         Action::Add(a) => format!("add {}", a.compartment),
         Action::Set(a) => format!("set {}", a.compartment),
-        Action::FractionTransfer(t) => format!("transfer {} -> {} (fraction)", t.src, t.dst),
-        Action::AbsoluteTransfer(t) => format!("transfer {} -> {} (absolute)", t.src, t.dst),
+        Action::FractionTransfer(t) => {
+            format!("transfer {} -> {} (fraction)", t.src, fmt_dst(t.dst.as_deref()))
+        }
+        Action::AbsoluteTransfer(t) => {
+            format!("transfer {} -> {} (absolute)", t.src, fmt_dst(t.dst.as_deref()))
+        }
         Action::GroupedTransfer(g) => {
             let form = match g.amount {
                 ir::intervention::GroupedAmount::Fraction { .. } => "fraction",

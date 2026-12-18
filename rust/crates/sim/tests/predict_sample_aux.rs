@@ -37,6 +37,7 @@ use sim::{compiled_model::CompiledModel, rng::StatefulRng};
 fn binom_survey_model() -> Arc<CompiledModel> {
     let m = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "binom_survey".into(),

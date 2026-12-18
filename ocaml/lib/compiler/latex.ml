@@ -414,7 +414,13 @@ let reaction (t : transition_decl) : string =
 (* ── Derived dynamics (assembled from stoichiometry, kept indexed) ──────────── *)
 
 let transitions_of = List.concat_map (function DTransitions ts -> ts | _ -> [])
-let compartments_of = List.concat_map (function DCompartments cs -> cs | _ -> [])
+let compartment_items_of = List.concat_map (function DCompartments cs -> cs | _ -> [])
+let compartments_of decls =
+  List.filter_map (function CompSimulated c -> Some c | CompDerived _ -> None)
+    (compartment_items_of decls)
+let derived_compartments_of decls =
+  List.filter_map (function CompDerived dc -> Some dc | CompSimulated _ -> None)
+    (compartment_items_of decls)
 let lets_of = List.filter_map (function DLet l -> Some l | _ -> None)
 let dims_of = List.concat_map (function DDimensions ds -> ds | _ -> [])
 
@@ -538,7 +544,10 @@ let populate_overrides (decls : declaration list) : unit =
   let add name = function Some { d_symbol = Some s; _ } -> Hashtbl.replace overrides name s | _ -> () in
   List.iter
     (function
-      | DCompartments cs -> List.iter (fun (c : compartment_decl) -> add c.cname c.cdoc) cs
+      | DCompartments items ->
+        List.iter (function
+          | CompSimulated (c : compartment_decl) -> add c.cname c.cdoc
+          | CompDerived (dc : derived_compartment_decl) -> add dc.dcname dc.dcdoc) items
       | DParameters ps ->
         List.iter
           (function PScalar { pname; pdoc; _ } | PIndexed { pname; pdoc; _ } -> add pname pdoc)
@@ -576,12 +585,13 @@ type rendered_model = {
   rm_name : string;                       (** The model's name, from its file name. *)
   rm_doc : model_doc option;              (** The model's own [#'] block, at the head of the file. *)
   rm_mode : string;                       (** ["indexed"], or ["expanded over "] and the expanded dimensions. *)
-  rm_states : string list;                (** The compartment names, as declared. *)
+  rm_states : string list;                (** The compartment names, as declared (simulated and derived). *)
+  rm_derived_states : string list;        (** The subset of [rm_states] declared [: derived = ...]. *)
   rm_dims : (string * string list) list;  (** Each dimension whose levels the model lists, with its levels in order; a dimension read from a file is left out. *)
   rm_params : r_param list;               (** The parameters, in declaration order. *)
   rm_definitions : r_definition list;     (** The [let] definitions, in declaration order. *)
   rm_transitions : r_transition list;     (** One per transition, or one per combination of levels of the expanded dimensions. *)
-  rm_dynamics : r_dynamics list;          (** One per compartment instance a transition reads or writes, in order of first appearance. *)
+  rm_dynamics : r_dynamics list;          (** One per simulated compartment instance a transition reads or writes, followed by algebraic equations for derived compartments. *)
 }
 
 let param_entry = function
@@ -595,6 +605,8 @@ let render_model ?(name = "model") ?(expand = []) (decls : declaration list) : r
   let dims = dims_of decls in
   let lets = lets_of decls in
   let comps = compartments_of decls in
+  let derived_comps = derived_compartments_of decls in
+  let all_comp_items = compartment_items_of decls in
   let expand_levels =
     List.filter_map
       (fun (de : dimensions_entry) ->
@@ -617,7 +629,10 @@ let render_model ?(name = "model") ?(expand = []) (decls : declaration list) : r
     rm_doc = List.fold_left
         (fun acc d -> match d with DModelDoc doc -> Some doc | _ -> acc) None decls;
     rm_mode = mode;
-    rm_states = List.map (fun (c : compartment_decl) -> c.cname) comps;
+    rm_states = List.map (function
+      | CompSimulated (c : compartment_decl) -> c.cname
+      | CompDerived (dc : derived_compartment_decl) -> dc.dcname) all_comp_items;
+    rm_derived_states = List.map (fun (dc : derived_compartment_decl) -> dc.dcname) derived_comps;
     rm_dims =
       List.filter_map
         (fun (de : dimensions_entry) ->
@@ -641,7 +656,13 @@ let render_model ?(name = "model") ?(expand = []) (decls : declaration list) : r
         (fun inst ->
           let state, lhs, rhs = derived_ode_parts transitions inst in
           { ry_state = state; ry_lhs = lhs; ry_rhs = rhs })
-        (comp_instances transitions comps);
+        (comp_instances transitions comps)
+      @ List.map
+          (fun (dc : derived_compartment_decl) ->
+            { ry_state = dc.dcname;
+              ry_lhs = Printf.sprintf "%s(t)" (sym dc.dcname);
+              ry_rhs = tex dc.dcexpr })
+          derived_comps;
   }
 
 let to_document (rm : rendered_model) : string =
@@ -703,6 +724,12 @@ let to_document (rm : rendered_model) : string =
     (String.concat " \\\\\n"
        (List.map (fun d -> Printf.sprintf "%s &= %s" d.ry_lhs d.ry_rhs) rm.rm_dynamics));
   p "\\end{align*}\n";
+  if rm.rm_derived_states <> [] then
+    p "\\noindent\\small\\emph{Note: derived compartment%s %s %s determined algebraically by the formula above and also absorb%s unlabelled exits and exogenous population changes.}\\normalsize\\par\n"
+      (if List.length rm.rm_derived_states = 1 then "" else "s")
+      (String.concat ", " (List.map (fun s -> Printf.sprintf "$%s$" (sym s)) rm.rm_derived_states))
+      (if List.length rm.rm_derived_states = 1 then "is" else "are")
+      (if List.length rm.rm_derived_states = 1 then "s" else "");
   p "\\end{document}\n";
   Buffer.contents buf
 
@@ -734,7 +761,10 @@ let to_json (rm : rendered_model) : string =
     `Assoc
       ([ ("model", str rm.rm_name) ] @ doc_field @
       [ ("mode", str rm.rm_mode);
-        ("states", `List (List.map str rm.rm_states));
+        ("states", `List (List.map str rm.rm_states)); ]
+      @ (if rm.rm_derived_states = [] then []
+         else [ ("derived_states", `List (List.map str rm.rm_derived_states)) ])
+      @ [
         ( "dimensions",
           `List
             (List.map
@@ -780,9 +810,9 @@ let of_model ?(name = "model") ?(expand = []) (decls : declaration list) : strin
    edges — so a stratified model stays compact (one edge per transition family,
    not one per stratum). *)
 
-(** A node of the flow graph: a base compartment, by its camdl name and its
-    LaTeX symbol. *)
-type g_node    = { gn_id : string; gn_label : string }
+(** A node of the flow graph: a base compartment, by its camdl name, its
+    LaTeX symbol, and its kind (["integer"], ["real"], or ["derived"]). *)
+type g_node    = { gn_id : string; gn_label : string; gn_kind : string }
 
 (** A plate of the flow graph: a dimension and its levels, empty when the
     levels are read from a file. *)
@@ -1019,14 +1049,19 @@ let transition_graph (pools : (string, string list) Hashtbl.t)
 
 let build_graph ?(name = "model") (decls : declaration list) : model_graph =
   populate_overrides decls;
-  let comps = compartments_of decls in
+  let all_comp_items = compartment_items_of decls in
   let dims = dims_of decls in
   let pools = pool_bindings (lets_of decls) in
   let lets = let_body_table (lets_of decls) in
   let per_transition = List.map (transition_graph pools lets) (transitions_of decls) in
   {
     mg_name = name;
-    mg_nodes = List.map (fun (c : compartment_decl) -> { gn_id = c.cname; gn_label = sym c.cname }) comps;
+    mg_nodes = List.map (function
+      | CompSimulated (c : compartment_decl) ->
+        let gn_kind = match c.ckind with Integer -> "integer" | Real -> "real" in
+        { gn_id = c.cname; gn_label = sym c.cname; gn_kind }
+      | CompDerived (dc : derived_compartment_decl) ->
+        { gn_id = dc.dcname; gn_label = sym dc.dcname; gn_kind = "derived" }) all_comp_items;
     mg_plates =
       List.map
         (fun (de : dimensions_entry) ->
@@ -1047,7 +1082,7 @@ let to_graph_json (g : model_graph) : string =
   let j : Yojson.Safe.t =
     `Assoc
       [ ("model", str g.mg_name);
-        ("nodes", `List (List.map (fun n -> `Assoc [ ("id", str n.gn_id); ("label", str n.gn_label) ]) g.mg_nodes));
+        ("nodes", `List (List.map (fun n -> `Assoc [ ("id", str n.gn_id); ("label", str n.gn_label); ("kind", str n.gn_kind) ]) g.mg_nodes));
         ( "plates",
           `List
             (List.map
@@ -1099,7 +1134,7 @@ Renders a model's mathematics, before stratification is expanded.
   --help, -h          print this help
 |}
 
-let run (args : string list) : unit =
+let run ?(validate_decls = fun _ _ -> Ok ()) (args : string list) : unit =
   let expand = ref [] and files = ref [] and format = ref `Document in
   let add_dims s = expand := !expand @ List.filter (( <> ) "") (String.split_on_char ',' s) in
   let set_format = function
@@ -1138,6 +1173,11 @@ let run (args : string list) : unit =
        Printf.eprintf "camdlc render: %s in %s\n" msg file;
        exit 1
      | Ok decls ->
+       (match validate_decls file decls with
+        | Error msg ->
+          Printf.eprintf "%s\n" msg;
+          exit 1
+        | Ok () -> ());
        let name = Filename.remove_extension (Filename.basename file) in
        (* The flow graph is a pre-expansion projection (one edge per transition
           family), so `--expand` — which unfolds strata for the LaTeX views —

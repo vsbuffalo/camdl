@@ -83,15 +83,17 @@ let intervention (m : Ir.model) name : Ir.intervention =
     Alcotest.failf "no intervention '%s'; the model has: %s" name
       (String.concat ", " (intervention_names m))
 
+let show_dst = function Some d -> d | None -> "<derived>"
+
 (* One action, as a string a test can compare. *)
 let show_action : Ir.action -> string = function
   | Ir.FractionTransfer { src; dst; fraction; _ } ->
-    Printf.sprintf "fraction %s [%s>%s]" (Pp_expr.to_string fraction) src dst
+    Printf.sprintf "fraction %s [%s>%s]" (Pp_expr.to_string fraction) src (show_dst dst)
   | Ir.AbsoluteTransfer { src; dst; count } ->
-    Printf.sprintf "count %s [%s>%s]" (Pp_expr.to_string count) src dst
+    Printf.sprintf "count %s [%s>%s]" (Pp_expr.to_string count) src (show_dst dst)
   | Ir.GroupedTransfer { pairs; _ } ->
     Printf.sprintf "grouped [%s]"
-      (String.concat ", " (List.map (fun (a, b) -> a ^ ">" ^ b) pairs))
+      (String.concat ", " (List.map (fun (a, b) -> a ^ ">" ^ show_dst b) pairs))
   | Ir.Set { compartment; value; _ } ->
     Printf.sprintf "set %s = %s" compartment (Pp_expr.to_string value)
   | Ir.AddAction { add_compartment; add_count; _ } ->

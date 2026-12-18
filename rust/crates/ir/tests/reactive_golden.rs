@@ -70,7 +70,7 @@ fn indexed_patch_golden_expands_and_is_reactive() {
     match &north.actions[..] {
         [ir::intervention::Action::FractionTransfer(ft)] => {
             assert_eq!(ft.src, "S_north", "indexed action src");
-            assert_eq!(ft.dst, "V_north", "indexed action dst");
+            assert_eq!(ft.dst.as_deref(), Some("V_north"), "indexed action dst");
         }
         other => panic!("expected one indexed fraction_transfer, got {other:?}"),
     }

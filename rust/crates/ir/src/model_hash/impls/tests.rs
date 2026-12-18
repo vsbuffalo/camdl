@@ -77,6 +77,7 @@ fn representative_model() -> Model {
             Compartment { name: "I".into(), kind: CompartmentKind::Integer },
             Compartment { name: "R".into(), kind: CompartmentKind::Real },
         ],
+        derived_compartments: vec![],
         transitions: vec![Transition {
             rate_state_grad: Default::default(),
             name: "infection".into(),
@@ -1143,7 +1144,7 @@ fn a_model_level_doc_does_not_re_key_the_model() {
 
 fn grouped(pairs: &[(&str, &str)], amount: GroupedAmount) -> Action {
     Action::GroupedTransfer(GroupedTransfer {
-        pairs: pairs.iter().map(|(s, d)| ((*s).to_string(), (*d).to_string())).collect(),
+        pairs: pairs.iter().map(|(s, d)| ((*s).to_string(), Some((*d).to_string()))).collect(),
         amount,
     })
 }
@@ -1176,8 +1177,8 @@ fn a_grouped_transfer_is_model_identity_in_every_field() {
     // they floor per cell.
     let mut plain = representative_model();
     plain.interventions[0].actions = vec![
-        Action::FractionTransfer(FractionTransfer { src: "S".into(), dst: "R".into(), fraction: Expr::const_(0.5), fraction_grad: Default::default() }),
-        Action::FractionTransfer(FractionTransfer { src: "I".into(), dst: "R".into(), fraction: Expr::const_(0.5), fraction_grad: Default::default() }),
+        Action::FractionTransfer(FractionTransfer { src: "S".into(), dst: Some("R".into()), fraction: Expr::const_(0.5), fraction_grad: Default::default() }),
+        Action::FractionTransfer(FractionTransfer { src: "I".into(), dst: Some("R".into()), fraction: Expr::const_(0.5), fraction_grad: Default::default() }),
     ];
     assert_ne!(base, model_ir_hash(&plain));
 }

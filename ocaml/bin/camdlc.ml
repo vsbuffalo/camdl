@@ -77,7 +77,34 @@ let () =
   (* ── camdlc render FILE.camdl  (the pre-expansion model as LaTeX, KaTeX
      JSON or a flow graph) ── *)
   | "render" :: rest ->
-    Latex.run rest
+    let validate_decls file decls =
+      let has_derived =
+        List.exists (function
+          | Ast.DCompartments items ->
+            List.exists (function Ast.CompDerived _ -> true | Ast.CompSimulated _ -> false) items
+          | _ -> false) decls
+      in
+      if not has_derived then Ok ()
+      else
+        let source_dir = Filename.dirname file in
+        let name = Filename.remove_extension (Filename.basename file) in
+        let (_model, ctx, _sum) = Expander.expand_detail ~source_dir ~filename:file name decls in
+        let derived_errors =
+          List.filter (fun (d : Diagnostics.diagnostic) ->
+            d.severity = Diagnostics.Error && (d.code = "E426" || d.code = "E427"))
+            (Diagnostics.in_render_order ctx.Expander.diags)
+        in
+        match derived_errors with
+        | [] -> Ok ()
+        | errs ->
+          let rendered =
+            String.concat "\n"
+              (List.map (fun (d : Diagnostics.diagnostic) ->
+                Printf.sprintf "error[%s]: %s" d.code d.message) errs)
+          in
+          Error rendered
+    in
+    Latex.run ~validate_decls rest
 
   (* ── camdlc --camdl-version ──────────────────────────────────────── *)
   | ["--camdl-version"] | "--camdl-version" :: _ ->

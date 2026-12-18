@@ -598,6 +598,7 @@ pub fn run_gillespie_with_observer(
     });
 
     traj.transition_diagnostics = diag_vec;
+    model.populate_derived_for_trajectory(&mut traj, params, 0.0);
     Ok(traj)
 }
 
@@ -622,6 +623,7 @@ mod tests {
     fn overflow_model() -> CompiledModel {
         let m = Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "overflow".into(),

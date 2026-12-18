@@ -5740,7 +5740,7 @@ cooling = 0.7
             if iv.name == "sia_round_1" {
                 iv.actions = vec![ir::intervention::Action::AbsoluteTransfer(
                     ir::intervention::AbsoluteTransfer {
-                        src: "S".into(), dst: "V".into(), count: ir::expr::Expr::const_(500.0),
+                        src: "S".into(), dst: Some("V".into()), count: ir::expr::Expr::const_(500.0),
                     },
                 )];
             }
@@ -5777,7 +5777,7 @@ cooling = 0.7
         for iv in &mut model.interventions {
             iv.actions = vec![ir::intervention::Action::AbsoluteTransfer(
                 ir::intervention::AbsoluteTransfer {
-                    src: "S".into(), dst: "V".into(), count: ir::expr::Expr::const_(500.0),
+                    src: "S".into(), dst: Some("V".into()), count: ir::expr::Expr::const_(500.0),
                 },
             )];
         }

@@ -44,6 +44,9 @@ let class_name : Expander.name_class -> string = function
   | Name_let_const _        -> "let_const"
   | Name_let_hoisted _      -> "let_hoisted"
   | Name_let_inlined _      -> "let_inlined"
+  | Name_derived_cyclic     -> "derived_cyclic"
+  | Name_derived_hoisted _  -> "derived_hoisted"
+  | Name_derived_inlined _  -> "derived_inlined"
   | Name_forcing            -> "forcing"
   | Name_noise              -> "noise"
   | Name_time               -> "time"
@@ -339,7 +342,9 @@ let covered_exprs (decls : declaration list)
 
 let declared_compartments (decls : declaration list) : string list =
   List.concat_map (function
-      | DCompartments cs -> List.map (fun (c : compartment_decl) -> c.cname) cs
+      | DCompartments items ->
+        List.map (function CompSimulated (c : compartment_decl) -> c.cname
+                         | CompDerived (dc : derived_compartment_decl) -> dc.dcname) items
       | _ -> []) decls
 
 let golden_dir () = Filename.concat repo_root "ocaml/golden"

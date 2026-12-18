@@ -183,7 +183,8 @@ let family : likelihood_kind -> D.family = function
 
 let kind_of_class : Expander.name_class -> D.name_kind option = function
   | Name_obs_column -> Some KDataColumn
-  | Name_compartment_cell | Name_compartment -> Some KCompartment
+  | Name_compartment_cell | Name_compartment
+  | Name_derived_cyclic | Name_derived_hoisted _ | Name_derived_inlined _ -> Some KCompartment
   | Name_param | Name_param_cell -> Some KParameter
   | Name_let_cyclic | Name_let_indexed_bare _ | Name_let_const _
   | Name_let_hoisted _ | Name_let_inlined _ -> Some KDefinition
@@ -371,14 +372,24 @@ let dimension env (de : dimensions_entry) : D.dimension_decl =
 (* Dimensions the compiler invents (a `via` stage dimension) begin `__`. *)
 let invented name = String.length name >= 2 && String.sub name 0 2 = "__"
 
-let compartment env (c : Ast.compartment_decl) : D.compartment_decl =
-  { cd_name = c.cname;
-    cd_kind = (match c.ckind with Integer -> CkInteger | Real -> CkReal);
-    cd_dims = List.filter (fun d -> not (invented d))
-        (Expander.comp_dims env.ctx c.cname);
-    cd_expands_to =
-      Some (Expander.expanded_compartments env.ctx ~declared:c.cname);
-    cd_text = text env c.cspan }
+let compartment env : Ast.compartment_item -> D.compartment_decl = function
+  | CompSimulated c ->
+    { cd_name = c.cname;
+      cd_kind = (match c.ckind with Integer -> CkInteger | Real -> CkReal);
+      cd_dims = List.filter (fun d -> not (invented d))
+          (Expander.comp_dims env.ctx c.cname);
+      cd_expands_to =
+        Some (Expander.expanded_compartments env.ctx ~declared:c.cname);
+      cd_expr = None;
+      cd_text = text env c.cspan }
+  | CompDerived dc ->
+    env.site := Printf.sprintf "derived compartment '%s'" dc.dcname;
+    { cd_name = dc.dcname;
+      cd_kind = CkDerived;
+      cd_dims = [];
+      cd_expands_to = Some [];
+      cd_expr = Some (dexpr env top dc.dcexpr);
+      cd_text = text env dc.dcspan }
 
 let prior env pos (p : prior_spec) : D.prior_decl =
   { pr_family = p.ps_name; pr_args = args env pos p.ps_args;
@@ -664,7 +675,8 @@ let build_detail ~(source : Source_cache.t) (ctx : Expander.context)
   Latex.populate_overrides decls;
   let each f = List.concat_map f decls in
   let comps = each (function
-    | DCompartments cs -> List.map (fun (c : Ast.compartment_decl) -> c.cname) cs
+    | DCompartments items ->
+      List.map (function CompSimulated c -> c.cname | CompDerived dc -> dc.dcname) items
     | _ -> []) in
   let dim_entries = each (function DDimensions ds -> ds | _ -> []) in
   let dims = List.map (fun (d : dimensions_entry) -> d.dename) dim_entries in

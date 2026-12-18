@@ -1249,8 +1249,15 @@ pub fn run_ode(
 ) -> Result<Trajectory, SimError> {
     let mut traj = Trajectory::new();
     traj.flow_origin = Some(cfg.t_start);
+    let has_derived = !model.resolved.derived_compartments.is_empty();
     run_ode_with_sink(model, params, cfg, tick, coarse, None, |ot, int, real, flow| {
         let (is, rs) = to_states(int, real);
+        if has_derived {
+            // Evaluate derived compartments on the exact unrounded f64 ODE
+            // state rather than the rounded IntState snapshot.
+            let vals = model.eval_derived_row(&is, &rs, Some(int), params, ot, cfg.dt);
+            traj.derived_values.push(vals);
+        }
         traj.push(Snapshot {
             t: ot,
             int_state: is,
@@ -1259,6 +1266,9 @@ pub fn run_ode(
         });
         ControlFlow::Continue(())
     })?;
+    if has_derived {
+        traj.derived_diagnostics = model.build_derived_diagnostics(&traj);
+    }
     Ok(traj)
 }
 

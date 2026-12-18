@@ -54,7 +54,9 @@ use super::obs_attempt::{NegInfCause, ObsCellState, StreamAttempt};
 use super::obs_model::{
     explain_likelihood_neg_inf,
     resolve_likelihood_from_model, eval_likelihood_resolved,
-    eval_likelihood_resolved_grad, dlogp_dprojected,
+    eval_likelihood_resolved_with_override,
+    eval_likelihood_resolved_grad, eval_likelihood_resolved_grad_with_override,
+    dlogp_dprojected,
     sample_obs_resolved, eval_obs_mean_resolved,
 };
 
@@ -2886,21 +2888,23 @@ impl MultiStreamObsModel {
                         (p, dp)
                     }
                 };
-                // Value and factor 1 inside the scratch; `dlogp_dprojected`
-                // returns ∂logp/∂projected for chaining by ∂projected/∂θ.
+                // Value and factor 1 inside the scratch; pass continuous `rec.counts`
+                // via `int_float_override` so any state or derived-binding reads inside
+                // likelihood args or their compiler-emitted gradients match the unrounded
+                // continuous `projected` value computed above.
                 let dl_dproj = with_scratch_int_from_counts(&counts_i64, |int_s| {
-                    total_ll += eval_likelihood_resolved(
+                    total_ll += eval_likelihood_resolved_with_override(
                         &s.resolved, t, projected, observed, &s.aux[local],
-                        params, &self.compiled, int_s, &real_s,
+                        params, &self.compiled, int_s, &real_s, Some(&rec.counts),
                     );
-                    eval_likelihood_resolved_grad(
+                    eval_likelihood_resolved_grad_with_override(
                         &s.resolved, t, projected, observed, &s.aux[local],
-                        params, &self.compiled, int_s, &real_s,
+                        params, &self.compiled, int_s, &real_s, Some(&rec.counts),
                         estimated_to_model, &mut grad,
                     );
                     dlogp_dprojected(
                         &s.resolved, t, projected, observed, &s.aux[local],
-                        params, &self.compiled, int_s, &real_s,
+                        params, &self.compiled, int_s, &real_s, Some(&rec.counts),
                     )
                 });
                 for k in 0..d {
@@ -3718,6 +3722,7 @@ mod hole_scoring_tests {
     fn model() -> Arc<CompiledModel> {
         let m = Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "hole_scoring".into(),

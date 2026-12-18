@@ -202,6 +202,7 @@ fn test_overdispersion_variance_chain_binomial() {
 
     let model = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "od_test".into(),
@@ -324,7 +325,7 @@ fn test_fraction_transfer_edge_cases() {
             base_name: None,
             fire: ir::intervention::FireSource::Scheduled(InterventionSchedule::AtTimes(vec![1.0])),
             kind: ir::intervention::InterventionKind::Scenario, actions: vec![Action::FractionTransfer(FractionTransfer {
-                src: "S".into(), dst: "V".into(),
+                src: "S".into(), dst: Some("V".into()),
                 fraction: Expr::Const(ConstExpr { value: frac }),
                 fraction_grad: Default::default(),
             })],
@@ -332,6 +333,7 @@ fn test_fraction_transfer_edge_cases() {
         };
         let model = Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "test".into(),

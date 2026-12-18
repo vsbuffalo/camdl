@@ -91,6 +91,7 @@ type subject =
   | SForcing     of string   (** A forcing, by expanded name, for its arguments. *)
   | STable       of string   (** A table, for its inline cells. *)
   | SBalance     of string   (** The balance expression, by its target compartment. *)
+  | SDerivedCompartment of string (** A derived compartment's defining expression, by name. *)
   | SNoiseDriver of string   (** A shared noise driver, by expanded name. *)
   | SReparam     of string   (** A reparameterization block, by map name. *)
 
@@ -510,6 +511,11 @@ let balance_site acc ({ balance_target; balance_expr } : balance_spec) =
     ~role:(Printf.sprintf "balance expression for '%s'" balance_target) ~code:"E305"
     ~literals:Whole_terms (Has population) (E balance_expr)
 
+let derived_compartment_site acc ({ dc_name; dc_expr } : derived_compartment) =
+  add acc ~subject:(SDerivedCompartment dc_name)
+    ~role:(Printf.sprintf "derived compartment '%s'" dc_name) ~code:"E305"
+    ~literals:Whole_terms (Has population) (E dc_expr)
+
 let quantity_sites acc (q : quantity) =
   let { q_name; q_stratum = _; q_body; q_dimension = _ (* written by the checker *) } = q in
   let subject = Some (SQuantity q_name) in
@@ -586,11 +592,12 @@ let sites (m : model) : site list =
                                      `--define` arrives as its own site *)
         transitions; noise_processes; ode_equations; time_functions; tables; interventions;
         observations; parameters; reparameterizations; bindings; initial_conditions; balance;
-        quantities; contrasts } = m in
+        derived_compartments; quantities; contrasts } = m in
   let acc = { out = [] } in
   (* The order of the sites is the one the module documentation gives and
      explains. *)
   List.iter (binding_site acc) bindings;
+  List.iter (derived_compartment_site acc) derived_compartments;
   List.iter (transition_sites acc) transitions;
   List.iter (noise_process_sites acc) noise_processes;
   List.iter (ode_site acc) ode_equations;

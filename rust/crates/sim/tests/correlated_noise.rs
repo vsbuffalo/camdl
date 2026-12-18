@@ -177,6 +177,7 @@ fn base_model(
         bindings: vec![],
         per_eval_bindings: vec![],
         initial_conditions: ic,
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: HashMap::new(),
         output: OutputConfig {

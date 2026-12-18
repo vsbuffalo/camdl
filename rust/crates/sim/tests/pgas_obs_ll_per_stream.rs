@@ -103,6 +103,7 @@ fn ir_incidence_obs(name: &str) -> IrObs {
 fn model() -> Arc<CompiledModel> {
     let m = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "pgas_obs_ll_per_stream".into(),

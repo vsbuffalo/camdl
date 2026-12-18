@@ -51,6 +51,7 @@ fn model_with_obs(
 ) -> Model {
     Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "snapshot_projection_test".into(),
@@ -324,6 +325,7 @@ fn snapshot_reads_post_intervention_state() {
     init.insert("V".into(),    0.0);
     let model = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "snap_intv".into(),
@@ -343,7 +345,7 @@ fn snapshot_reads_post_intervention_state() {
             kind: ir::intervention::InterventionKind::Event, // fire without scenario gating
             actions: vec![Action::FractionTransfer(FractionTransfer {
                 src: "S".into(),
-                dst: "V".into(),
+                dst: Some("V".into()),
                 fraction: Expr::Const(ConstExpr { value: 0.5 }),
                 fraction_grad: Default::default(),
             })],

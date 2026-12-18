@@ -26,6 +26,7 @@ use sim::{
 fn minimal_model(compartments: Vec<Compartment>, params: Vec<Parameter>) -> Model {
     Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "test".into(),

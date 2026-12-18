@@ -39,6 +39,12 @@
       "items": { "$ref": "#/definitions/compartment" }
     },
 
+    "derived_compartments": {
+      "comment": "Conceptual population-valued compartments defined algebraically (`R : derived = expr`). Evaluated as real numbers at output rows; never occupy independent simulator state. Omitted when empty.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/derived_compartment" }
+    },
+
     "transitions": {
       "type": "array",
       "items": { "$ref": "#/definitions/transition" }
@@ -188,6 +194,16 @@
       "properties": {
         "name": { "type": "string" },
         "kind": { "type": "string", "enum": ["integer", "real"] }
+      },
+      "additionalProperties": false
+    },
+
+    "derived_compartment": {
+      "type": "object",
+      "required": ["name", "expr"],
+      "properties": {
+        "name": { "type": "string" },
+        "expr": { "$ref": "#/definitions/expr" }
       },
       "additionalProperties": false
     },
@@ -1266,7 +1282,7 @@
               "required": ["src", "dst", "fraction"],
               "properties": {
                 "src": { "type": "string" },
-                "dst": { "type": "string" },
+                "dst": { "type": ["string", "null"] },
                 "fraction": { "$ref": "#/definitions/expr" },
                 "fraction_grad": { "$ref": "#/definitions/grad_map", "description": "∂fraction/∂θ — the event-jump sensitivity source term (gh#275 §1g); absent when empty" }
               },
@@ -1283,7 +1299,7 @@
               "required": ["src", "dst", "count"],
               "properties": {
                 "src": { "type": "string" },
-                "dst": { "type": "string" },
+                "dst": { "type": ["string", "null"] },
                 "count": { "$ref": "#/definitions/expr" }
               },
               "additionalProperties": false
@@ -1296,7 +1312,7 @@
           "properties": {
             "grouped_transfer": {
               "type": "object",
-              "description": "A transfer out of the stages of one cell of a staged compartment. `pairs` lists, in stage order, each source stage cell with its destination cell: at least two pairs, distinct sources, all cells integer or all real. Exactly one of `fraction` and `count` gives the amount, evaluated once and applied to the sum of the source cells",
+              "description": "A transfer out of the stages of one cell of a staged compartment. `pairs` lists, in stage order, each source stage cell with its destination cell (or null for a verified derived destination): at least two pairs, distinct sources, all cells integer or all real. Exactly one of `fraction` and `count` gives the amount, evaluated once and applied to the sum of the source cells",
               "required": ["pairs"],
               "properties": {
                 "pairs": {
@@ -1304,7 +1320,11 @@
                   "minItems": 2,
                   "items": {
                     "type": "array",
-                    "items": { "type": "string" },
+                    "prefixItems": [
+                      { "type": "string" },
+                      { "type": ["string", "null"] }
+                    ],
+                    "items": { "type": ["string", "null"] },
                     "minItems": 2,
                     "maxItems": 2
                   }

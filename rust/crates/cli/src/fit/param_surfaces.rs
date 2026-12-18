@@ -132,6 +132,9 @@ pub fn param_surfaces(model: &ir::Model) -> Classification {
         origin: _,
         origin_rata_die: _,
         compartments: _,
+        // Output-only algebraic columns (any use in dynamics or observations is
+        // already inlined or referenced via `bindings` in those surfaces).
+        derived_compartments: _,
         transitions,
         noise_processes,
         ode_equations,

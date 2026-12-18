@@ -123,6 +123,7 @@ fn pure_death_model() -> (Arc<CompiledModel>, Vec<f64>) {
     rate_grad.insert("mu".into(), DerivEntry::Grad(Expr::Pop(PopExpr { pop: "N".into() })));
     let model = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "pure_death_exact".into(),

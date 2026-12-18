@@ -96,7 +96,7 @@ fn firing_model(schedule: InterventionSchedule, kind: InterventionKind) -> Compi
         fire: ir::intervention::FireSource::Scheduled(schedule),
         actions: vec![Action::AbsoluteTransfer(AbsoluteTransfer {
             src: "N".into(),
-            dst: "M".into(),
+            dst: Some("M".into()),
             count: Expr::const_(TRANSFER),
         })],
         kind,
@@ -112,6 +112,7 @@ fn no_intervention_model() -> CompiledModel {
 fn build_model(interventions: Vec<Intervention>) -> CompiledModel {
     let model = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "gh216_firing".into(),

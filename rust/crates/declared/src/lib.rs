@@ -616,7 +616,7 @@ pub enum DimSource {
 }
 
 /// A compartment declaration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompartmentDecl {
     pub name: String,
@@ -625,18 +625,24 @@ pub struct CompartmentDecl {
     /// `stratify` declarations.
     pub dims: Vec<String>,
     /// The expanded compartment names this declaration produced. `None`:
-    /// not recorded.
+    /// not recorded. Empty (`Some([])`) for a derived compartment.
     pub expands_to: Option<Vec<String>>,
+    /// Defining algebraic expression for a `derived` compartment; omitted for
+    /// simulated (`integer` and `real`) compartments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expr: Option<DeclaredExpr>,
     /// The declaration exactly as its author wrote it; see [`SourceText`].
     pub source_text: SourceText,
 }
 
-/// Whether a compartment holds an integer count or a real value.
+/// Whether a compartment holds an integer count, a real value, or is defined
+/// algebraically as a derived compartment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompartmentKind {
     Integer,
     Real,
+    Derived,
 }
 
 /// A stratification declaration, `stratify by dim [only A, B]`: the

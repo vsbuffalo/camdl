@@ -252,8 +252,8 @@ fn allocate_by_occupancy(counts: &[i64], m: i64) -> Option<Vec<i64>> {
 /// The cells of a grouped transfer as `(source, destination)` local indices,
 /// all in the integer arena or all in the real one.
 enum GroupedCells {
-    Int(Vec<(usize, usize)>),
-    Real(Vec<(usize, usize)>),
+    Int(Vec<(usize, Option<usize>)>),
+    Real(Vec<(usize, Option<usize>)>),
 }
 
 fn grouped_cells(model: &CompiledModel, gt: &GroupedTransfer) -> Result<GroupedCells, SimError> {
@@ -262,16 +262,29 @@ fn grouped_cells(model: &CompiledModel, gt: &GroupedTransfer) -> Result<GroupedC
     // The first source of each representation, to name both in a refusal.
     let (mut first_int, mut first_real) = (None, None);
     for (src, dst) in &gt.pairs {
-        match (resolve_target(model, src)?, resolve_target(model, dst)?) {
-            (Arena::Int(s), Arena::Int(d)) => {
+        let s_arena = resolve_target(model, src)?;
+        let d_arena = match dst {
+            Some(d) => Some((d.as_str(), resolve_target(model, d)?)),
+            None => None,
+        };
+        match (s_arena, d_arena) {
+            (Arena::Int(s), Some((_, Arena::Int(d)))) => {
                 first_int.get_or_insert(src);
-                int.push((s, d));
+                int.push((s, Some(d)));
             }
-            (Arena::Real(s), Arena::Real(d)) => {
+            (Arena::Int(s), None) => {
+                first_int.get_or_insert(src);
+                int.push((s, None));
+            }
+            (Arena::Real(s), Some((_, Arena::Real(d)))) => {
                 first_real.get_or_insert(src);
-                real.push((s, d));
+                real.push((s, Some(d)));
             }
-            _ => return Err(mixed_arena_err(src, dst)),
+            (Arena::Real(s), None) => {
+                first_real.get_or_insert(src);
+                real.push((s, None));
+            }
+            (_, Some((d_name, _))) => return Err(mixed_arena_err(src, d_name)),
         }
     }
     match (first_int, first_real) {
@@ -531,18 +544,18 @@ fn refuse_coincident_sets(model: &CompiledModel, event_idx: &[usize], t: f64) ->
                     }
                 }
                 Action::FractionTransfer(ft) => {
-                    for comp in [ft.src.as_str(), ft.dst.as_str()] {
+                    for comp in std::iter::once(ft.src.as_str()).chain(ft.dst.as_deref()) {
                         targets.entry(comp).or_default().first_transfer.get_or_insert(name);
                     }
                 }
                 Action::AbsoluteTransfer(at) => {
-                    for comp in [at.src.as_str(), at.dst.as_str()] {
+                    for comp in std::iter::once(at.src.as_str()).chain(at.dst.as_deref()) {
                         targets.entry(comp).or_default().first_transfer.get_or_insert(name);
                     }
                 }
                 Action::GroupedTransfer(gt) => {
                     for (src, dst) in &gt.pairs {
-                        for comp in [src.as_str(), dst.as_str()] {
+                        for comp in std::iter::once(src.as_str()).chain(dst.as_deref()) {
                             targets.entry(comp).or_default().first_transfer.get_or_insert(name);
                         }
                     }
@@ -978,45 +991,59 @@ fn action_changes_f64(
         }
         Action::FractionTransfer(ft) => {
             let frac = v.clamp(0.0, 1.0);
-            let (s, d) = (resolve_target(model, &ft.src)?, resolve_target(model, &ft.dst)?);
-            let x = match s {
-                Arena::Int(i) if matches!(d, Arena::Int(_)) => read_int[i] * frac,
-                Arena::Real(i) if matches!(d, Arena::Real(_)) => read_real[i] * frac,
-                _ => return Err(mixed_arena_err(&ft.src, &ft.dst)),
+            let s = resolve_target(model, &ft.src)?;
+            let d = match &ft.dst {
+                Some(dst_name) => Some((dst_name.as_str(), resolve_target(model, dst_name)?)),
+                None => None,
+            };
+            let x = match (s, d) {
+                (Arena::Int(i), None) | (Arena::Int(i), Some((_, Arena::Int(_)))) => read_int[i] * frac,
+                (Arena::Real(i), None) | (Arena::Real(i), Some((_, Arena::Real(_)))) => read_real[i] * frac,
+                (_, Some((d_name, _))) => return Err(mixed_arena_err(&ft.src, d_name)),
             };
             out.push((s, ChangeF64::Delta(-x)));
-            out.push((d, ChangeF64::Delta(x)));
+            if let Some((_, d_arena)) = d {
+                out.push((d_arena, ChangeF64::Delta(x)));
+            }
         }
         Action::AbsoluteTransfer(at) => {
             if v < 0.0 {
                 return Err(transfer_negative_count_err(&at.src, v, 0.0));
             }
-            let (s, d) = (resolve_target(model, &at.src)?, resolve_target(model, &at.dst)?);
-            let x = match s {
-                Arena::Int(i) if matches!(d, Arena::Int(_)) => v.min(read_int[i]),
-                Arena::Real(i) if matches!(d, Arena::Real(_)) => v.min(read_real[i]),
-                _ => return Err(mixed_arena_err(&at.src, &at.dst)),
+            let s = resolve_target(model, &at.src)?;
+            let d = match &at.dst {
+                Some(dst_name) => Some((dst_name.as_str(), resolve_target(model, dst_name)?)),
+                None => None,
+            };
+            let x = match (s, d) {
+                (Arena::Int(i), None) | (Arena::Int(i), Some((_, Arena::Int(_)))) => v.min(read_int[i]),
+                (Arena::Real(i), None) | (Arena::Real(i), Some((_, Arena::Real(_)))) => v.min(read_real[i]),
+                (_, Some((d_name, _))) => return Err(mixed_arena_err(&at.src, d_name)),
             };
             out.push((s, ChangeF64::Delta(-x)));
-            out.push((d, ChangeF64::Delta(x)));
+            if let Some((_, d_arena)) = d {
+                out.push((d_arena, ChangeF64::Delta(x)));
+            }
         }
         Action::GroupedTransfer(gt) => {
             // The ODE holds integer compartments as f64, so both arenas take
-            // the real-valued rules. Two changes per pair, in pair order.
-            let (cells, values): (Vec<(Arena, Arena)>, Vec<f64>) = match grouped_cells(model, gt)? {
+            // the real-valued rules. One or two changes per pair, in pair order.
+            let (cells, values): (Vec<(Arena, Option<Arena>)>, Vec<f64>) = match grouped_cells(model, gt)? {
                 GroupedCells::Int(cells) => (
-                    cells.iter().map(|&(s, d)| (Arena::Int(s), Arena::Int(d))).collect(),
+                    cells.iter().map(|&(s, d)| (Arena::Int(s), d.map(Arena::Int))).collect(),
                     cells.iter().map(|&(s, _)| read_int[s]).collect(),
                 ),
                 GroupedCells::Real(cells) => (
-                    cells.iter().map(|&(s, d)| (Arena::Real(s), Arena::Real(d))).collect(),
+                    cells.iter().map(|&(s, d)| (Arena::Real(s), d.map(Arena::Real))).collect(),
                     cells.iter().map(|&(s, _)| read_real[s]).collect(),
                 ),
             };
             let amounts = grouped_amounts_f64(gt, v, &values)?;
             for (&(s, d), &x) in cells.iter().zip(&amounts) {
                 out.push((s, ChangeF64::Delta(-x)));
-                out.push((d, ChangeF64::Delta(x)));
+                if let Some(d_arena) = d {
+                    out.push((d_arena, ChangeF64::Delta(x)));
+                }
             }
         }
     }
@@ -1226,13 +1253,23 @@ fn action_changes_sens(
             int_target(*target)?;
             out.push(dv.to_vec());
         }
-        Action::FractionTransfer(_) => {
-            // Two changes, `x_s -= x` then `x_d += x`, with `x = x_s · clamp(v)`.
-            let [(src, _), (dst, _)] = changes else {
-                return Err(SimError::Validation("internal: a fraction transfer did not make two changes".into()));
+        Action::FractionTransfer(ft) => {
+            // Two changes (`x_s -= x`, `x_d += x`) when `dst` is `Some`, or
+            // one change (`x_s -= x`) when `dst` is `None` (verified derived
+            // destination), with `x = x_s · clamp(v)`.
+            let s = match (ft.dst.is_some(), changes) {
+                (true, [(src, _), (dst, _)]) => {
+                    let s = int_target(*src)?;
+                    int_target(*dst)?;
+                    s
+                }
+                (false, [(src, _)]) => int_target(*src)?,
+                _ => {
+                    return Err(SimError::Validation(
+                        "internal: a fraction transfer made an unexpected number of changes".into(),
+                    ));
+                }
             };
-            let s = int_target(*src)?;
-            int_target(*dst)?;
             let frac = v.clamp(0.0, 1.0);
             let active = (0.0..=1.0).contains(&v);
             let dx: Vec<f64> = (0..d)
@@ -1242,22 +1279,29 @@ fn action_changes_sens(
                 })
                 .collect();
             out.push(dx.iter().map(|x| -x).collect());
-            out.push(dx);
+            if ft.dst.is_some() {
+                out.push(dx);
+            }
         }
         Action::GroupedTransfer(gt) => match gt.amount {
             GroupedAmount::Fraction { .. } => {
-                // The fraction transfer's rule on each pair: two changes,
-                // `x_s -= x` then `x_d += x`, with `x = x_s · clamp(v)`.
-                if changes.len() != 2 * gt.pairs.len() {
+                let expected_changes: usize =
+                    gt.pairs.iter().map(|(_, dst)| if dst.is_some() { 2 } else { 1 }).sum();
+                if changes.len() != expected_changes {
                     return Err(SimError::Validation(
-                        "internal: a grouped transfer did not make two changes per pair".into(),
+                        "internal: a grouped transfer made an unexpected number of changes".into(),
                     ));
                 }
                 let frac = v.clamp(0.0, 1.0);
                 let active = (0.0..=1.0).contains(&v);
-                for pair in changes.chunks_exact(2) {
-                    let s = int_target(pair[0].0)?;
-                    int_target(pair[1].0)?;
+                let mut cursor = 0usize;
+                for (_, dst) in &gt.pairs {
+                    let s = int_target(changes[cursor].0)?;
+                    cursor += 1;
+                    if dst.is_some() {
+                        int_target(changes[cursor].0)?;
+                        cursor += 1;
+                    }
                     let dx: Vec<f64> = (0..d)
                         .map(|p| {
                             let through_state = frac * snap_sens[s * d + p];
@@ -1265,7 +1309,9 @@ fn action_changes_sens(
                         })
                         .collect();
                     out.push(dx.iter().map(|x| -x).collect());
-                    out.push(dx);
+                    if dst.is_some() {
+                        out.push(dx);
+                    }
                 }
             }
             GroupedAmount::Count { .. } => {
@@ -1554,18 +1600,31 @@ fn resolve_action(
         },
         Action::FractionTransfer(ft) => {
             let frac = v.clamp(0.0, 1.0);
-            match (resolve_target(model, &ft.src)?, resolve_target(model, &ft.dst)?) {
-                (Arena::Int(s), Arena::Int(d)) => {
+            let s_arena = resolve_target(model, &ft.src)?;
+            let d_arena = match &ft.dst {
+                Some(d) => Some((d.as_str(), resolve_target(model, d)?)),
+                None => None,
+            };
+            match (s_arena, d_arena) {
+                (Arena::Int(s), Some((_, Arena::Int(d)))) => {
                     let x = ((snap.int.counts[s] as f64) * frac).floor() as i64;
                     out.int.push(IntDelta { idx: s, delta: -x });
                     out.int.push(IntDelta { idx: d, delta: x });
                 }
-                (Arena::Real(s), Arena::Real(d)) => {
+                (Arena::Int(s), None) => {
+                    let x = ((snap.int.counts[s] as f64) * frac).floor() as i64;
+                    out.int.push(IntDelta { idx: s, delta: -x });
+                }
+                (Arena::Real(s), Some((_, Arena::Real(d)))) => {
                     let x = snap.real.values[s] * frac;
                     out.real.push(RealDelta { idx: s, delta: -x });
                     out.real.push(RealDelta { idx: d, delta: x });
                 }
-                _ => return Err(mixed_arena_err(&ft.src, &ft.dst)),
+                (Arena::Real(s), None) => {
+                    let x = snap.real.values[s] * frac;
+                    out.real.push(RealDelta { idx: s, delta: -x });
+                }
+                (_, Some((d_name, _))) => return Err(mixed_arena_err(&ft.src, d_name)),
             }
         }
         Action::AbsoluteTransfer(at) => {
@@ -1574,18 +1633,31 @@ fn resolve_action(
             if v < 0.0 {
                 return Err(transfer_negative_count_err(&at.src, v, t));
             }
-            match (resolve_target(model, &at.src)?, resolve_target(model, &at.dst)?) {
-                (Arena::Int(s), Arena::Int(d)) => {
+            let s_arena = resolve_target(model, &at.src)?;
+            let d_arena = match &at.dst {
+                Some(d) => Some((d.as_str(), resolve_target(model, d)?)),
+                None => None,
+            };
+            match (s_arena, d_arena) {
+                (Arena::Int(s), Some((_, Arena::Int(d)))) => {
                     let x = (v.round() as i64).min(snap.int.counts[s]);
                     out.int.push(IntDelta { idx: s, delta: -x });
                     out.int.push(IntDelta { idx: d, delta: x });
                 }
-                (Arena::Real(s), Arena::Real(d)) => {
+                (Arena::Int(s), None) => {
+                    let x = (v.round() as i64).min(snap.int.counts[s]);
+                    out.int.push(IntDelta { idx: s, delta: -x });
+                }
+                (Arena::Real(s), Some((_, Arena::Real(d)))) => {
                     let x = v.min(snap.real.values[s]);
                     out.real.push(RealDelta { idx: s, delta: -x });
                     out.real.push(RealDelta { idx: d, delta: x });
                 }
-                _ => return Err(mixed_arena_err(&at.src, &at.dst)),
+                (Arena::Real(s), None) => {
+                    let x = v.min(snap.real.values[s]);
+                    out.real.push(RealDelta { idx: s, delta: -x });
+                }
+                (_, Some((d_name, _))) => return Err(mixed_arena_err(&at.src, d_name)),
             }
         }
         Action::GroupedTransfer(gt) => match grouped_cells(model, gt)? {
@@ -1613,7 +1685,9 @@ fn resolve_action(
                 })?;
                 for (&(s, d), &x) in cells.iter().zip(&shares) {
                     out.int.push(IntDelta { idx: s, delta: -x });
-                    out.int.push(IntDelta { idx: d, delta: x });
+                    if let Some(d_idx) = d {
+                        out.int.push(IntDelta { idx: d_idx, delta: x });
+                    }
                 }
             }
             GroupedCells::Real(cells) => {
@@ -1621,7 +1695,9 @@ fn resolve_action(
                 let amounts = grouped_amounts_f64(gt, v, &values)?;
                 for (&(s, d), &x) in cells.iter().zip(&amounts) {
                     out.real.push(RealDelta { idx: s, delta: -x });
-                    out.real.push(RealDelta { idx: d, delta: x });
+                    if let Some(d_idx) = d {
+                        out.real.push(RealDelta { idx: d_idx, delta: x });
+                    }
                 }
             }
         },
@@ -1679,6 +1755,7 @@ mod tests {
     fn model_with(actions: Vec<Action>) -> CompiledModel {
         let m = Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "effects_test".into(),
@@ -1778,15 +1855,25 @@ mod tests {
                     let v: Vec<(&str, &str, bool)> = match a {
                         Action::Set(sa) => vec![(sa.compartment.as_str(), name, true)],
                         Action::FractionTransfer(ft) => {
-                            vec![(ft.src.as_str(), name, false), (ft.dst.as_str(), name, false)]
+                            std::iter::once(ft.src.as_str())
+                                .chain(ft.dst.as_deref())
+                                .map(|c| (c, name, false))
+                                .collect()
                         }
                         Action::AbsoluteTransfer(at) => {
-                            vec![(at.src.as_str(), name, false), (at.dst.as_str(), name, false)]
+                            std::iter::once(at.src.as_str())
+                                .chain(at.dst.as_deref())
+                                .map(|c| (c, name, false))
+                                .collect()
                         }
                         Action::GroupedTransfer(gt) => gt
                             .pairs
                             .iter()
-                            .flat_map(|(s, d)| [(s.as_str(), name, false), (d.as_str(), name, false)])
+                            .flat_map(|(s, d)| {
+                                std::iter::once(s.as_str())
+                                    .chain(d.as_deref())
+                                    .map(|c| (c, name, false))
+                            })
                             .collect(),
                         Action::Add(_) => vec![],
                     };
@@ -1833,8 +1920,8 @@ mod tests {
             Action::Set(SetAction { compartment: "I".into(), value: Expr::const_(1.0), value_grad: Default::default() }),
             Action::Set(SetAction { compartment: "W".into(), value: Expr::const_(1.0), value_grad: Default::default() }),
             Action::Add(AddAction { compartment: "S".into(), count: Expr::const_(1.0), count_grad: Default::default() }),
-            Action::FractionTransfer(FractionTransfer { src: "S".into(), dst: "I".into(), fraction: Expr::const_(0.5), fraction_grad: Default::default() }),
-            Action::AbsoluteTransfer(AbsoluteTransfer { src: "I".into(), dst: "S".into(), count: Expr::const_(1.0) }),
+            Action::FractionTransfer(FractionTransfer { src: "S".into(), dst: Some("I".into()), fraction: Expr::const_(0.5), fraction_grad: Default::default() }),
+            Action::AbsoluteTransfer(AbsoluteTransfer { src: "I".into(), dst: Some("S".into()), count: Expr::const_(1.0) }),
         ];
         let mut m = model_with(vec![]);
         let template = m.model.interventions[0].clone();
@@ -1874,7 +1961,7 @@ mod tests {
         model_with(vec![
             Action::FractionTransfer(FractionTransfer {
                 src: "I".into(),
-                dst: "S".into(),
+                dst: Some("S".into()),
                 fraction: Expr::const_(0.5),
                 fraction_grad: Default::default(),
             }),
@@ -1936,7 +2023,7 @@ mod tests {
         let set = Action::Set(SetAction { compartment: "S".into(), value: Expr::const_(5.0), value_grad: Default::default() });
         let drain = Action::FractionTransfer(FractionTransfer {
             src: "S".into(),
-            dst: "I".into(),
+            dst: Some("I".into()),
             fraction: Expr::const_(0.5),
             fraction_grad: Default::default(),
         });
@@ -1960,7 +2047,7 @@ mod tests {
         // `fraction = p` with p = 1 beside a 0.5 drain of S: the sum (1.5) is
         // known only once p is evaluated at fire time, and is refused on the
         // integer and the continuous arena alike.
-        let frac = |f: Expr| Action::FractionTransfer(FractionTransfer { src: "S".into(), dst: "I".into(), fraction: f, fraction_grad: Default::default() });
+        let frac = |f: Expr| Action::FractionTransfer(FractionTransfer { src: "S".into(), dst: Some("I".into()), fraction: f, fraction_grad: Default::default() });
         let m = model_with(vec![frac(Expr::param("p")), frac(Expr::const_(0.5))]);
         let want = "`transfer` fractions from compartment 'S' sum to 1.5 (1 + 0.5) at t=1";
         let (mut int_s, mut real_s) = states();
@@ -2006,7 +2093,7 @@ mod tests {
             Action::Set(SetAction { compartment: "S".into(), value: Expr::const_(1.0), value_grad: Default::default() }),
             Action::AbsoluteTransfer(AbsoluteTransfer {
                 src: "I".into(),
-                dst: "I".into(),
+                dst: Some("I".into()),
                 count: Expr::const_(0.0),
             }),
         ]);
@@ -2167,7 +2254,7 @@ mod tests {
     fn absolute_transfer(src: &str, dst: &str, count: f64) -> Action {
         Action::AbsoluteTransfer(AbsoluteTransfer {
             src: src.into(),
-            dst: dst.into(),
+            dst: Some(dst.into()),
             count: Expr::const_(count),
         })
     }
@@ -2298,7 +2385,7 @@ mod tests {
     fn fraction_transfer_int_floors() {
         // 0.337 * 100 = 33.7 → floor 33.
         let m = model_with(vec![Action::FractionTransfer(FractionTransfer {
-            src: "S".into(), dst: "I".into(), fraction: Expr::const_(0.337),
+            src: "S".into(), dst: Some("I".into()), fraction: Expr::const_(0.337),
             fraction_grad: Default::default(),
         })]);
         let d = resolve(&m);
@@ -2317,7 +2404,7 @@ mod tests {
         // are independent, so the deltas must both appear.
         let m = model_with(vec![
             Action::FractionTransfer(FractionTransfer {
-                src: "S".into(), dst: "I".into(), fraction: Expr::const_(0.25),
+                src: "S".into(), dst: Some("I".into()), fraction: Expr::const_(0.25),
                 fraction_grad: Default::default(),
             }),
             Action::Add(AddAction {
@@ -2342,7 +2429,7 @@ mod tests {
     fn absolute_transfer_int_rounds_then_clamps_to_src() {
         // round(250.6)=251, clamped to src S=100.
         let m = model_with(vec![Action::AbsoluteTransfer(AbsoluteTransfer {
-            src: "S".into(), dst: "I".into(), count: Expr::const_(250.6),
+            src: "S".into(), dst: Some("I".into()), count: Expr::const_(250.6),
         })]);
         let d = resolve(&m);
         assert_eq!(d.int, vec![IntDelta { idx: 0, delta: -100 }, IntDelta { idx: 1, delta: 100 }]);
@@ -2351,7 +2438,7 @@ mod tests {
     #[test]
     fn mixed_arena_transfer_errors() {
         let m = model_with(vec![Action::FractionTransfer(FractionTransfer {
-            src: "S".into(), dst: "W".into(), fraction: Expr::const_(0.5),
+            src: "S".into(), dst: Some("W".into()), fraction: Expr::const_(0.5),
             fraction_grad: Default::default(),
         })]);
         let (int_s, real_s) = states();
@@ -2412,7 +2499,7 @@ mod tests {
     #[test]
     fn continuous_fraction_transfer_is_exact() {
         let m = model_with(vec![Action::FractionTransfer(FractionTransfer {
-            src: "S".into(), dst: "I".into(), fraction: Expr::const_(0.5),
+            src: "S".into(), dst: Some("I".into()), fraction: Expr::const_(0.5),
             fraction_grad: Default::default(),
         })]);
         let mut int_vals = vec![704.69_f64, 0.0]; // S (local int 0), I (local int 1)
@@ -2450,6 +2537,7 @@ mod tests {
     fn model_two_real(actions: Vec<Action>) -> CompiledModel {
         let m = Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "effects_two_real".into(),
@@ -2539,13 +2627,13 @@ mod tests {
     fn continuous_real_drains_are_bit_identical_in_either_order() {
         let frac2 = Action::FractionTransfer(FractionTransfer {
             src: "W1".into(),
-            dst: "W2".into(),
+            dst: Some("W2".into()),
             fraction: Expr::const_(0.21),
             fraction_grad: Default::default(),
         });
         let frac = Action::FractionTransfer(FractionTransfer {
             src: "W1".into(),
-            dst: "W2".into(),
+            dst: Some("W2".into()),
             fraction: Expr::const_(0.11),
             fraction_grad: Default::default(),
         });
@@ -2553,7 +2641,7 @@ mod tests {
         // refused (`refuse_overdrawing_drains`).
         let frac3 = Action::FractionTransfer(FractionTransfer {
             src: "W1".into(),
-            dst: "W2".into(),
+            dst: Some("W2".into()),
             fraction: Expr::const_(0.13),
             fraction_grad: Default::default(),
         });
@@ -2574,7 +2662,7 @@ mod tests {
             Action::Set(SetAction { compartment: "W2".into(), value: Expr::const_(1.0), value_grad: Default::default() }),
             Action::FractionTransfer(FractionTransfer {
                 src: "W1".into(),
-                dst: "W2".into(),
+                dst: Some("W2".into()),
                 fraction: Expr::const_(0.5),
                 fraction_grad: Default::default(),
             }),
@@ -2589,7 +2677,7 @@ mod tests {
     fn continuous_absolute_transfer_real_is_exact_and_clamps() {
         // Sub-source amount: moves exactly 3.5, no rounding of the .5.
         let m = model_two_real(vec![Action::AbsoluteTransfer(AbsoluteTransfer {
-            src: "W1".into(), dst: "W2".into(), count: Expr::const_(3.5),
+            src: "W1".into(), dst: Some("W2".into()), count: Expr::const_(3.5),
         })]);
         let mut int_vals = vec![100.0_f64, 0.0];
         let mut real_vals = vec![10.0_f64, 0.0]; // W1=10, W2=0
@@ -2599,7 +2687,7 @@ mod tests {
 
         // Over-source amount: clamps to src = 10.0, drains W1 to exactly 0.
         let m = model_two_real(vec![Action::AbsoluteTransfer(AbsoluteTransfer {
-            src: "W1".into(), dst: "W2".into(), count: Expr::const_(20.0),
+            src: "W1".into(), dst: Some("W2".into()), count: Expr::const_(20.0),
         })]);
         let mut int_vals = vec![100.0_f64, 0.0];
         let mut real_vals = vec![10.0_f64, 0.0];
@@ -2615,7 +2703,7 @@ mod tests {
     #[test]
     fn continuous_fraction_transfer_real_source_is_exact() {
         let m = model_two_real(vec![Action::FractionTransfer(FractionTransfer {
-            src: "W1".into(), dst: "W2".into(), fraction: Expr::const_(0.337),
+            src: "W1".into(), dst: Some("W2".into()), fraction: Expr::const_(0.337),
             fraction_grad: Default::default(),
         })]);
         let mut int_vals = vec![100.0_f64, 0.0];
@@ -2652,6 +2740,7 @@ mod tests {
         };
         let m = Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "split_due_batch_test".into(),

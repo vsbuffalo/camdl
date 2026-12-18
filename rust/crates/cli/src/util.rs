@@ -4112,6 +4112,8 @@ pub struct TrajColumns {
     int: Vec<(String, usize)>,
     /// (header, index into `Snapshot::real_state.values`)
     real: Vec<(String, usize)>,
+    /// (header, index into `Trajectory::derived_values[row]`)
+    derived: Vec<(String, usize)>,
     /// (`flow_<name>` header, index into the snapshot flow vector)
     flows: Vec<(String, usize)>,
 }
@@ -4119,7 +4121,7 @@ pub struct TrajColumns {
 impl TrajColumns {
     /// Apply an output-view filter. `no_flows` drops every `flow_*` column;
     /// `allow` (when non-empty) is an allow-list matched against the output
-    /// header names (`S`, `I_c`, `flow_infection`, …). Emitted order always
+    /// header names (`S`, `I_c`, `R`, `flow_infection`, …). Emitted order always
     /// follows the model, never the allow-list. Callers are responsible for
     /// validating that every name in `allow` matches a real column
     /// (see [`TrajColumns::all_column_names`]).
@@ -4143,6 +4145,12 @@ impl TrajColumns {
                 }
             }
         }
+        let mut derived = Vec::new();
+        for (di, dc) in model.derived_compartments.iter().enumerate() {
+            if want(&dc.name) {
+                derived.push((dc.name.clone(), di));
+            }
+        }
         let mut flows = Vec::new();
         if !no_flows {
             for (ti, tr) in model.transitions.iter().enumerate() {
@@ -4150,24 +4158,26 @@ impl TrajColumns {
                 if want(&header) { flows.push((header, ti)); }
             }
         }
-        Self { int, real, flows }
+        Self { int, real, derived, flows }
     }
 
-    /// Every selectable output-column name (compartments + `flow_<name>`), in
-    /// model order — for validating an allow-list and for the "valid names
-    /// are …" hint when one does not match.
+    /// Every selectable output-column name (simulated compartments, derived
+    /// compartments, and `flow_<name>`), in model order — for validating an
+    /// allow-list and for the "valid names are …" hint when one does not match.
     pub fn all_column_names(model: &ir::Model) -> Vec<String> {
         let mut names: Vec<String> =
             model.compartments.iter().map(|c| c.name.clone()).collect();
+        names.extend(model.derived_compartments.iter().map(|d| d.name.clone()));
         names.extend(model.transitions.iter().map(|t| format!("flow_{}", t.name)));
         names
     }
 
     /// Tab-prefixed data-column headers (no leading `t`).
     pub fn write_header(&self, w: &mut impl std::io::Write) -> std::io::Result<()> {
-        for (n, _) in &self.int   { write!(w, "\t{}", n)?; }
-        for (n, _) in &self.real  { write!(w, "\t{}", n)?; }
-        for (n, _) in &self.flows { write!(w, "\t{}", n)?; }
+        for (n, _) in &self.int     { write!(w, "\t{}", n)?; }
+        for (n, _) in &self.real    { write!(w, "\t{}", n)?; }
+        for (n, _) in &self.derived { write!(w, "\t{}", n)?; }
+        for (n, _) in &self.flows   { write!(w, "\t{}", n)?; }
         Ok(())
     }
 
@@ -4176,9 +4186,14 @@ impl TrajColumns {
         &self,
         w: &mut impl std::io::Write,
         snap: &sim::Snapshot,
+        derived_row: Option<&[f64]>,
     ) -> std::io::Result<()> {
         for (_, i) in &self.int  { write!(w, "\t{}", snap.int_state.counts[*i])?; }
         for (_, i) in &self.real { write!(w, "\t{:.4}", snap.real_state.values[*i])?; }
+        for (_, i) in &self.derived {
+            let v = derived_row.and_then(|r| r.get(*i).copied()).unwrap_or(f64::NAN);
+            write!(w, "\t{:.4}", v)?;
+        }
         for (_, i) in &self.flows {
             match &snap.flows {
                 sim::Flows::Int(fs)  => write!(w, "\t{}", fs[*i])?,
@@ -4304,9 +4319,10 @@ fn write_traj_to(
     write!(w, "{TRAJ_TIME_HEADER}")?;
     cols.write_header(w)?;
     writeln!(w)?;
-    for (snap, period) in traj.snapshots.iter().zip(traj.flow_periods()) {
+    for (row_idx, (snap, period)) in traj.snapshots.iter().zip(traj.flow_periods()).enumerate() {
         write_traj_time_cells(w, snap.t, period)?;
-        cols.write_row(w, snap)?;
+        let derived_row = traj.derived_values.get(row_idx).map(Vec::as_slice);
+        cols.write_row(w, snap, derived_row)?;
         writeln!(w)?;
     }
     Ok(())
@@ -5076,7 +5092,7 @@ mod tests {
             ic_grad: Default::default(),
             name: "t".into(), version: "0.3".into(), time_unit: "days".into(),
             description: None, origin: None, origin_rata_die: None,
-            compartments: vec![], transitions: vec![], noise_processes: vec![], ode_equations: vec![],
+            compartments: vec![], derived_compartments: vec![], transitions: vec![], noise_processes: vec![], ode_equations: vec![],
             time_functions: vec![], tables: vec![], observations: vec![],
             bindings: vec![],
             per_eval_bindings: vec![],
@@ -5277,6 +5293,7 @@ mod tests {
             description: None,
             origin: None, origin_rata_die: None,
             compartments: Vec::new(),
+            derived_compartments: Vec::new(),
             transitions: Vec::new(),
             noise_processes: vec![],
             ode_equations: Vec::new(),

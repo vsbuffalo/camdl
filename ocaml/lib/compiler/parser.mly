@@ -595,7 +595,7 @@
 %token TIME_UNIT COMPARTMENTS PARAMETERS TABLES FORCING NOISE
 %token TRANSITIONS OBSERVATIONS INTERVENTIONS ODE OUTPUT SIMULATE
 %token INIT TIMEPOINTS SCENARIOS EXTENDS STRATIFY LET FROM TO WHERE SUM
-%token CONSECUTIVE IN BY DIMENSIONS ONLY REAL INTEGER RATE PROBABILITY POSITIVE COUNT
+%token CONSECUTIVE IN BY DIMENSIONS ONLY REAL INTEGER DERIVED RATE PROBABILITY POSITIVE COUNT
 %token INSTANT DURATION
 %token DIM   (* `dim` clause on a parameter (2026-11-05 size brackets §3.2) *)
 %token AND OR NOT IF THEN ELSE EVERY UNTIL AT_KW FORMAT DESCRIPTION NULL TRANSFER LIKELIHOOD ORIGIN BALANCE EVENTS ADD AT_DAY
@@ -772,15 +772,24 @@ compartment_tail:
         c :: cs }
 
 compartment_decl:
-  | d = doc_opt name = IDENT kind = compartment_kind_opt
-      { { cname = name; ckind = kind; cdoc = d;
-          cloc = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos;
-          cspan = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos } }
+  | d = doc_opt name = IDENT spec = compartment_spec_opt
+      { match spec with
+        | `Sim kind ->
+          CompSimulated
+            { cname = name; ckind = kind; cdoc = d;
+              cloc = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos;
+              cspan = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos }
+        | `Derived e ->
+          CompDerived
+            { dcname = name; dcexpr = e; dcdoc = d;
+              dcloc = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos;
+              dcspan = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos } }
 
-compartment_kind_opt:
-  | (* empty *)  { Integer }
-  | COLON REAL   { Real }
-  | COLON INTEGER { Integer }
+compartment_spec_opt:
+  | (* empty *)               { `Sim Integer }
+  | COLON REAL                { `Sim Real }
+  | COLON INTEGER             { `Sim Integer }
+  | COLON DERIVED EQ e = expr { `Derived e }
 
 (* ── Parameter block ────────────────────────────────────────────────────── *)
 

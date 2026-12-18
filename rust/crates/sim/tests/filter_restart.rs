@@ -101,6 +101,7 @@ fn sir() -> Arc<CompiledModel> {
     let n = Expr::PopSum(PopSumExpr { pop_sum: vec!["S".into(), "I".into(), "R".into()] });
     let m = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "filter_restart".into(),
@@ -131,7 +132,7 @@ fn sir() -> Arc<CompiledModel> {
             kind: ir::intervention::InterventionKind::Scenario,
             actions: vec![Action::AbsoluteTransfer(AbsoluteTransfer {
                 src: "S".into(),
-                dst: "R".into(),
+                dst: Some("R".into()),
                 count: Expr::Const(ConstExpr { value: 300.0 }),
             })],
             schedule_sources: vec![],

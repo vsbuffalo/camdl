@@ -104,6 +104,7 @@ fn sir() -> Arc<CompiledModel> {
     let n = Expr::PopSum(PopSumExpr { pop_sum: vec!["S".into(), "I".into(), "R".into()] });
     let m = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "prequential_record_at_stops".into(),

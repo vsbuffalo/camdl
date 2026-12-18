@@ -66,6 +66,7 @@ type site =
   | InInit        of string   (** The initial condition of the named compartment. *)
   | InQuantity    of string   (** A generated quantity, by name. *)
   | InNoiseDriver of string   (** A shared noise driver, by expanded name. *)
+  | InDerivedCompartment of string (** A derived compartment's defining expression, by name. *)
 
 (** One structural defect of an expanded model. The compiler's code for each
     is given in brackets. *)
@@ -830,15 +831,16 @@ let validate (m : model) : (unit, error list) result =
     in
     List.iter (fun a ->
       match a with
-      | FractionTransfer ft -> check_target ft.src; check_target ft.dst;
+      | FractionTransfer ft -> check_target ft.src; Option.iter check_target ft.dst;
                                check_expr_r ~site ft.fraction
-      | AbsoluteTransfer at -> check_target at.src; check_target at.dst;
+      | AbsoluteTransfer at -> check_target at.src; Option.iter check_target at.dst;
                                check_expr_r ~site at.count
       | GroupedTransfer gt ->
         let malformed what =
           errors := MalformedGroupedTransfer (iv.name, what) :: !errors in
         let sources = List.map fst gt.pairs in
-        let cells = sources @ List.map snd gt.pairs in
+        let dsts = List.filter_map snd gt.pairs in
+        let cells = sources @ dsts in
         List.iter check_target cells;
         if List.length gt.pairs < 2 then
           malformed "lists fewer than two (source, destination) pairs";
@@ -866,6 +868,17 @@ let validate (m : model) : (unit, error list) result =
   List.iter (fun (q : quantity) ->
     List.iter (check_finite ~site:(InQuantity q.q_name) errors) (quantity_exprs q)
   ) m.quantities;
+
+  (* Derived compartments: unique names disjoint from simulated compartments,
+     and valid expression references. *)
+  let seen_derived = ref SS.empty in
+  List.iter (fun (dc : derived_compartment) ->
+    if SS.mem dc.dc_name comp_names || SS.mem dc.dc_name !seen_derived then
+      errors := DuplicateCompartment dc.dc_name :: !errors
+    else
+      seen_derived := SS.add dc.dc_name !seen_derived;
+    check_expr_r ~site:(InDerivedCompartment dc.dc_name) dc.dc_expr
+  ) m.derived_compartments;
 
   (* Reparameterizations: structural & scope checks (mirrors rust/crates/ir/src/validate.rs). *)
   let seen_reparams = Hashtbl.create (List.length m.reparameterizations) in

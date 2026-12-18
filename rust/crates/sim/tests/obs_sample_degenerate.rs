@@ -53,6 +53,7 @@ fn projected() -> Expr {
 fn model_with_likelihood(likelihood: Likelihood) -> Arc<CompiledModel> {
     let m = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "degenerate_obs".into(),

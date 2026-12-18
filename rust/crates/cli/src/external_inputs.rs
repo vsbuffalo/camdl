@@ -1239,6 +1239,7 @@ mod tests {
             bindings: vec![],
             per_eval_bindings: vec![],
             initial_conditions: InitialConditions::constants([("S".into(), 100.0)]),
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             output: OutputConfig {

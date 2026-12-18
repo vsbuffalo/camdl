@@ -49,8 +49,8 @@ use crate::intervention::{
     TriggerExpr, TriggerQuantity, TriggerThreshold,
 };
 use crate::model::{
-    BalanceSpec, Binding, Compartment, CompartmentKind, Dimension, InitCountLaw, InitRealLaw,
-    InitSpec, InitialConditions,
+    BalanceSpec, Binding, Compartment, CompartmentKind, DerivedCompartment, Dimension, InitCountLaw,
+    InitRealLaw, InitSpec, InitialConditions,
     Model, ModelStructure, OutputConfig, OutputSchedule, Preset, RegularOutputSchedule,
     SimulationConfig,
 };
@@ -1336,13 +1336,19 @@ impl ContentAddressed for Action {
             Action::FractionTransfer(FractionTransfer { src, dst, fraction, fraction_grad: _ }) => {
                 h.write_u32(0);
                 h.write_str(src);
-                h.write_str(dst);
+                match dst {
+                    Some(d) => h.write_str(d),
+                    None => h.write_u64(u64::MAX),
+                }
                 fraction.hash_into(h);
             }
             Action::AbsoluteTransfer(AbsoluteTransfer { src, dst, count }) => {
                 h.write_u32(1);
                 h.write_str(src);
-                h.write_str(dst);
+                match dst {
+                    Some(d) => h.write_str(d),
+                    None => h.write_u64(u64::MAX),
+                }
                 count.hash_into(h);
             }
             Action::GroupedTransfer(GroupedTransfer { pairs, amount }) => {
@@ -1350,7 +1356,10 @@ impl ContentAddressed for Action {
                 h.write_len(pairs.len() as u64);
                 for (src, dst) in pairs {
                     h.write_str(src);
-                    h.write_str(dst);
+                    match dst {
+                        Some(d) => h.write_str(d),
+                        None => h.write_u64(u64::MAX),
+                    }
                 }
                 match amount {
                     GroupedAmount::Fraction { fraction, fraction_grad: _ } => {
@@ -1428,6 +1437,15 @@ impl ContentAddressed for Compartment {
         header(h, "ir::model::Compartment");
         h.write_str(name);
         kind.hash_into(h);
+    }
+}
+
+impl ContentAddressed for DerivedCompartment {
+    fn hash_into(&self, h: &mut CanonicalHasher) {
+        let DerivedCompartment { name, expr } = self;
+        header(h, "ir::model::DerivedCompartment");
+        h.write_str(name);
+        expr.hash_into(h);
     }
 }
 
@@ -1711,7 +1729,7 @@ impl HashFields for Model {
             // copying the file must not re-key the model.
             name: _,
             version, time_unit, description, origin, origin_rata_die,
-            compartments, transitions, noise_processes, ode_equations, time_functions, tables,
+            compartments, derived_compartments, transitions, noise_processes, ode_equations, time_functions, tables,
             interventions, observations, parameters, constants,
             // Declared fit reparameterizations are not part of the scientific
             // model's identity: adding, removing, or editing an unselected map
@@ -1772,6 +1790,13 @@ impl HashFields for Model {
         if !noise_processes.is_empty() {
             h.write_type_tag("ir::model::Model::noise_processes");
             noise_processes.hash_into(h);
+        }
+        // Derived compartments are model identity, hashed only when present
+        // with a domain-separated tag after the fixed fields so models without
+        // derived compartments keep their exact `model_ir_hash`.
+        if !derived_compartments.is_empty() {
+            h.write_type_tag("ir::model::Model::derived_compartments");
+            derived_compartments.hash_into(h);
         }
     }
 }

@@ -439,13 +439,34 @@ type model_doc = {
           tag name without the leading [@]. *)
 }
 
-(** One compartment of the [compartments] block: its name, kind and doc
-    block. [cloc] and [cspan] both cover the name and the kind.
+(** One simulated compartment of the [compartments] block: its name, kind and
+    doc block. [cloc] and [cspan] both cover the name and the kind.
 
     {@camdl[
       compartments { S, E, I, R, Q, D, W : real }
     ]} *)
 type compartment_decl = { cname: string; ckind: compartment_kind; cdoc: doc option; cloc: loc; cspan: loc }
+
+(** One derived compartment of the [compartments] block: a conceptual
+    population-valued compartment defined algebraically over simulated state,
+    time, forcings and parameters, occupying no independent simulator state.
+
+    {@camdl[
+      compartments { S, E, I, R : derived = pop(t) - S - E - I }
+    ]} *)
+type derived_compartment_decl = {
+  dcname : string;
+  dcexpr : expr;
+  dcdoc  : doc option;
+  dcloc  : loc;
+  dcspan : loc;
+}
+
+(** One entry inside a [compartments { ... }] block, preserving source order
+    while keeping simulated and derived compartments structurally distinct. *)
+type compartment_item =
+  | CompSimulated of compartment_decl
+  | CompDerived   of derived_compartment_decl
 
 (** The declared kind of a parameter, a typed [let], a table's cells or an
     observed data column, which fixes its range and, for most kinds, its
@@ -1510,7 +1531,7 @@ type declaration =
           the text inside [date(...)] ([""] after a parse error), with the
           declaration's span. *)
   | DDimensions  of dimensions_entry list
-  | DCompartments of compartment_decl list
+  | DCompartments of compartment_item list
   | DParameters   of param_decl list
   | DTables       of table_decl list
   | DForcing      of func_decl list

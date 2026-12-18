@@ -1020,6 +1020,7 @@ mod tests {
         };
         let m = Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "q722".into(),

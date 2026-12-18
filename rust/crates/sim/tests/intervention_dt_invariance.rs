@@ -83,7 +83,7 @@ fn periodic_xfer_model(at_day: f64, period: f64, end: f64, model_dt: Option<f64>
         actions: vec![
             Action::AbsoluteTransfer(AbsoluteTransfer {
                 src: "S".into(),
-                dst: "V".into(),
+                dst: Some("V".into()),
                 count: Expr::Const(ConstExpr { value: 1.0 }),
             }),
         ],
@@ -92,6 +92,7 @@ fn periodic_xfer_model(at_day: f64, period: f64, end: f64, model_dt: Option<f64>
 
     Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "test".into(),
@@ -223,7 +224,7 @@ fn at_times_intervention_fire_count_dt_invariant() {
         actions: vec![
             Action::AbsoluteTransfer(AbsoluteTransfer {
                 src: "S".into(),
-                dst: "V".into(),
+                dst: Some("V".into()),
                 count: Expr::Const(ConstExpr { value: 1.0 }),
             }),
         ],

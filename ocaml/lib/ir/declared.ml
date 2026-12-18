@@ -360,9 +360,10 @@ type dimension_decl = {
   dd_text : source_text;
 }
 
-(** Whether a compartment holds whole individuals ([CkInteger], the default)
-    or a continuous quantity ([CkReal], written [W : real]). *)
-type compartment_kind = CkInteger | CkReal
+(** Whether a compartment holds whole individuals ([CkInteger], the default),
+    a continuous quantity ([CkReal], written [W : real]), or is defined
+    algebraically ([CkDerived], written [R : derived = expr]). *)
+type compartment_kind = CkInteger | CkReal | CkDerived
 
 (** One compartment of the [compartments] block, with the stratification the
     compiler resolved for it.
@@ -374,7 +375,8 @@ type compartment_kind = CkInteger | CkReal
 
     records [S] with dimensions [["patch"]] expanding to
     [["S_urban"; "S_rural"]], and [D] with no dimensions expanding to
-    [["D"]]. *)
+    [["D"]]. A derived compartment has empty [cd_dims], [cd_expands_to = Some []]
+    and carries its defining formula in [cd_expr]. *)
 type compartment_decl = {
   cd_name       : string;
   cd_kind       : compartment_kind;
@@ -387,6 +389,9 @@ type compartment_decl = {
           in the compiled model's order. For a compartment a [via] law
           stages, these are the stage compartments ([E_s1], [E_s2], ...).
           [camdlc] always records it; [None] means a writer did not. *)
+  cd_expr       : declared_expr option;
+      (** For a [CkDerived] compartment, the defining expression as written.
+          [None] for simulated compartments, omitted on the wire when absent. *)
   cd_text : source_text;
 }
 
@@ -1025,7 +1030,8 @@ let rel_op_table =
   [ (RLt, "lt"); (RLe, "le"); (RGt, "gt"); (RGe, "ge"); (REq, "eq");
     (RNe, "ne") ]
 
-let compartment_kind_table = [ (CkInteger, "integer"); (CkReal, "real") ]
+let compartment_kind_table =
+  [ (CkInteger, "integer"); (CkReal, "real"); (CkDerived, "derived") ]
 
 let family_table =
   [ (FNegBinomial, "neg_binomial"); (FPoisson, "poisson");
@@ -1317,16 +1323,37 @@ let dimension_of_json j =
     dd_text = source_text_of_json (g "source_text") }
 
 let compartment_to_json c =
-  obj
+  obj (
     [ ("name", str c.cd_name); ("kind", compartment_kind_to_json c.cd_kind);
-      ("dims", strs c.cd_dims); ("expands_to", opt strs c.cd_expands_to);
-      ("source_text", source_text_to_json c.cd_text) ]
+      ("dims", strs c.cd_dims); ("expands_to", opt strs c.cd_expands_to) ]
+    @ (match c.cd_expr with
+       | None -> []
+       | Some e -> [ ("expr", declared_expr_to_json e) ])
+    @ [ ("source_text", source_text_to_json c.cd_text) ]
+  )
 
 let compartment_of_json j =
-  let g = record "compartment" [ "name"; "kind"; "dims"; "expands_to"; "source_text" ] j in
-  { cd_name = as_str (g "name"); cd_kind = compartment_kind_of_json (g "kind");
-    cd_dims = of_strs (g "dims"); cd_expands_to = of_opt of_strs (g "expands_to");
-    cd_text = source_text_of_json (g "source_text") }
+  match j with
+  | `Assoc kvs ->
+    let allowed = [ "name"; "kind"; "dims"; "expands_to"; "expr"; "source_text" ] in
+    List.iter
+      (fun (k, _) ->
+        if not (List.mem k allowed) then fail "compartment: unknown field '%s'" k)
+      kvs;
+    let g k =
+      match List.assoc_opt k kvs with
+      | Some v -> v
+      | None -> fail "compartment: missing field '%s'" k
+    in
+    let cd_expr =
+      match List.assoc_opt "expr" kvs with
+      | None | Some `Null -> None
+      | Some v -> Some (declared_expr_of_json v)
+    in
+    { cd_name = as_str (g "name"); cd_kind = compartment_kind_of_json (g "kind");
+      cd_dims = of_strs (g "dims"); cd_expands_to = of_opt of_strs (g "expands_to");
+      cd_expr; cd_text = source_text_of_json (g "source_text") }
+  | _ -> fail "compartment: expected an object, got %s" (Yojson.Safe.to_string j)
 
 let stratify_to_json s =
   obj [ ("dim", str s.st_dim); ("only", opt strs s.st_only);

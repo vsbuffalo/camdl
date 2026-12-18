@@ -734,6 +734,7 @@ pub fn run_chain_binomial_with_observer(
         *out = determ_carry;
     }
 
+    model.populate_derived_for_trajectory(&mut traj, params, cfg.dt);
     Ok(traj)
 }
 

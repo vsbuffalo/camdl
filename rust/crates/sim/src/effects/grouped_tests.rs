@@ -36,6 +36,7 @@ fn model(effects: Vec<(&str, Vec<Action>)>) -> CompiledModel {
         .collect();
     let m = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "grouped_test".into(),
@@ -106,8 +107,8 @@ fn model(effects: Vec<(&str, Vec<Action>)>) -> CompiledModel {
     CompiledModel::new(m).unwrap()
 }
 
-fn pairs(cells: &[(&str, &str)]) -> Vec<(String, String)> {
-    cells.iter().map(|(s, d)| ((*s).to_string(), (*d).to_string())).collect()
+fn pairs(cells: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+    cells.iter().map(|(s, d)| ((*s).to_string(), Some((*d).to_string()))).collect()
 }
 
 /// The stages of `E` into the one cell `R`.
@@ -137,7 +138,7 @@ fn fraction(src: &str, dst: &str, fraction: Expr) -> Action {
         Expr::Param(_) => [("p".to_string(), DerivEntry::Grad(Expr::const_(1.0)))].into_iter().collect(),
         _ => Default::default(),
     };
-    Action::FractionTransfer(FractionTransfer { src: src.into(), dst: dst.into(), fraction, fraction_grad })
+    Action::FractionTransfer(FractionTransfer { src: src.into(), dst: Some(dst.into()), fraction, fraction_grad })
 }
 
 fn add(comp: &str, n: f64) -> Action {
@@ -423,7 +424,7 @@ fn the_total_moved_does_not_depend_on_the_stage_count() {
             "move",
             vec![Action::AbsoluteTransfer(AbsoluteTransfer {
                 src: "E1".into(),
-                dst: "R".into(),
+                dst: Some("R".into()),
                 count: Expr::const_(c),
             })],
         )]);

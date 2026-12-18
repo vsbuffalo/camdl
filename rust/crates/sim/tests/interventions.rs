@@ -60,6 +60,7 @@ fn minimal_model_with_interventions(
 ) -> Model {
     Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "test".into(),
@@ -110,7 +111,7 @@ fn test_fraction_transfer_uses_floor_not_round() {
         kind: ir::intervention::InterventionKind::Scenario, actions: vec![
             Action::FractionTransfer(FractionTransfer {
                 src: "S".into(),
-                dst: "V".into(),
+                dst: Some("V".into()),
                 fraction: Expr::Const(ConstExpr { value: 0.6 }),
                 fraction_grad: Default::default(),
             }),
@@ -145,7 +146,7 @@ fn test_fraction_transfer_floor_larger() {
         kind: ir::intervention::InterventionKind::Scenario, actions: vec![
             Action::FractionTransfer(FractionTransfer {
                 src: "S".into(),
-                dst: "V".into(),
+                dst: Some("V".into()),
                 fraction: Expr::Const(ConstExpr { value: 0.8 }),
                 fraction_grad: Default::default(),
             }),
@@ -191,7 +192,7 @@ fn chain_binomial_fires_scheduled_intervention_exactly_once() {
         kind: ir::intervention::InterventionKind::Scenario,
         actions: vec![Action::FractionTransfer(FractionTransfer {
             src: "S".into(),
-            dst: "V".into(),
+            dst: Some("V".into()),
             fraction: Expr::Const(ConstExpr { value: 0.5 }),
             fraction_grad: Default::default(),
         })],
@@ -205,6 +206,7 @@ fn chain_binomial_fires_scheduled_intervention_exactly_once() {
     init.insert("V".to_string(), 0.0);
     let model = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "double_fire_regression".into(),

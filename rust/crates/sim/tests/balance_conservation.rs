@@ -58,6 +58,7 @@ fn pop(p: &str) -> Expr { Expr::Pop(PopExpr { pop: p.into() }) }
 fn balance_model() -> CompiledModel {
     let model = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "balance_conservation".into(),
@@ -88,7 +89,7 @@ fn balance_model() -> CompiledModel {
             fire: ir::intervention::FireSource::Scheduled(InterventionSchedule::AtTimes(vec![5.0])),
             actions: vec![Action::FractionTransfer(FractionTransfer {
                 src: "S".into(),
-                dst: "R".into(),
+                dst: Some("R".into()),
                 fraction: Expr::const_(0.2),
                 fraction_grad: Default::default(),
             })],

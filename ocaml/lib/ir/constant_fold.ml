@@ -267,6 +267,9 @@ let fold_model (m : model) : model =
               })
           m.noise_processes;
       bindings = List.map (fun (b : binding) -> { b with bexpr = fe b.bexpr }) m.bindings;
+      derived_compartments =
+        List.map (fun (dc : derived_compartment) -> { dc with dc_expr = fe dc.dc_expr })
+          m.derived_compartments;
       ode_equations =
         List.map (fun (eq : ode_equation) -> { eq with derivative = fe eq.derivative }) m.ode_equations;
       observations =

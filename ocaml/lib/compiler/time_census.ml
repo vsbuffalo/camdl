@@ -530,7 +530,11 @@ let forcing_found (fd : func_decl) : found =
 let decl_found ~instant_params (d : declaration) : found =
   match d with
   | DTimeUnit _ | DDescription _ | DModelDoc _ | DOrigin _ | DDimensions _
-  | DCompartments _ | DStratify _ -> none
+  | DStratify _ -> none
+  | DCompartments items ->
+    cat (List.filter_map (function
+      | CompSimulated _ -> None
+      | CompDerived { dcexpr; _ } -> Some (in_exprs [dcexpr])) items)
   | DParameters ps -> cat (List.map param_found ps)
   | DTables tds ->
     cat (List.map (fun { tname = _; taxes = _; tkind = _; tunit = _; tcell = _; tvalue; tloc = _; tspan = _ } ->

@@ -58,6 +58,15 @@ pub struct Compartment {
     pub kind: CompartmentKind,
 }
 
+/// A derived compartment (`R : derived = expr`): a conceptual population-valued
+/// compartment defined algebraically over simulated state, time, forcings and
+/// parameters, never occupying independent simulator state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DerivedCompartment {
+    pub name: String,
+    pub expr: Expr,
+}
+
 // ── Initial conditions ────────────────────────────────────────────────────────
 
 /// A law an integer compartment's initial count is drawn from.
@@ -435,6 +444,10 @@ pub struct Model {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_rata_die:    Option<i64>,
     pub compartments:       Vec<Compartment>,
+    /// Conceptual population-valued compartments defined algebraically
+    /// (`R : derived = expr`). Omitted from the JSON when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived_compartments: Vec<DerivedCompartment>,
     pub transitions:        Vec<Transition>,
     /// Environmental stochasticity processes declared in `noise {}`, whose
     /// output drivers are referenced by [`crate::transition::DrawMethod::SharedOverdispersed`].

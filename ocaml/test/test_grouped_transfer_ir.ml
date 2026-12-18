@@ -39,14 +39,14 @@ let fraction_of pairs =
   Ir.GroupedTransfer
     { pairs; amount = Ir.GroupedFraction { fraction = Ir.Param "cov"; fraction_grad = [] } }
 
-let e_to_r = [ ("E_s1", "R"); ("E_s2", "R"); ("E_s3", "R") ]
+let e_to_r = [ ("E_s1", Some "R"); ("E_s2", Some "R"); ("E_s3", Some "R") ]
 
 let roundtrip (a : Ir.action) = Serde.action_of_json (Serde.action_to_json a)
 
 let test_grouped_transfer_serialization () =
   let frac =
     Ir.GroupedTransfer
-      { pairs = [ ("E_pre_s1", "E_sch_s1"); ("E_pre_s2", "E_sch_s2") ];
+      { pairs = [ ("E_pre_s1", Some "E_sch_s1"); ("E_pre_s2", Some "E_sch_s2") ];
         amount = Ir.GroupedFraction
             { fraction = Ir.Param "cov";
               fraction_grad = [ ("cov", Ir.DEGrad (Ir.Const 1.0)) ] } } in
@@ -56,7 +56,7 @@ let test_grouped_transfer_serialization () =
   Alcotest.(check bool) "the fraction form round-trips" true (roundtrip frac = frac);
   let count =
     Ir.GroupedTransfer
-      { pairs = [ ("E_s1", "R"); ("E_s2", "R") ];
+      { pairs = [ ("E_s1", Some "R"); ("E_s2", Some "R") ];
         amount = Ir.GroupedCount { count = Ir.Const 5.0 } } in
   Alcotest.(check string) "the count form on the wire"
     {|{"grouped_transfer":{"pairs":[["E_s1","R"],["E_s2","R"]],"count":{"const":5.0}}}|}
@@ -84,18 +84,18 @@ let test_malformed_grouped_transfer_is_e521 () =
     let rs = reasons (with_action m (fraction_of pairs)) in
     Alcotest.(check bool) (what ^ ": " ^ String.concat "; " rs) true
       (List.exists (fun r -> contains ~needle r) rs) in
-  expect "one pair" [ ("E_s1", "R") ] "lists fewer than two";
-  expect "a repeated source" [ ("E_s1", "R"); ("E_s1", "S") ]
+  expect "one pair" [ ("E_s1", Some "R") ] "lists fewer than two";
+  expect "a repeated source" [ ("E_s1", Some "R"); ("E_s1", Some "S") ]
     "lists the source cell 'E_s1' more than once";
-  expect "an undeclared cell" [ ("E_s1", "R"); ("E_s9", "R") ] "unknown compartment: E_s9";
-  expect "both representations" [ ("E_s1", "R"); ("E_s2", "W") ]
+  expect "an undeclared cell" [ ("E_s1", Some "R"); ("E_s9", Some "R") ] "unknown compartment: E_s9";
+  expect "both representations" [ ("E_s1", Some "R"); ("E_s2", Some "W") ]
     "mixes integer and real compartments";
   (* The compiler reports it as E521, naming the intervention. *)
   let detail =
     match Compiler.compile_detail_result ~name:"grouped_ir" base_src with
     | Ok d -> d
     | Error e -> Alcotest.failf "the base model should compile: %s" e in
-  match Validate.validate (with_action m (fraction_of [ ("E_s1", "R") ])) with
+  match Validate.validate (with_action m (fraction_of [ ("E_s1", Some "R") ])) with
   | Ok () -> Alcotest.fail "expected a validation error"
   | Error es ->
     let ds = List.map (Compiler.diagnose_validate_error detail.ctx) es in

@@ -253,7 +253,11 @@ type context = {
           into the model, so editing it does not change the identity of any
           fit of the model. *)
   mutable comp_decls      : compartment_decl list;
-      (** The [compartments] declarations. *)
+      (** The simulated [compartments] declarations. *)
+  mutable derived_decls   : derived_compartment_decl list;
+      (** The derived [compartments] declarations ([R : derived = expr]). Kept
+          out of [comp_decls] so every simulated-compartment consumer excludes
+          them by construction. *)
   mutable param_decls     : param_decl list;
       (** The [parameters] declarations. *)
   mutable let_bindings    : let_binding list;
@@ -359,7 +363,14 @@ type context = {
           resolution substitutes a placeholder for a reference to one rather
           than inlining its body, which would not terminate. *)
   mutable comp_tbl        : (string, compartment_decl) Hashtbl.t;
-      (** The compartment declarations by base name. *)
+      (** The simulated compartment declarations by base name. *)
+  mutable derived_tbl     : (string, derived_compartment_decl) Hashtbl.t;
+      (** The derived compartment declarations by name. *)
+  mutable derived_hoist_memo : (string, bool) Hashtbl.t;
+      (** Memoized parameter-freeness for derived compartments (spec §25.1). *)
+  mutable derived_expanded : (string, Ir.expr) Hashtbl.t;
+      (** Expanded IR expression of each derived compartment, for static affine
+          consistency checks on transition and transfer destinations. *)
   mutable scalar_param_tbl: (string, unit) Hashtbl.t;
       (** The names of the scalar parameters. *)
   mutable expanded_param_tbl : (string, unit) Hashtbl.t;
@@ -508,6 +519,7 @@ let empty_context ?(source_dir = "") ?(filename = "<input>") () = {
   description      = None;
   model_doc        = None;
   comp_decls       = [];
+  derived_decls    = [];
   param_decls      = [];
   let_bindings     = [];
   stratifies       = [];
@@ -544,6 +556,9 @@ let empty_context ?(source_dir = "") ?(filename = "<input>") () = {
   let_tbl              = Hashtbl.create 16;
   cyclic_lets          = Hashtbl.create 4;
   comp_tbl             = Hashtbl.create 16;
+  derived_tbl          = Hashtbl.create 8;
+  derived_hoist_memo   = Hashtbl.create 8;
+  derived_expanded     = Hashtbl.create 8;
   scalar_param_tbl     = Hashtbl.create 16;
   expanded_param_tbl   = Hashtbl.create 16;
   func_tbl             = Hashtbl.create 16;
@@ -1414,6 +1429,11 @@ let compartment_loc ctx name =
     ~name_of:(fun (c : compartment_decl) -> c.cname)
     ~loc_of:(fun c -> c.cloc) name
 
+let derived_loc ctx name =
+  match List.find_opt (fun (dc : derived_compartment_decl) -> dc.dcname = name) ctx.derived_decls with
+  | Some dc -> diag_loc_of_ast_ctx ctx dc.dcloc
+  | None -> Diagnostics.no_loc
+
 let transition_loc ctx name =
   find_decl_loc ctx ~decls:ctx.orig_transitions
     ~name_of:(fun (t : transition_decl) -> t.trname)
@@ -1623,10 +1643,14 @@ let collect_declarations ctx decls =
     | DModelDoc d        -> ctx.model_doc <- Some d
     | DOrigin (s, _)     -> ctx.origin <- Some s
     | DDimensions es     -> ctx.dim_decls <- List.rev_append es ctx.dim_decls
-    | DCompartments cs   ->
-      List.iter (fun (c : compartment_decl) ->
-        check_reserved ctx ~loc:(diag_loc_of_ast_ctx ctx c.cloc) c.cname "compartment") cs;
-      ctx.comp_decls <- List.rev_append cs ctx.comp_decls
+    | DCompartments items ->
+      List.iter (function
+        | CompSimulated (c : compartment_decl) ->
+          check_reserved ctx ~loc:(diag_loc_of_ast_ctx ctx c.cloc) c.cname "compartment";
+          ctx.comp_decls <- c :: ctx.comp_decls
+        | CompDerived (dc : derived_compartment_decl) ->
+          check_reserved ctx ~loc:(diag_loc_of_ast_ctx ctx dc.dcloc) dc.dcname "derived compartment";
+          ctx.derived_decls <- dc :: ctx.derived_decls) items
     | DParameters ps     ->
       List.iter (fun p -> match p with
         | PScalar s  -> check_reserved ctx ~loc:(diag_loc_of_ast_ctx ctx s.ploc) s.pname "parameter"
@@ -1662,6 +1686,7 @@ let collect_declarations ctx decls =
   (* Reverse all accumulated lists to restore declaration order *)
   ctx.dim_decls      <- List.rev ctx.dim_decls;
   ctx.comp_decls     <- List.rev ctx.comp_decls;
+  ctx.derived_decls  <- List.rev ctx.derived_decls;
   ctx.param_decls    <- List.rev ctx.param_decls;
   ctx.let_bindings   <- List.rev ctx.let_bindings;
   ctx.stratifies     <- List.rev ctx.stratifies;
@@ -2502,7 +2527,23 @@ let lower_via_transitions ctx =
     List.filter_map (fun tr ->
       match tr.trdyn with
       | Rate _   -> None
-      | Via call -> Some (tr, via_spec_of_call ctx tr call)
+      | Via call ->
+        let derived_src =
+          List.find_opt (fun (src, _) ->
+            List.exists (fun (dc : derived_compartment_decl) -> dc.dcname = src) ctx.derived_decls)
+            tr.trsrc
+        in
+        match derived_src with
+        | Some (dname, _) ->
+          Diagnostics.error ctx.diags ~code:"E426"
+            ~loc:(diag_loc_of_ast_ctx ctx tr.trloc)
+            ~message:(Printf.sprintf
+              "transition '%s': derived compartment '%s' cannot carry a `via` staged-residence law"
+              tr.trname dname)
+            ~hint:"derived compartments hold no independent state and cannot be staged or used as transition sources"
+            ();
+          Some (tr, None)
+        | None -> Some (tr, via_spec_of_call ctx tr call)
     ) ctx.transitions
   in
   if via_trs = [] then ()
@@ -3343,7 +3384,19 @@ let resolve_dimensions ctx =
         ~message:(Printf.sprintf
           "stratify(by = '%s') has no levels: declare it in dimensions { %s = [...] }"
           sd.sdim sd.sdim)
-        ()
+        ();
+    (match sd.sonly with
+     | Some only ->
+       List.iter (fun cname ->
+         if List.exists (fun (dc : derived_compartment_decl) -> dc.dcname = cname) ctx.derived_decls then
+           Diagnostics.error ctx.diags ~code:"E426"
+             ~loc:(diag_loc_of_ast_ctx ctx sd.sspan)
+             ~message:(Printf.sprintf
+               "stratify(by = %s, only = [...]): derived compartment '%s' cannot be stratified"
+               sd.sdim cname)
+             ~hint:"indexed derived compartments are not supported yet; omit derived compartments from `only = [...]` (bare `stratify(by = ...)` skips them automatically)"
+             ()) only
+     | None -> ())
   ) ctx.stratifies
 
 (** The dimension of a unit literal as exponents of population and time,
@@ -3363,9 +3416,11 @@ let strat_applies_to _ctx cname sd =
   | Some only -> List.mem cname only
 
 let comp_dims ctx cname =
-  List.filter_map (fun sd ->
-    if strat_applies_to ctx cname sd then Some sd.sdim else None
-  ) ctx.stratifies
+  if Hashtbl.mem ctx.derived_tbl cname then []
+  else
+    List.filter_map (fun sd ->
+      if strat_applies_to ctx cname sd then Some sd.sdim else None
+    ) ctx.stratifies
 
 let expand_compartment_name ctx cname =
   let dims = comp_dims ctx cname in
@@ -3443,6 +3498,10 @@ let check_declaration_names ctx =
       if comp_dims ctx cd.cname = [] then cells else cd.cname :: cells in
     List.iter (fun n -> add n "compartment" loc) names
   ) ctx.comp_decls;
+  (* Derived compartments — scalar in v1, registered in the same single namespace. *)
+  List.iter (fun (dc : derived_compartment_decl) ->
+    add dc.dcname "derived compartment" (diag_loc_of_ast_ctx ctx dc.dcloc)
+  ) ctx.derived_decls;
   (* Parameters — scalar by name; indexed by expanded `<base>_<level>`. *)
   List.iter (fun pd ->
     match pd with
@@ -3534,6 +3593,10 @@ let build_lookup_tables ctx =
   let ct = Hashtbl.create (List.length ctx.comp_decls) in
   List.iter (fun cd -> Hashtbl.replace ct cd.cname cd) ctx.comp_decls;
   ctx.comp_tbl <- ct;
+  (* derived compartment decls: name -> decl *)
+  let dt = Hashtbl.create (List.length ctx.derived_decls) in
+  List.iter (fun (dc : derived_compartment_decl) -> Hashtbl.replace dt dc.dcname dc) ctx.derived_decls;
+  ctx.derived_tbl <- dt;
   (* scalar params: name -> unit *)
   let spt = Hashtbl.create (List.length ctx.param_decls) in
   List.iter (fun pd -> match pd with
@@ -4671,6 +4734,11 @@ let body_refs_param_or_let ctx (e : expr) : bool =
           | Some lb ->
             if Hashtbl.mem visited n then false
             else begin Hashtbl.replace visited n (); go lb.lbody end)
+      || (match Hashtbl.find_opt ctx.derived_tbl n with
+          | None -> false
+          | Some dc ->
+            if Hashtbl.mem visited n then false
+            else begin Hashtbl.replace visited n (); go dc.dcexpr end)
       || (match find_table_decl ctx n with
           | None -> false
           | Some td ->
@@ -4756,6 +4824,19 @@ let let_is_hoistable ctx (lb : let_binding) : bool =
       && free_index_var_clean lb
     in
     Hashtbl.replace ctx.hoist_memo lb.lname eligible;
+    eligible
+
+(* Memoized hoist-eligibility for a derived compartment (spec §25.1).
+   Parameter-free formulas are hoisted once into `model.bindings` (so `dc_expr`
+   is `BindingRef name` and Autodiff differentiates through state via WrtPop);
+   parameter-reading formulas are inlined at every use so Autodiff differentiates
+   through parameters directly and `validate.ml` preserves `ParamInBinding`. *)
+let derived_is_hoistable ctx (dc : derived_compartment_decl) : bool =
+  match Hashtbl.find_opt ctx.derived_hoist_memo dc.dcname with
+  | Some b -> b
+  | None ->
+    let eligible = not (body_refs_param_or_let ctx dc.dcexpr) in
+    Hashtbl.replace ctx.derived_hoist_memo dc.dcname eligible;
     eligible
 
 (* Register a hoisted binding under its concrete (index-mangled) name, once,
@@ -5161,6 +5242,12 @@ type name_class =
       (** A state-only scalar [let], extracted once into a shared binding. *)
   | Name_let_inlined of let_binding
       (** Any other [let]: its body is inlined at the use. *)
+  | Name_derived_cyclic
+      (** A derived compartment on a definition cycle (E201 already emitted). *)
+  | Name_derived_hoisted of derived_compartment_decl
+      (** A parameter-free derived compartment, hoisted into a shared binding. *)
+  | Name_derived_inlined of derived_compartment_decl
+      (** A parameter-reading derived compartment, inlined at every use. *)
   | Name_forcing
       (** A forcing / time function. *)
   | Name_noise
@@ -5195,9 +5282,15 @@ type name_class =
 let classify_name ctx ~(obs_aux_cols : string list) ~(suppress_hoist : bool)
     (name : string) : name_class =
   if List.mem name obs_aux_cols then Name_obs_column
-  (* 1. Compartment: an expanded cell, then a base name. *)
+  (* 1. Compartment: an expanded cell, a base name, or a derived compartment. *)
   else if Hashtbl.mem ctx.expanded_comp_tbl name then Name_compartment_cell
   else if Hashtbl.mem ctx.comp_tbl name then Name_compartment
+  else if Hashtbl.mem ctx.derived_tbl name then
+    if Hashtbl.mem ctx.cyclic_lets name then Name_derived_cyclic
+    else
+      let dc = Hashtbl.find ctx.derived_tbl name in
+      if derived_is_hoistable ctx dc && not suppress_hoist then Name_derived_hoisted dc
+      else Name_derived_inlined dc
   (* 2. Parameter (scalar or fully-expanded indexed). *)
   else if Hashtbl.mem ctx.scalar_param_tbl name then Name_param
   else if is_expanded_indexed_param_name ctx name then Name_param_cell
@@ -6407,6 +6500,12 @@ and resolve_ident_name ctx name ~loc =
       (fun () -> note_typed_let ctx lb (normalize_expr (resolve_expr ctx [] lb.lbody)))
   | Name_let_inlined lb ->
     note_typed_let ctx lb (normalize_expr (resolve_expr ctx [] lb.lbody))
+  | Name_derived_cyclic -> Ir.Const 0.0
+  | Name_derived_hoisted dc ->
+    register_hoisted_binding ctx dc.dcname
+      (fun () -> normalize_expr (resolve_expr ctx [] dc.dcexpr))
+  | Name_derived_inlined dc ->
+    normalize_expr (resolve_expr ctx [] dc.dcexpr)
   | Name_forcing -> Ir.TimeFunc name
   | Name_noise ->
     Diagnostics.error ctx.diags ~code:"E389" ~loc
@@ -8025,6 +8124,249 @@ let unused_noise_warnings ctx (processes : Ir.noise_process list) : Diagnostics.
         ) jg_outputs
   ) processes
 
+(* ── Derived compartments & static affine stoichiometry check ─────────────── *)
+
+(* Expand every declared derived compartment following spec §25.1:
+   - parameter-free formulas are hoisted once into `ctx.hoisted_rev` and emit
+     `Ir.BindingRef dc_name` (single authoritative expression, zero duplication);
+   - parameter-reading formulas are lowered directly into `dc_expr` without
+     entering `model.bindings` (preserving `ParamInBinding` and exact autodiff).
+   Also records each derived compartment's expanded IR expression in
+   `ctx.derived_expanded` so transition and transfer destination checks can
+   verify stoichiometric consistency against the exact expanded state vector
+   (after Erlang `via` staging and stratification). *)
+let expand_derived_compartments ctx : Ir.derived_compartment list =
+  List.filter_map (fun (dc : derived_compartment_decl) ->
+    if Hashtbl.mem ctx.cyclic_lets dc.dcname then None
+    else
+      let dc_expr =
+        if derived_is_hoistable ctx dc then
+          register_hoisted_binding ctx dc.dcname
+            (fun () -> normalize_expr (resolve_expr ctx [] dc.dcexpr))
+        else
+          normalize_expr (resolve_expr ctx [] dc.dcexpr)
+      in
+      Hashtbl.replace ctx.derived_expanded dc.dcname dc_expr;
+      Some { Ir.dc_name = dc.dcname; Ir.dc_expr }
+  ) ctx.derived_decls
+
+(* Sparse affine form over simulated compartments: `b(t, theta) + a^T x`.
+   [const_val = Some k] iff the expression is purely a compile-time constant
+   number (independent of state, time, parameters, forcings, and tables). *)
+type affine_form = {
+  af_coeffs : (string * float) list;
+  af_const  : float option;
+}
+
+let affine_merge_add (xs : (string * float) list) (ys : (string * float) list)
+    : (string * float) list =
+  let tbl = Hashtbl.create (List.length xs + List.length ys) in
+  let add (k, v) =
+    let cur = Option.value ~default:0.0 (Hashtbl.find_opt tbl k) in
+    Hashtbl.replace tbl k (cur +. v)
+  in
+  List.iter add xs;
+  List.iter add ys;
+  Hashtbl.fold (fun k v acc -> if v = 0.0 then acc else (k, v) :: acc) tbl []
+
+let affine_scale (k : float) (xs : (string * float) list) : (string * float) list =
+  if k = 0.0 then []
+  else List.filter_map (fun (c, v) ->
+    let v' = k *. v in
+    if v' = 0.0 then None else Some (c, v')) xs
+
+(* Conservative recursive static analysis of an expanded IR expression for
+   affinity in the simulated compartment vector `x`. Follows `BindingRef` into
+   `ctx.hoisted_rev` and scalar typed constants into `ctx.let_bindings`. Does
+   not use numerical sampling and refuses any expression whose affinity cannot
+   be proven structurally. *)
+let analyze_affine_in_state ctx (e : Ir.expr) : (affine_form, string) result =
+  let binding_tbl = Hashtbl.create (List.length ctx.hoisted_rev + 4) in
+  List.iter (fun (n, body) -> Hashtbl.replace binding_tbl n body) ctx.hoisted_rev;
+  let const_tbl = Hashtbl.create 16 in
+  List.iter (fun (lb : let_binding) ->
+    match let_constant_kind lb with
+    | Some _ ->
+      (match (try Some (eval_const_expr ctx lb.lbody) with _ -> None) with
+       | Some v -> Hashtbl.replace const_tbl lb.lname v
+       | None -> ())
+    | None -> ()
+  ) ctx.let_bindings;
+  let visiting = Hashtbl.create 8 in
+  let rec go (e : Ir.expr) : (affine_form, string) result =
+    match e with
+    | Ir.Const v -> Ok { af_coeffs = []; af_const = Some v }
+    | Ir.UnitLiteral { value; _ } -> Ok { af_coeffs = []; af_const = Some value }
+    | Ir.ConstRef c -> Ok { af_coeffs = []; af_const = Hashtbl.find_opt const_tbl c }
+    | Ir.Param _ | Ir.Time | Ir.Dt | Ir.TimeFunc _ | Ir.ObsAnchor _
+    | Ir.Projected | Ir.ObsColumnRef _ ->
+      Ok { af_coeffs = []; af_const = None }
+    | Ir.ForcingBasis _ ->
+      Ok { af_coeffs = []; af_const = None }
+    | Ir.TableLookup (tname, idxs) ->
+      let rec check_idxs = function
+        | [] -> Ok { af_coeffs = []; af_const = None }
+        | ix :: rest ->
+          (match go ix with
+           | Error _ as err -> err
+           | Ok { af_coeffs = []; _ } -> check_idxs rest
+           | Ok _ -> Error (Printf.sprintf "table lookup '%s' depends on compartment state" tname))
+      in
+      check_idxs idxs
+    | Ir.Pop c -> Ok { af_coeffs = [(c, 1.0)]; af_const = None }
+    | Ir.PopSum cs ->
+      let coeffs =
+        List.fold_left (fun acc c -> affine_merge_add acc [(c, 1.0)]) [] cs
+      in
+      Ok { af_coeffs = coeffs; af_const = None }
+    | Ir.BindingRef name ->
+      if Hashtbl.mem visiting name then
+        Error (Printf.sprintf "cyclic reference through binding '%s'" name)
+      else begin
+        match Hashtbl.find_opt binding_tbl name with
+        | None -> Error (Printf.sprintf "unresolved binding '%s'" name)
+        | Some body ->
+          Hashtbl.add visiting name ();
+          let res = go body in
+          Hashtbl.remove visiting name;
+          res
+      end
+    | Ir.PerEvalRef name ->
+      Error (Printf.sprintf "per-eval binding '%s' cannot be analyzed statically" name)
+    | Ir.UncheckedDim { inner; _ } -> go inner
+    | Ir.UnOp { op = Ir.Neg; arg } ->
+      (match go arg with
+       | Error _ as err -> err
+       | Ok { af_coeffs; af_const } ->
+         Ok { af_coeffs = affine_scale (-1.0) af_coeffs;
+              af_const = Option.map Float.neg af_const })
+    | Ir.UnOp { op; arg } ->
+      (match go arg with
+       | Error _ as err -> err
+       | Ok { af_coeffs = []; af_const } ->
+         let c = match af_const with
+           | None -> None
+           | Some v ->
+             (match op with
+              | Ir.Exp -> Some (Float.exp v)
+              | Ir.Log when v > 0.0 -> Some (Float.log v)
+              | Ir.Sqrt when v >= 0.0 -> Some (Float.sqrt v)
+              | Ir.Abs -> Some (Float.abs v)
+              | Ir.Floor -> Some (Float.floor v)
+              | Ir.Ceil -> Some (Float.ceil v)
+              | Ir.Sin -> Some (Float.sin v)
+              | Ir.Cos -> Some (Float.cos v)
+              | Ir.Tanh -> Some (Float.tanh v)
+              | _ -> None)
+         in
+         Ok { af_coeffs = []; af_const = c }
+       | Ok _ -> Error "nonlinear unary operation applied to compartment state")
+    | Ir.BinOp { op = Ir.Add; left; right } ->
+      (match go left, go right with
+       | Ok l, Ok r ->
+         let af_const = match l.af_const, r.af_const with
+           | Some a, Some b -> Some (a +. b) | _ -> None in
+         Ok { af_coeffs = affine_merge_add l.af_coeffs r.af_coeffs; af_const }
+       | Error e, _ | _, Error e -> Error e)
+    | Ir.BinOp { op = Ir.Sub; left; right } ->
+      (match go left, go right with
+       | Ok l, Ok r ->
+         let af_const = match l.af_const, r.af_const with
+           | Some a, Some b -> Some (a -. b) | _ -> None in
+         Ok { af_coeffs = affine_merge_add l.af_coeffs (affine_scale (-1.0) r.af_coeffs); af_const }
+       | Error e, _ | _, Error e -> Error e)
+    | Ir.BinOp { op = Ir.Mul; left; right } ->
+      (match go left, go right with
+       | Ok l, Ok r ->
+         if l.af_coeffs = [] && r.af_coeffs = [] then
+           let af_const = match l.af_const, r.af_const with
+             | Some a, Some b -> Some (a *. b) | _ -> None in
+           Ok { af_coeffs = []; af_const }
+         else if l.af_coeffs = [] then
+           (match l.af_const with
+            | Some k -> Ok { af_coeffs = affine_scale k r.af_coeffs; af_const = None }
+            | None -> Error "compartment state multiplied by non-constant expression")
+         else if r.af_coeffs = [] then
+           (match r.af_const with
+            | Some k -> Ok { af_coeffs = affine_scale k l.af_coeffs; af_const = None }
+            | None -> Error "compartment state multiplied by non-constant expression")
+         else
+           Error "product of two compartment-dependent expressions"
+       | Error e, _ | _, Error e -> Error e)
+    | Ir.BinOp { op = Ir.Div; left; right } ->
+      (match go left, go right with
+       | Ok l, Ok r ->
+         if l.af_coeffs = [] && r.af_coeffs = [] then
+           let af_const = match l.af_const, r.af_const with
+             | Some a, Some b when b <> 0.0 -> Some (a /. b) | _ -> None in
+           Ok { af_coeffs = []; af_const }
+         else if r.af_coeffs = [] then
+           (match r.af_const with
+            | Some k when k <> 0.0 ->
+              Ok { af_coeffs = affine_scale (1.0 /. k) l.af_coeffs; af_const = None }
+            | _ -> Error "compartment state divided by non-constant or zero expression")
+         else
+           Error "division by compartment-dependent expression"
+       | Error e, _ | _, Error e -> Error e)
+    | Ir.BinOp { op = _; left; right } ->
+      (match go left, go right with
+       | Ok { af_coeffs = []; _ }, Ok { af_coeffs = []; _ } ->
+         Ok { af_coeffs = []; af_const = None }
+       | Error e, _ | _, Error e -> Error e
+       | _ -> Error "nonlinear binary operation applied to compartment state")
+    | Ir.Cond { pred; then_; else_ } ->
+      (match go pred, go then_, go else_ with
+       | Ok { af_coeffs = []; _ }, Ok { af_coeffs = []; _ }, Ok { af_coeffs = []; _ } ->
+         Ok { af_coeffs = []; af_const = None }
+       | Error e, _, _ | _, Error e, _ | _, _, Error e -> Error e
+       | _ -> Error "conditional expression depends on compartment state")
+    | Ir.Reduce args ->
+      let rec check_args = function
+        | [] -> Ok { af_coeffs = []; af_const = None }
+        | a :: rest ->
+          (match go a with
+           | Error _ as err -> err
+           | Ok { af_coeffs = []; _ } -> check_args rest
+           | Ok _ -> Error "min/max depends on compartment state")
+      in
+      check_args args
+  in
+  go e
+
+(* Verify that firing an action/transition with compiled stoichiometry `nu`
+   changes derived compartment `derived_name` algebraically by `expected_delta`. *)
+let check_derived_stoich_consistency ctx ~loc ~site_label ~derived_name
+    ~(expected_delta : int) ~(compiled_stoich : (string * int) list) : unit =
+  match Hashtbl.find_opt ctx.derived_expanded derived_name with
+  | None -> () (* cyclic derived compartment; E201 already emitted *)
+  | Some expr ->
+    (match analyze_affine_in_state ctx expr with
+     | Error reason ->
+       Diagnostics.error ctx.diags ~code:"E427" ~loc
+         ~message:(Printf.sprintf
+           "%s targets derived compartment '%s', whose formula is not proven affine in simulated state (%s)"
+           site_label derived_name reason)
+         ~hint:(Printf.sprintf
+           "a derived compartment used as a transition or transfer destination must be affine in the simulated compartments (e.g. `R : derived = pop(t) - S - E - I`); remove '%s' as a destination or simplify its formula"
+           derived_name)
+         ()
+     | Ok form ->
+       let coeff_of c = Option.value ~default:0.0 (List.assoc_opt c form.af_coeffs) in
+       let actual =
+         List.fold_left (fun acc (c, nu) -> acc +. (coeff_of c *. float_of_int nu))
+           0.0 compiled_stoich
+       in
+       let expected = float_of_int expected_delta in
+       if Float.abs (actual -. expected) > 1e-12 then
+         Diagnostics.error ctx.diags ~code:"E427" ~loc
+           ~message:(Printf.sprintf
+             "%s declares %+d into derived compartment '%s', but its formula changes by %+g under the compiled stoichiometry"
+             site_label expected_delta derived_name actual)
+           ~hint:(Printf.sprintf
+             "a destination annotation into derived compartment '%s' must match the algebraic change induced by the transition or transfer (a^T * nu = %d)"
+             derived_name expected_delta)
+           ())
+
 let expand_transitions_counted ctx =
   let filtered = ref 0 in
   let expanded = List.concat_map (fun tr ->
@@ -8122,6 +8464,45 @@ let expand_transitions_counted ctx =
            disambiguate `infect` → `infect_symp` / `infect_asym`. *)
         let emit_one dst_refs raw_rate_for_branch name_suffix =
           let dst_names = List.map (resolve_stoich_ref ctx tr env) dst_refs in
+          let parts = name_parts_from_bindings tr.trindices env in
+          let base_name =
+            if parts = [] then tr.trname
+            else tr.trname ^ "_" ^ String.concat "_" parts
+          in
+          let tr_name = match name_suffix with
+            | None -> base_name
+            | Some s -> base_name ^ "_" ^ s
+          in
+          (* Derived compartments cannot be transition sources in v1 (E426). *)
+          let sim_src_names =
+            List.filter (fun n ->
+              if Hashtbl.mem ctx.derived_tbl n then begin
+                Diagnostics.error ctx.diags ~code:"E426" ~loc:tr_loc
+                  ~message:(Printf.sprintf
+                    "transition '%s' uses derived compartment '%s' as a source; \
+                     derived compartments cannot be transition sources"
+                    tr_name n)
+                  ~hint:"derived compartments hold no independent state in v1; \
+                         model outflows from a simulated compartment instead"
+                  ();
+                false
+              end else true) src_names
+          in
+          (* Partition destinations into simulated compartments and derived
+             compartments (preserving multiplicity of repeated destinations). *)
+          let sim_dst_names_rev = ref [] in
+          let derived_dst_counts : (string * int) list ref = ref [] in
+          let add_derived_dst n =
+            let cur = Option.value ~default:0 (List.assoc_opt n !derived_dst_counts) in
+            derived_dst_counts :=
+              (n, cur + 1) :: List.remove_assoc n !derived_dst_counts
+          in
+          List.iter (fun n ->
+            if Hashtbl.mem ctx.derived_tbl n then add_derived_dst n
+            else sim_dst_names_rev := n :: !sim_dst_names_rev
+          ) dst_names;
+          let sim_dst_names = List.rev !sim_dst_names_rev in
+          let derived_dsts = List.rev !derived_dst_counts in
           (* A #[lineage] rate stays fully inlined so the parent
              decomposition can read its Pop structure, which it cannot see
              through a BindingRef. Other transitions hoist the same let. *)
@@ -8133,13 +8514,20 @@ let expand_transitions_counted ctx =
             r
           in
           let raw_entries =
-            List.map (fun n -> (n, -1)) src_names
-            @ List.map (fun n -> (n,  1)) dst_names
+            List.map (fun n -> (n, -1)) sim_src_names
+            @ List.map (fun n -> (n,  1)) sim_dst_names
           in
           let stoich = collapse_stoichiometry raw_entries in
+          (* Verify stoichiometric consistency for every declared derived
+             destination against the compiled simulated stoichiometry. *)
+          List.iter (fun (dname, m_r) ->
+            check_derived_stoich_consistency ctx ~loc:tr_loc
+              ~site_label:(Printf.sprintf "transition '%s'" tr_name)
+              ~derived_name:dname ~expected_delta:m_r ~compiled_stoich:stoich
+          ) derived_dsts;
           let src_meta = sole_with_sign stoich (-1) in
           let dst_meta = sole_with_sign stoich   1  in
-          if stoich = [] && (src_names <> [] || dst_names <> []) then begin
+          if stoich = [] && derived_dsts = [] && (sim_src_names <> [] || sim_dst_names <> []) then begin
             Diagnostics.error ctx.diags
               ~code:"E310"
               ~loc:(diag_loc_of_ast_ctx ctx tr.trloc)
@@ -8151,15 +8539,6 @@ let expand_transitions_counted ctx =
               ()
           end;
           let origin_kind = infer_origin_kind src_meta dst_meta rate in
-          let parts = name_parts_from_bindings tr.trindices env in
-          let base_name =
-            if parts = [] then tr.trname
-            else tr.trname ^ "_" ^ String.concat "_" parts
-          in
-          let tr_name = match name_suffix with
-            | None -> base_name
-            | Some s -> base_name ^ "_" ^ s
-          in
           let written = written_source ctx ~family ~binder_copy env name_suffix in
           Option.iter (fun src ->
             ctx.lowered_sources <- (tr_name, src) :: ctx.lowered_sources) written;
@@ -9866,7 +10245,8 @@ let build_doc_index ctx : Ir.doc_index =
               (fun (lb : Ast.let_binding) -> lb.ldoc)
               (List.filter let_is_typed_const ctx.let_bindings);
     Ir.di_compartments =
-      collect (fun (c : Ast.compartment_decl) -> c.cname) (fun c -> c.cdoc) ctx.comp_decls;
+      collect (fun (c : Ast.compartment_decl) -> c.cname) (fun c -> c.cdoc) ctx.comp_decls
+      @ collect (fun (dc : Ast.derived_compartment_decl) -> dc.dcname) (fun dc -> dc.dcdoc) ctx.derived_decls;
     Ir.di_transitions =
       collect (fun (t : Ast.transition_decl) -> t.trname) (fun t -> t.trdoc) ctx.orig_transitions;
     Ir.di_observations =
@@ -10791,7 +11171,16 @@ let expand_init ctx ~(comps : Ir.compartment list) =
          ~loc:(diag_loc_of_ast_ctx ctx lloc) l None
      | IVLaw (_, Some _, _) -> () (* refused whole, E343, by [spec_of] *)
      | IVExpr _ -> ());
-    if ie.ibindings = [] then begin
+    if Hashtbl.mem ctx.derived_tbl ie.icomp then begin
+      Diagnostics.error ctx.diags ~code:"E426"
+        ~loc:(diag_loc_of_ast_ctx ctx ie.iloc)
+        ~message:(Printf.sprintf
+          "initial condition cannot assign to derived compartment '%s'" ie.icomp)
+        ~hint:(Printf.sprintf
+          "'%s' is determined algebraically by its `: derived = ...` formula; remove its `init` entry"
+          ie.icomp)
+        ()
+    end else if ie.ibindings = [] then begin
       (* Positional or bare form *)
       let concrete_name =
         if ie.iindices = [] then ie.icomp
@@ -12214,9 +12603,20 @@ let expand_time_function_one ctx fname (env : (string * string) list)
     without an equation is refused after expansion by `Validate.validate`
     (E509). *)
 let expand_ode_equations ctx : Ir.ode_equation list =
-  List.map (fun (od : ode_decl) ->
-    let deriv = normalize_expr (resolve_expr ctx [] od.oderiv) in
-    { Ir.compartment = od.ocomp; Ir.derivative = deriv }
+  List.filter_map (fun (od : ode_decl) ->
+    if Hashtbl.mem ctx.derived_tbl od.ocomp then begin
+      Diagnostics.error ctx.diags ~code:"E426"
+        ~loc:(diag_loc_of_ast_ctx ctx od.odspan)
+        ~message:(Printf.sprintf
+          "`ode {}` cannot declare an equation for derived compartment '%s'" od.ocomp)
+        ~hint:(Printf.sprintf
+          "'%s' is defined algebraically by `: derived = ...` and is not integrated as an ODE state"
+          od.ocomp)
+        ();
+      None
+    end else
+      let deriv = normalize_expr (resolve_expr ctx [] od.oderiv) in
+      Some { Ir.compartment = od.ocomp; Ir.derivative = deriv }
   ) ctx.ode_decls
 
 (* Returns the expanded forcings and, alongside, an assoc list mapping each
@@ -12556,6 +12956,16 @@ let resolve_action_target ctx ~name ~loc ~verb env comp idxs =
     | Some bound when Hashtbl.mem ctx.comp_tbl bound -> bound
     | _ -> comp
   in
+  if Hashtbl.mem ctx.derived_tbl base then begin
+    Diagnostics.error ctx.diags ~code:"E426" ~loc
+      ~message:(Printf.sprintf
+        "intervention '%s' cannot %s derived compartment '%s'" name verb base)
+      ~hint:(Printf.sprintf
+        "'%s' is defined algebraically and holds no independent state; mutate a simulated compartment instead"
+        base)
+      ();
+    None
+  end else
   if refuse_hyper_action_target ctx ~loc ~name ~what:verb base then None else
   match residence_of ctx base with
   | Some r when is_residence_ref r idxs ->
@@ -12834,6 +13244,86 @@ let resolve_intervention_action ctx env ~name ~family ~loc ~binders (action : ac
       | None, Some ce -> Some (TCount ce)
       | _             -> None   (* absent or both: E261 above *)
     in
+    let derived_endpoint_name key =
+      match List.assoc_opt key kwargs with
+      | Some (EIdent (n, _)) when Hashtbl.mem ctx.derived_tbl n -> Some n
+      | _ -> None
+    in
+    let derived_from = derived_endpoint_name "from" in
+    let derived_to = derived_endpoint_name "to" in
+    (match derived_from with
+     | Some dname ->
+       Diagnostics.error ctx.diags ~code:"E426" ~loc
+         ~message:(Printf.sprintf
+           "intervention '%s': transfer cannot use derived compartment '%s' as `from =`"
+           name dname)
+         ~hint:"derived compartments cannot be transfer sources in v1; transfer out of a simulated compartment instead"
+         ();
+       []
+     | None ->
+       (match derived_to with
+        | Some dname ->
+          (* Transfer into a scalar derived compartment: drain each source cell
+             (or stage group) with `dst = None` after verifying affine
+             stoichiometric consistency (`a_s = -1` for every source cell `s`). *)
+          (match endpoint_of "from", amount with
+           | Some s_ep, Some amt ->
+             if binders <> [] && List.length s_ep.ep_cells > 1 then begin
+               Diagnostics.error ctx.diags ~code:"E239" ~loc
+                 ~message:(Printf.sprintf
+                   "intervention family '%s[%s]' expands to one instance per stratum, \
+                    but its transfer endpoint '%s' is bare and fans out over all %d \
+                    cells — every instance would move the same individuals again"
+                   family (String.concat ", " binders) s_ep.ep_base
+                   (List.length s_ep.ep_cells))
+                 ~hint:(Printf.sprintf
+                   "index the source with the family's binder (e.g. `from = %s[%s], to = %s`), \
+                    or drop the `[%s]` binder to fan out once"
+                   s_ep.ep_base (List.hd binders) dname (String.concat ", " binders))
+                 ();
+               []
+             end else
+             (match amt with
+              | TCount _ when List.length s_ep.ep_cells > 1 ->
+                Diagnostics.error ctx.diags ~code:"E238" ~loc
+                  ~message:(Printf.sprintf
+                    "intervention '%s': `count` on a bare stratified transfer is \
+                     ambiguous — '%s' is stratified by [%s], so this would move \
+                     %d × count individuals in total, one count out of each cell"
+                    name s_ep.ep_base (String.concat ", " s_ep.ep_dims)
+                    (List.length s_ep.ep_cells))
+                  ~hint:"use `fraction =` (scale-free, expands per stratum), or \
+                         index the transfer so each instance names one cell"
+                  ();
+                []
+              | TFraction _ | TCount _ ->
+                let amount_ir = match amt with
+                  | TFraction fe -> `Fraction (resolve_expr ctx env fe)
+                  | TCount ce    -> `Count (resolve_expr ctx env ce)
+                in
+                List.filter_map (fun src_cells ->
+                  List.iter (fun s ->
+                    check_derived_stoich_consistency ctx ~loc
+                      ~site_label:(Printf.sprintf "intervention '%s'" name)
+                      ~derived_name:dname ~expected_delta:1 ~compiled_stoich:[(s, -1)]
+                  ) src_cells;
+                  match src_cells, amount_ir with
+                  | [], _ -> None
+                  | [ src ], `Fraction fraction ->
+                    Some (Ir.FractionTransfer { Ir.src; Ir.dst = None; Ir.fraction; Ir.fraction_grad = [] })
+                  | [ src ], `Count count ->
+                    Some (Ir.AbsoluteTransfer { Ir.src; Ir.dst = None; Ir.count })
+                  | stages, `Fraction fraction ->
+                    Some (Ir.GroupedTransfer
+                      { Ir.pairs = List.map (fun s -> (s, None)) stages;
+                        Ir.amount = Ir.GroupedFraction { fraction; fraction_grad = [] } })
+                  | stages, `Count count ->
+                    Some (Ir.GroupedTransfer
+                      { Ir.pairs = List.map (fun s -> (s, None)) stages;
+                        Ir.amount = Ir.GroupedCount { count } })
+                ) s_ep.ep_cells)
+           | _ -> [])
+        | None ->
     (match endpoint_of "from", endpoint_of "to", amount with
      | Some s_ep, Some d_ep, Some amt ->
        (* Pair only when both endpoints carry the same declared dimensions.
@@ -12998,18 +13488,20 @@ let resolve_intervention_action ctx env ~name ~family ~loc ~binders (action : ac
            List.map (fun pair ->
              match lower_pair pair, amount with
              | `Plain (src, dst), `Fraction fraction ->
-               Ir.FractionTransfer { Ir.src; Ir.dst; Ir.fraction; Ir.fraction_grad = [] }
+               Ir.FractionTransfer { Ir.src; Ir.dst = Some dst; Ir.fraction; Ir.fraction_grad = [] }
              | `Plain (src, dst), `Count count ->
-               Ir.AbsoluteTransfer { Ir.src; Ir.dst; Ir.count }
+               Ir.AbsoluteTransfer { Ir.src; Ir.dst = Some dst; Ir.count }
              | `Grouped pairs, `Fraction fraction ->
                Ir.GroupedTransfer
-                 { Ir.pairs;
+                 { Ir.pairs = List.map (fun (s, d) -> (s, Some d)) pairs;
                    Ir.amount = Ir.GroupedFraction { fraction; fraction_grad = [] } }
              | `Grouped pairs, `Count count ->
-               Ir.GroupedTransfer { Ir.pairs; Ir.amount = Ir.GroupedCount { count } })
+               Ir.GroupedTransfer
+                 { Ir.pairs = List.map (fun (s, d) -> (s, Some d)) pairs;
+                   Ir.amount = Ir.GroupedCount { count } })
              pairs
        end
-     | _ -> [])
+     | _ -> [])))
   | ASet (comp, idxs, expr) ->
     (match resolve_action_target ctx ~name ~loc ~verb:"sets" env comp idxs with
      | None -> []
@@ -15206,7 +15698,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
            must inline the let body via the canonical resolver, not fall
            through to `CumulativeFlow "I_total"` — that name is neither a
            transition nor a compartment, so it would E507. *)
-        if Hashtbl.mem ctx.let_tbl name then
+        if Hashtbl.mem ctx.let_tbl name || Hashtbl.mem ctx.derived_tbl name then
           derived e
         else if Hashtbl.mem ctx.expanded_comp_tbl name then
           Ir.CurrentPop name
@@ -15241,7 +15733,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
            let_tbl is keyed by base name; without this check an indexed let
            ref falls through to `CumulativeFlow` and E507s as if it named a
            transition. *)
-        if Hashtbl.mem ctx.let_tbl name then
+        if Hashtbl.mem ctx.let_tbl name || Hashtbl.mem ctx.derived_tbl name then
           derived e
         else if Hashtbl.mem ctx.expanded_comp_tbl concrete then
           Ir.CurrentPop concrete
@@ -15698,6 +16190,12 @@ let classify_quantity_body ctx env
         "cannot combine compartment '%s' with reduced scalar quantities; a \
          per-instant state value and a whole-trajectory scalar have different \
          shapes" name)
+    else if Hashtbl.mem ctx.derived_tbl name then
+      err ~hint:series_mix_hint
+        (Printf.sprintf
+        "cannot combine derived compartment '%s' with reduced scalar quantities; a \
+         per-instant state value and a whole-trajectory scalar have different \
+         shapes" name)
     else if Hashtbl.mem ctx.let_tbl name then
       err ~hint:series_mix_hint
         (Printf.sprintf
@@ -15969,6 +16467,8 @@ let expand_quantities ctx =
     let collision =
       if Hashtbl.mem ctx.comp_tbl name || Hashtbl.mem ctx.expanded_comp_tbl name
       then Some "compartment"
+      else if Hashtbl.mem ctx.derived_tbl name
+      then Some "derived compartment"
       else if Hashtbl.mem ctx.scalar_param_tbl name
               || is_expanded_indexed_param_name ctx name
               || is_indexed_param ctx name
@@ -16166,11 +16666,11 @@ let rec collect_param_refs known_params acc = function
     reported cycle starts at the binding the user wrote first and the message
     is deterministic. *)
 let check_let_cycles ctx =
-  let is_let n = Hashtbl.mem ctx.let_tbl n in
+  let is_def n = Hashtbl.mem ctx.let_tbl n || Hashtbl.mem ctx.derived_tbl n in
   let rec refs acc (e : expr) = match e with
     | EConst _ | EUnit _   -> acc
-    | EIdent (n, _)        -> if is_let n then n :: acc else acc
-    | EIndex (n, _, _)     -> if is_let n then n :: acc else acc
+    | EIdent (n, _)        -> if is_def n then n :: acc else acc
+    | EIndex (n, _, _)     -> if is_def n then n :: acc else acc
     | EBinOp (_, l, r)     -> refs (refs acc l) r
     | EUnOp (_, e)         -> refs acc e
     | (ESum (_, _, _, b, _) | ESumStages (_, _, b, _)) -> refs acc b
@@ -16184,8 +16684,17 @@ let check_let_cycles ctx =
   List.iter (fun (lb : let_binding) ->
     Hashtbl.replace adj lb.lname (List.sort_uniq compare (refs [] lb.lbody))
   ) ctx.let_bindings;
+  List.iter (fun (dc : derived_compartment_decl) ->
+    Hashtbl.replace adj dc.dcname (List.sort_uniq compare (refs [] dc.dcexpr))
+  ) ctx.derived_decls;
   let visited  = Hashtbl.create 16 in
   let on_stack = Hashtbl.create 16 in
+  let def_loc n =
+    if Hashtbl.mem ctx.derived_tbl n then derived_loc ctx n else let_loc ctx n
+  in
+  let def_kind n =
+    if Hashtbl.mem ctx.derived_tbl n then "derived compartment" else "let binding"
+  in
   let rec dfs node path =
     if Hashtbl.mem on_stack node then begin
       (* [path] is innermost-first; the cycle is its prefix back to [node],
@@ -16200,7 +16709,9 @@ let check_let_cycles ctx =
       let rendered = String.concat " -> " (cycle @ [node]) in
       let message =
         if List.length cycle <= 1 then
-          Printf.sprintf "let binding '%s' is defined in terms of itself" node
+          Printf.sprintf "%s '%s' is defined in terms of itself" (def_kind node) node
+        else if List.exists (Hashtbl.mem ctx.derived_tbl) cycle then
+          Printf.sprintf "derived compartment definition cycle: %s" rendered
         else
           Printf.sprintf
             "let bindings form a definition cycle: %s" rendered
@@ -16208,12 +16719,12 @@ let check_let_cycles ctx =
       (* Located at [node], the binding at which the walk closed the cycle,
          the first name of the rendered cycle. *)
       Diagnostics.error ctx.diags
-        ~code:"E201" ~loc:(let_loc ctx node)
+        ~code:"E201" ~loc:(def_loc node)
         ~message
         ~detail:(Printf.sprintf "cycle: %s" rendered)
-        ~hint:"a `let` is inlined at its use site, so it may not reference \
+        ~hint:"a `let` or derived compartment is evaluated algebraically, so it may not reference \
                itself — directly or through another binding. Break the cycle, \
-               or make the recurrence explicit as a compartment with an ODE."
+               or make the recurrence explicit as a simulated compartment with an ODE."
         ()
     end
     else if not (Hashtbl.mem visited node) then begin
@@ -16224,7 +16735,8 @@ let check_let_cycles ctx =
       Hashtbl.add visited node ()
     end
   in
-  List.iter (fun (lb : let_binding) -> dfs lb.lname []) ctx.let_bindings
+  List.iter (fun (lb : let_binding) -> dfs lb.lname []) ctx.let_bindings;
+  List.iter (fun (dc : derived_compartment_decl) -> dfs dc.dcname []) ctx.derived_decls
 
 (** Reports E236 for a parameter whose prior refers to itself, directly or
     through the priors of other parameters. An edge is a parameter named in a
@@ -16765,6 +17277,12 @@ let check_surface_time_typing ctx =
           ~context:(Printf.sprintf "noise driver '%s'" nd.ndname) e)
       nd.ndargs
   ) ctx.noise_decls;
+
+  (* ── derived compartments ───────────────────────────────────────────── *)
+  List.iter (fun (dc : derived_compartment_decl) ->
+    walk ~loc:(diag_loc_of_ast_ctx ctx dc.dcloc)
+      ~context:(Printf.sprintf "derived compartment '%s'" dc.dcname) dc.dcexpr
+  ) ctx.derived_decls;
 
   (* ── balance ────────────────────────────────────────────────────────── *)
   (match ctx.balance_decl with
@@ -19030,6 +19548,7 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
   let resolved_tables = expand_tables ctx in
   build_table_index ctx resolved_tables;
   let expanded_comps = expand_compartments ctx in
+  let derived_compartments = expand_derived_compartments ctx in
   let expanded_noise_processes = expand_noise_processes ctx resolved_tables in
   let (expanded_trs, filtered_n) = expand_transitions_counted ctx in
   lint_l401 ctx expanded_trs;
@@ -19053,10 +19572,22 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
   let balance =
     match ctx.balance_decl with
     | None -> None
-    | Some bd -> Some {
-        Ir.balance_target = bd.bcomp;
-        Ir.balance_expr   = resolve_expr ctx [] bd.bexpr;
-      }
+    | Some bd ->
+      if Hashtbl.mem ctx.derived_tbl bd.bcomp then begin
+        Diagnostics.error ctx.diags ~code:"E426"
+          ~loc:(diag_loc_of_ast_ctx ctx bd.bspan)
+          ~message:(Printf.sprintf
+            "`balance {}` cannot target derived compartment '%s'" bd.bcomp)
+          ~hint:(Printf.sprintf
+            "'%s' is already defined algebraically by `: derived = ...` and holds no stored state; remove the `balance {}` block"
+            bd.bcomp)
+          ();
+        None
+      end else
+        Some {
+          Ir.balance_target = bd.bcomp;
+          Ir.balance_expr   = resolve_expr ctx [] bd.bexpr;
+        }
   in
   let presets = expand_scenarios ctx in
   let simulation = expand_simulate ctx in
@@ -19091,6 +19622,7 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
     Ir.origin             = ctx.origin;
     Ir.origin_rata_die;
     Ir.compartments       = expanded_comps;
+    Ir.derived_compartments;
     Ir.transitions        = expanded_trs;
     Ir.noise_processes    = expanded_noise_processes;
     Ir.ode_equations;

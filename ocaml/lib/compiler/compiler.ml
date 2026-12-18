@@ -410,6 +410,7 @@ let diagnose_validate_error ctx (err : Validate.error) : Diagnostics.diagnostic 
     | Validate.InInit         c -> comp_loc c
     | Validate.InQuantity     q -> Expander.quantity_loc ctx q
     | Validate.InNoiseDriver  n -> Expander.noise_loc ctx n
+    | Validate.InDerivedCompartment n -> Expander.derived_loc ctx n
   in
   let (code, message, hint, loc) = match err with
     | DuplicateCompartment s ->
@@ -495,6 +496,7 @@ let diagnose_validate_error ctx (err : Validate.error) : Diagnostics.diagnostic 
         | Validate.InInit         c -> Printf.sprintf "the initial value of '%s'" c
         | Validate.InQuantity     q -> Printf.sprintf "quantity '%s'" q
         | Validate.InNoiseDriver  n -> Printf.sprintf "noise driver '%s'" n
+        | Validate.InDerivedCompartment n -> Printf.sprintf "derived compartment '%s'" n
       in
       let value =
         if Float.is_nan v then "NaN"
@@ -674,6 +676,7 @@ let run_dimcheck_full (d : compile_detail)
       | Some (Dimcheck.SForcing f)     -> Expander.forcing_loc     d.ctx f
       | Some (Dimcheck.STable t)       -> Expander.table_loc       d.ctx t
       | Some (Dimcheck.SBalance _)     -> Expander.balance_loc     d.ctx
+      | Some (Dimcheck.SDerivedCompartment c) -> Expander.derived_loc d.ctx c
       | Some (Dimcheck.SNoiseDriver n) -> Expander.noise_loc       d.ctx n
       | Some (Dimcheck.SReparam r)     -> Expander.reparam_loc     d.ctx r
       | Some (Dimcheck.SBinding _) | None -> Diagnostics.no_loc

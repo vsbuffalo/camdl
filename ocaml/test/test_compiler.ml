@@ -2088,7 +2088,7 @@ let test_intervention_expansion () =
     (match List.hd iv.Ir.actions with
      | Ir.FractionTransfer ft ->
        Alcotest.(check string) "src=S" "S" ft.Ir.src;
-       Alcotest.(check string) "dst=V" "V" ft.Ir.dst
+       Alcotest.(check (option string)) "dst=V" (Some "V") ft.Ir.dst
      | _ -> Alcotest.fail "expected FractionTransfer action")
 
 (* gh#49: `transfer(count = N, ...)` was rejected by the parser even
@@ -2131,7 +2131,7 @@ let test_intervention_transfer_count_kwarg () =
     (match List.hd iv.Ir.actions with
      | Ir.AbsoluteTransfer at ->
        Alcotest.(check string) "src=S" "S" at.Ir.src;
-       Alcotest.(check string) "dst=V" "V" at.Ir.dst
+       Alcotest.(check (option string)) "dst=V" (Some "V") at.Ir.dst
      | Ir.FractionTransfer _ ->
        Alcotest.fail "got FractionTransfer; expected AbsoluteTransfer \
                       (count kwarg should not produce fraction-flavoured IR)"
@@ -2714,8 +2714,8 @@ let strat_transfer_model ?(dims = "age = [child, adult]")
 let transfer_pairs (m : Ir.model) name =
   let iv = List.find (fun (i : Ir.intervention) -> i.Ir.name = name) m.Ir.interventions in
   List.filter_map (function
-    | Ir.FractionTransfer t -> Some (t.Ir.src, t.Ir.dst)
-    | Ir.AbsoluteTransfer t -> Some (t.Ir.src, t.Ir.dst)
+    | Ir.FractionTransfer t -> Some (t.Ir.src, Option.value ~default:"" t.Ir.dst)
+    | Ir.AbsoluteTransfer t -> Some (t.Ir.src, Option.value ~default:"" t.Ir.dst)
     | Ir.GroupedTransfer _ | Ir.Set _ | Ir.AddAction _ -> None) iv.Ir.actions
 
 let test_bare_stratified_transfer_expands_per_stratum () =
@@ -3224,7 +3224,7 @@ let test_explicitly_indexed_transfer_unchanged () =
   | Ok m ->
     let all = List.concat_map (fun (i : Ir.intervention) ->
       List.filter_map (function
-        | Ir.AbsoluteTransfer t -> Some (t.Ir.src, t.Ir.dst)
+        | Ir.AbsoluteTransfer t -> Some (t.Ir.src, Option.value ~default:"" t.Ir.dst)
         | _ -> None) i.Ir.actions) m.Ir.interventions in
     Alcotest.(check (list (pair string string)))
       "one transfer per indexed instance"
@@ -5261,7 +5261,7 @@ let test_action_grad_emitted_per_smooth_action () =
    | Ir.AddAction { Ir.add_count_grad = [ ("seed", Ir.DEGrad (Ir.Const 1.0)) ]; _ } -> ()
    | _ -> Alcotest.fail "∂seed/∂seed must be the constant 1");
   let ft = d (Ir.FractionTransfer
-                { Ir.src = "S"; Ir.dst = "V";
+                { Ir.src = "S"; Ir.dst = Some "V";
                   Ir.fraction = Ir.BinOp { op = Ir.Mul; left = Ir.Param "cov"; right = Ir.Param "eff" };
                   Ir.fraction_grad = [] }) in
   Alcotest.(check (list string)) "a product fraction differentiates in both factors"
@@ -5275,7 +5275,7 @@ let test_action_grad_emitted_per_smooth_action () =
   let const_add = d (Ir.AddAction { Ir.add_compartment = "I"; Ir.add_count = Ir.Const 10.0;
                                     Ir.add_count_grad = [] }) in
   Alcotest.(check (list string)) "a constant amount emits no gradient" [] (keys const_add);
-  let abs_in = Ir.AbsoluteTransfer { Ir.src = "S"; Ir.dst = "V"; Ir.count = Ir.Param "seed" } in
+  let abs_in = Ir.AbsoluteTransfer { Ir.src = "S"; Ir.dst = Some "V"; Ir.count = Ir.Param "seed" } in
   Alcotest.(check bool) "AbsoluteTransfer is passed through unchanged" true (d abs_in = abs_in)
 
 let test_action_grad_reaches_the_ir () =
@@ -6841,7 +6841,7 @@ let test_polio_age_sia_targets_under5 () =
     (match iv.actions with
      | [ Ir.FractionTransfer { src; dst; _ } ] ->
        Alcotest.(check string) "src is S_under5" "S_under5" src;
-       Alcotest.(check string) "dst is V_under5" "V_under5" dst
+       Alcotest.(check (option string)) "dst is V_under5" (Some "V_under5") dst
      | _ -> Alcotest.fail "expected exactly one FractionTransfer action")
 
 (* ── Layer 4: where p!=q guard filters diagonal importation ─────────────── *)

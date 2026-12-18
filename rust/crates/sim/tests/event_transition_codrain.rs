@@ -55,6 +55,7 @@ const T_END: f64 = 6.0;
 fn codrain_model() -> CompiledModel {
     let model = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "event_transition_codrain".into(),
@@ -95,7 +96,7 @@ fn codrain_model() -> CompiledModel {
             fire: ir::intervention::FireSource::Scheduled(InterventionSchedule::AtTimes(vec![FIRE_TIME])),
             actions: vec![Action::FractionTransfer(FractionTransfer {
                 src: "A".into(),
-                dst: "B".into(),
+                dst: Some("B".into()),
                 fraction: Expr::const_(1.0),
                 fraction_grad: Default::default(),
             })],
@@ -270,6 +271,7 @@ fn codrain_cross_backend_agreement() {
 fn inflow_model() -> CompiledModel {
     let model = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "event_transition_inflow".into(),

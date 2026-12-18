@@ -70,7 +70,9 @@ pub enum InterventionSchedule {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FractionTransfer {
     pub src:      String,
-    pub dst:      String,
+    /// Destination compartment, or `None` when the declared destination is a
+    /// verified derived compartment (draining `src` without a destination slot).
+    pub dst:      Option<String>,
     pub fraction: Expr,
     /// `∂fraction/∂θ` (see the module note above).
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
@@ -80,7 +82,8 @@ pub struct FractionTransfer {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AbsoluteTransfer {
     pub src:   String,
-    pub dst:   String,
+    /// Destination compartment, or `None` for a verified derived destination.
+    pub dst:   Option<String>,
     pub count: Expr,
 }
 
@@ -111,7 +114,7 @@ pub enum GroupedAmount {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "GroupedTransferWire", into = "GroupedTransferWire")]
 pub struct GroupedTransfer {
-    pub pairs:  Vec<(String, String)>,
+    pub pairs:  Vec<(String, Option<String>)>,
     pub amount: GroupedAmount,
 }
 
@@ -135,7 +138,7 @@ impl GroupedTransfer {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GroupedTransferWire {
-    pairs: Vec<(String, String)>,
+    pairs: Vec<(String, Option<String>)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fraction: Option<Expr>,
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
@@ -504,8 +507,8 @@ mod reactive_serde_tests {
                 amount: GroupedAmount::Fraction { fraction, fraction_grad },
             }) => {
                 assert_eq!(pairs, &vec![
-                    ("E_pre_s1".to_string(), "E_sch_s1".to_string()),
-                    ("E_pre_s2".to_string(), "E_sch_s2".to_string()),
+                    ("E_pre_s1".to_string(), Some("E_sch_s1".to_string())),
+                    ("E_pre_s2".to_string(), Some("E_sch_s2".to_string())),
                 ]);
                 assert_eq!(fraction, &Expr::param("cov"));
                 assert_eq!(fraction_grad.get("cov"), Some(&DerivEntry::Grad(Expr::const_(1.0))));
@@ -523,7 +526,7 @@ mod reactive_serde_tests {
 
         // A constant fraction has no gradient, and none is written.
         let plain = Action::GroupedTransfer(GroupedTransfer {
-            pairs: vec![("E_s1".into(), "R".into()), ("E_s2".into(), "R".into())],
+            pairs: vec![("E_s1".into(), Some("R".into())), ("E_s2".into(), Some("R".into()))],
             amount: GroupedAmount::Fraction {
                 fraction: Expr::const_(0.5),
                 fraction_grad: Default::default(),

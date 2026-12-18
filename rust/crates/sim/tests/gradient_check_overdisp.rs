@@ -431,6 +431,7 @@ fn spine_oracle_deterministic_inflow_not_poisson_scored() {
 
     let m = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "det_inflow_spine".into(),

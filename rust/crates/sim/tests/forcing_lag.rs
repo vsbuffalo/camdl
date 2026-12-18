@@ -55,6 +55,7 @@ fn param(name: &str, value: f64) -> Parameter {
 fn model_with_lag(lag: Option<Expr>, params: Vec<Parameter>) -> Model {
     Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "lag_test".into(),

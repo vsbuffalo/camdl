@@ -92,7 +92,7 @@ fn sir_model_at(
         kind: InterventionKind::Scenario,
         actions: vec![Action::FractionTransfer(FractionTransfer {
             src: "S".into(),
-            dst: "V".into(),
+            dst: Some("V".into()),
             fraction: Expr::Const(ConstExpr { value: frac }),
             fraction_grad: Default::default(),
         })],
@@ -103,6 +103,7 @@ fn sir_model_at(
 
     let model = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "sir_splice".into(),

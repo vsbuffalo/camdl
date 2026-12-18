@@ -4356,6 +4356,7 @@ mod tests {
         // SIR model: beta (estimated), gamma (fixed), N0 (fixed)
         let model = Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "test".into(),
@@ -4562,6 +4563,7 @@ mod tests {
         // them, but the simulation isn't run.
         let model = ir::Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "t".into(), version: "0.3".into(), time_unit: "days".into(),
@@ -4665,6 +4667,7 @@ mod tests {
         }];
         let model = ir::Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "t".into(), version: "0.3".into(), time_unit: "days".into(),
@@ -4840,6 +4843,7 @@ mod tests {
         let gamma_no_prior = Parameter { name: "gamma".into(), value: ir::parameter::ParamValue::Estimated { init: None, bounds: Some((0.05, 1.0)), prior: ir::parameter::PriorSpec::Flat }, param_kind: None, param_dim: None };
         let model = ir::Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "t".into(), version: "0.3".into(), time_unit: "days".into(),
@@ -4912,6 +4916,7 @@ mod tests {
     fn model_with_param(p: ir::parameter::Parameter) -> ir::Model {
         ir::Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "t".into(), version: "0.3".into(), time_unit: "days".into(),
@@ -5662,6 +5667,7 @@ dt = 1.0
         };
         let model = ir::Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "t".into(), version: "0.3".into(), time_unit: "days".into(),
@@ -7057,6 +7063,7 @@ dt = 1.0
         // (compute_ode_loglik requires a snapshot at each obs time).
         let m = Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "ode_hole_reset".into(),

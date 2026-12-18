@@ -95,11 +95,14 @@ pub fn effect_action(kind: EffectKind, iv_name: &str, action: &Action, v: f64, t
         }
         Action::FractionTransfer(ft) => eprintln!(
             "{k} '{iv_name}' at t={t:.1}: transfer {} -> {} (frac={:.2})",
-            ft.src, ft.dst, v.clamp(0.0, 1.0)
+            ft.src,
+            ft.dst.as_deref().unwrap_or("<derived>"),
+            v.clamp(0.0, 1.0)
         ),
         Action::AbsoluteTransfer(at) => eprintln!(
             "{k} '{iv_name}' at t={t:.1}: transfer {} -> {} (raw={v:.2})",
-            at.src, at.dst
+            at.src,
+            at.dst.as_deref().unwrap_or("<derived>")
         ),
         Action::GroupedTransfer(g) => {
             let cells = crate::intervention::grouped_pairs_label(g);

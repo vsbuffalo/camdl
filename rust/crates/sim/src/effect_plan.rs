@@ -575,6 +575,7 @@ mod tests {
     fn model(effects: &[(&str, InterventionSchedule, bool)]) -> CompiledModel {
         let m = Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "effect_plan_test".into(),

@@ -798,7 +798,7 @@ mod tests {
         };
         use ir::expr::Expr;
         let frac = Action::FractionTransfer(FractionTransfer {
-            src: "S".into(), dst: "V".into(), fraction: Expr::const_(0.7),
+            src: "S".into(), dst: Some("V".into()), fraction: Expr::const_(0.7),
             fraction_grad: Default::default(),
         });
         let set = Action::Set(SetAction { compartment: "S".into(), value: Expr::const_(0.0), value_grad: Default::default() });

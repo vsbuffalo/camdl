@@ -96,6 +96,7 @@
       "only",          ONLY;
       "real",          REAL;
       "integer",       INTEGER;
+      "derived",       DERIVED;
       "rate",          RATE;
       "probability",   PROBABILITY;
       "positive",      POSITIVE;

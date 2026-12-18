@@ -77,6 +77,7 @@ let empty_model
     origin = None;
     origin_rata_die = None;
     compartments;
+    derived_compartments = [];
     transitions;
     noise_processes = [];
     ode_equations;

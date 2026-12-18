@@ -179,11 +179,11 @@ let referenced_compartments (m : model) : (string, unit) Hashtbl.t =
     List.iter (fun (act : action) ->
       match act with
       | FractionTransfer { src; dst; fraction; _ } ->
-        add src; add dst; add_expr fraction
+        add src; Option.iter add dst; add_expr fraction
       | AbsoluteTransfer { src; dst; count } ->
-        add src; add dst; add_expr count
+        add src; Option.iter add dst; add_expr count
       | GroupedTransfer { pairs; amount } ->
-        List.iter (fun (src, dst) -> add src; add dst) pairs;
+        List.iter (fun (src, dst) -> add src; Option.iter add dst) pairs;
         (match amount with
          | GroupedFraction { fraction; _ } -> add_expr fraction
          | GroupedCount { count } -> add_expr count)
@@ -220,6 +220,10 @@ let referenced_compartments (m : model) : (string, unit) Hashtbl.t =
   (* Model-level shared bindings: a compartment used only in `let N = S+I+R`
      is live. *)
   List.iter (fun (b : binding) -> add_expr b.bexpr) m.bindings;
+
+  (* Derived compartments: compartments/params/forcings read by a derived
+     compartment are live. *)
+  List.iter (fun (dc : derived_compartment) -> add_expr dc.dc_expr) m.derived_compartments;
 
   (* Initial conditions: a compartment is live if it has an init target,
      even if it appears nowhere else. *)

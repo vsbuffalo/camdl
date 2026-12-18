@@ -603,7 +603,7 @@ fn preflight_scheduled_effects(
                          not differentiable in the source compartment, so the forward \
                          sensitivity cannot cross it (gh#275 §1g). Write the transfer as a \
                          fraction of the source, or {}",
-                        noun(iv), iv.name, at.src, at.dst,
+                        noun(iv), iv.name, at.src, at.dst.as_deref().unwrap_or("<derived>"),
                         alt.to_string().replacen("Use", "use", 1)
                     )));
                 }
@@ -914,7 +914,7 @@ mod tests {
         let t0 = m.simulation.t_start;
         m.interventions = vec![event("ageing", vec![t0, 10.5, 20.5], vec![Action::FractionTransfer(
             FractionTransfer {
-                src: "S".into(), dst: "R".into(), fraction: Expr::const_(0.1),
+                src: "S".into(), dst: Some("R".into()), fraction: Expr::const_(0.1),
                 fraction_grad: Default::default(),
             },
         )])];
@@ -942,7 +942,7 @@ mod tests {
         let mut m = base_model();
         m.interventions = vec![event("evacuate", vec![14.0], vec![Action::AbsoluteTransfer(
             ir::intervention::AbsoluteTransfer {
-                src: "I".into(), dst: "R".into(), count: Expr::const_(3.0),
+                src: "I".into(), dst: Some("R".into()), count: Expr::const_(3.0),
             },
         )])];
         let msg = gate_err(m, &["beta"]);
@@ -954,7 +954,7 @@ mod tests {
 
     fn grouped(amount: ir::intervention::GroupedAmount) -> Action {
         Action::GroupedTransfer(ir::intervention::GroupedTransfer {
-            pairs: vec![("E".into(), "R".into()), ("I".into(), "R".into())],
+            pairs: vec![("E".into(), Some("R".into())), ("I".into(), Some("R".into()))],
             amount,
         })
     }
@@ -1112,7 +1112,7 @@ mod tests {
                 cooldown: None,
             }),
             actions: vec![Action::FractionTransfer(FractionTransfer {
-                src: "S".into(), dst: "R".into(), fraction: Expr::const_(0.5),
+                src: "S".into(), dst: Some("R".into()), fraction: Expr::const_(0.5),
                 fraction_grad: Default::default(),
             })],
             kind: InterventionKind::Scenario,

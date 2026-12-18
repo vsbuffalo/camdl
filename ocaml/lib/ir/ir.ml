@@ -686,18 +686,21 @@ type intervention_schedule =
   | Recurring of recurring_schedule
 
 (** [transfer(fraction = f, from = src, to = dst)]: moves the fraction [f] of
-    [src] into [dst]. [fraction_grad] is the derivative of [f] with respect to
-    each parameter, keyed by parameter name: the term the ODE gradient adds to
-    the state sensitivities when the effect fires. It is filled by
-    [Autodiff.differentiate_action], and is empty, and then left out of the
-    JSON, for a constant amount. *)
-type fraction_transfer = { src: string; dst: string; fraction: expr;
+    [src] into [dst]. [dst = None] when the declared destination is a verified
+    derived compartment (draining [src] increases the algebraic residual without
+    a destination state slot). [fraction_grad] is the derivative of [f] with
+    respect to each parameter, keyed by parameter name: the term the ODE
+    gradient adds to the state sensitivities when the effect fires. It is
+    filled by [Autodiff.differentiate_action], and is empty, and then left out
+    of the JSON, for a constant amount. *)
+type fraction_transfer = { src: string; dst: string option; fraction: expr;
                            fraction_grad: (string * deriv_entry) list }
 
 (** [transfer(count = n, from = src, to = dst)]: moves [n] individuals from
-    [src] into [dst]. It carries no gradient: the jump [min(count, source)]
-    is not smooth, so the fit-time gradient gate refuses it. *)
-type absolute_transfer = { src: string; dst: string; count: expr }
+    [src] into [dst] ([dst = None] for a verified derived destination). It
+    carries no gradient: the jump [min(count, source)] is not smooth, so the
+    fit-time gradient gate refuses it. *)
+type absolute_transfer = { src: string; dst: string option; count: expr }
 
 (** Sets a compartment to a value. [value_grad] is the derivative of the value
     with respect to each parameter, as [fraction_grad] is for a transfer. *)
@@ -729,7 +732,7 @@ type grouped_amount =
     the runtime rounds that total once and then divides it among the stages in
     proportion to their occupancy, so the number moved does not depend on how
     many stages there are. *)
-type grouped_transfer = { pairs : (string * string) list;
+type grouped_transfer = { pairs : (string * string option) list;
                           amount : grouped_amount }
 
 (** One change an intervention or event makes to the state when it fires. *)
@@ -1674,6 +1677,17 @@ type reparameterization = {
   rp_second_derivatives : map_second_deriv list;
 }
 
+(** A derived compartment: a conceptual population-valued compartment defined
+    algebraically over simulated state, time, forcings and parameters, occupying
+    no independent simulator state. When parameter-free, [dc_expr] is
+    [BindingRef dc_name] referencing the single authoritative definition in
+    [model.bindings]; when parameter-reading, [dc_expr] holds the lowered
+    expression directly. *)
+type derived_compartment = {
+  dc_name : string;
+  dc_expr : expr;
+}
+
 (** A compiled model: the whole of a [.camdl] file, expanded. *)
 type model = {
   name:               string;
@@ -1683,6 +1697,9 @@ type model = {
   origin:             string option;    (** The calendar date of model time zero, as an ISO 8601 date string. *)
   origin_rata_die:    int option;       (** The proleptic Gregorian day number of [origin], so the runtime need not parse the date. *)
   compartments:       compartment list;
+  derived_compartments: derived_compartment list;
+      (** Conceptual population-valued compartments defined algebraically;
+          never part of independent simulator state. *)
   transitions:        transition list;
   noise_processes:    noise_process list;
       (** Environmental gamma white-noise processes (independent drivers and

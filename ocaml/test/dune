@@ -43,6 +43,11 @@
  (modules test_reparam)
  (libraries compiler ir alcotest))
 
+(test
+ (name test_derived_compartments)
+ (modules test_derived_compartments)
+ (libraries compiler ir alcotest))
+
 ; Staged-residence `via` clause: parser + AST surface (`@`-XOR-`via`, block /
 ; inline forms). Erlang now lowers (Phase 2); only an unsupported law (e.g.
 ; hyper_erlang) still hits the E243 diagnostic.

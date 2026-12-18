@@ -32,6 +32,7 @@ const T_START: f64 = 50.0;
 fn model(t_start: f64, init: Vec<(&str, InitSpec)>) -> Model {
     Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "init_at_t_start".into(),

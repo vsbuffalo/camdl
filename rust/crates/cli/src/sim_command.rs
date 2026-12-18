@@ -569,6 +569,11 @@ fn write_cell(run: &mut Run<Sim>, p: &Planned, ctx: &StoreRun<'_>, lone: bool) -
     if p.spec.run_idx == 0 && !traj.transition_diagnostics.is_empty() {
         crate::write_transition_diagnostics(&traj);
     }
+    if p.spec.run_idx == 0 {
+        for diag in &traj.derived_diagnostics {
+            ctx.out.say(format_args!("warning: {}", diag.format_message()));
+        }
+    }
     declare(run, SimFile::of_outcome(true, traj.reactive_log.is_some()));
     let cols = ctx.sim.run.view.cols(model);
     create(run, &SimFile::Traj).map_err(s)?.write_all(&crate::util::traj_tsv_bytes(&traj, &cols)).map_err(s)?;

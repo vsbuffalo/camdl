@@ -1403,7 +1403,7 @@ mod tests {
     fn transfer(src: &str, dst: &str, fraction: Expr, grad: &[(&str, Expr)]) -> Action {
         Action::FractionTransfer(FractionTransfer {
             src: src.into(),
-            dst: dst.into(),
+            dst: Some(dst.into()),
             fraction,
             fraction_grad: grad.iter().map(|(p, e)| (p.to_string(), DerivEntry::Grad(e.clone()))).collect(),
         })

@@ -1687,6 +1687,10 @@ pub struct ResolvedModel {
     /// `None` otherwise. Evaluated once per run in
     /// [`CompiledModel::resolve_fire_times`] against the run's `params`.
     pub intervention_at_time_exprs: Vec<Option<Vec<ResolvedExpr>>>,
+    /// Resolved expressions for declared derived compartments, in model
+    /// declaration order. Evaluated only at recorded output rows (never in
+    /// simulator stepping loops or particle filters).
+    pub derived_compartments: Vec<ResolvedExpr>,
     /// Flat-bytecode VM for the propensity hot path, built once at
     /// construction from `rates` and `bindings`. `eval_propensities` runs every
     /// rate through it unless `EvalSettings::eval_unresolved` is set; its
@@ -3403,6 +3407,13 @@ impl CompiledModel {
             })
             .collect::<Result<_, SimError>>()?;
 
+        // Resolve derived compartment expressions once for output-row
+        // evaluation (never added to `flat_vm`, so output-only derived
+        // compartments carry zero hot-loop evaluation cost).
+        let derived_compartments: Vec<ResolvedExpr> = model.derived_compartments.iter()
+            .map(|dc| resolve_expr(&dc.expr, &resolve_ctx))
+            .collect::<Result<_, _>>()?;
+
         // Build the flat-bytecode VM once from `rates` and the bindings. A
         // `PerEvalRef` compiles to `Op::PerEval`, which reads the staged
         // per-eval values.
@@ -3469,6 +3480,7 @@ impl CompiledModel {
             intervention_exprs,
             intervention_amount_grads,
             intervention_at_time_exprs,
+            derived_compartments,
             flat_vm,
         };
 
@@ -3527,6 +3539,105 @@ impl CompiledModel {
         } else {
             Vec::new()
         }
+    }
+
+    /// Evaluate all declared derived compartments at one recorded output point
+    /// without rounding or clamping. Returns an empty `Vec` when the model
+    /// declares no derived compartments.
+    pub fn eval_derived_row(
+        &self,
+        int_s: &crate::state::IntState,
+        real_s: &crate::state::RealState,
+        int_float_override: Option<&[f64]>,
+        params: &[f64],
+        t: f64,
+        dt: f64,
+    ) -> Vec<f64> {
+        if self.resolved.derived_compartments.is_empty() {
+            return Vec::new();
+        }
+        let ctx = crate::propensity::EvalCtx {
+            model: self,
+            int_s,
+            real_s,
+            params,
+            t,
+            dt,
+            projected: None,
+            aux: None,
+            int_float_override,
+            per_eval: None,
+        };
+        self.resolved
+            .derived_compartments
+            .iter()
+            .map(|expr| crate::resolved_expr::eval_resolved(expr, &ctx))
+            .collect()
+    }
+
+    /// Build sampled negativity / non-finite diagnostics across all recorded
+    /// output rows of `traj` (assumes `traj.derived_values` is already filled).
+    pub fn build_derived_diagnostics(
+        &self,
+        traj: &crate::state::Trajectory,
+    ) -> Vec<crate::state::DerivedCompartmentDiagnostic> {
+        let n_dc = self.model.derived_compartments.len();
+        if n_dc == 0 || traj.derived_values.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (dc_idx, dc) in self.model.derived_compartments.iter().enumerate() {
+            let mut first: Option<(f64, f64)> = None;
+            let mut min_finite: Option<f64> = None;
+            let mut negative_count = 0usize;
+            let mut nonfinite_count = 0usize;
+            for (snap, row) in traj.snapshots.iter().zip(&traj.derived_values) {
+                let v = row[dc_idx];
+                if !v.is_finite() {
+                    nonfinite_count += 1;
+                    first.get_or_insert((snap.t, v));
+                } else if v < 0.0 {
+                    negative_count += 1;
+                    first.get_or_insert((snap.t, v));
+                    min_finite = Some(match min_finite {
+                        Some(m) => m.min(v),
+                        None => v,
+                    });
+                }
+            }
+            if let Some((first_time, first_value)) = first {
+                out.push(crate::state::DerivedCompartmentDiagnostic {
+                    name: dc.name.clone(),
+                    first_time,
+                    first_value,
+                    min_finite_value: min_finite,
+                    negative_count,
+                    nonfinite_count,
+                });
+            }
+        }
+        out
+    }
+
+    /// Populate `traj.derived_values` and `traj.derived_diagnostics` across
+    /// every recorded snapshot in `traj` (for discrete-state backends whose
+    /// `Snapshot` already carries exact state). No-op when the model declares
+    /// no derived compartments.
+    pub fn populate_derived_for_trajectory(
+        &self,
+        traj: &mut crate::state::Trajectory,
+        params: &[f64],
+        dt: f64,
+    ) {
+        if self.resolved.derived_compartments.is_empty() {
+            return;
+        }
+        traj.derived_values = traj
+            .snapshots
+            .iter()
+            .map(|snap| self.eval_derived_row(&snap.int_state, &snap.real_state, None, params, snap.t, dt))
+            .collect();
+        traj.derived_diagnostics = self.build_derived_diagnostics(traj);
     }
 
     /// Names of all declared `JointGamma` correlated noise processes in this model.
@@ -4494,6 +4605,7 @@ mod tests {
             bindings: vec![],
             per_eval_bindings: vec![],
             initial_conditions: InitialConditions::constants([("S".into(), 10.0)]),
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             output: OutputConfig {
@@ -4622,7 +4734,7 @@ mod tests {
             }),
             actions: vec![Action::FractionTransfer(FractionTransfer {
                 src: "S".into(),
-                dst: "R".into(),
+                dst: Some("R".into()),
                 fraction: Expr::const_(0.7),
                 fraction_grad: Default::default(),
             })],

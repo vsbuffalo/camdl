@@ -214,6 +214,7 @@ type subject = Dim_sites.subject =
   | SForcing     of string
   | STable       of string
   | SBalance     of string
+  | SDerivedCompartment of string
   | SNoiseDriver of string
   | SReparam     of string
 
@@ -1142,7 +1143,7 @@ let as_written (sources : (string, transition_source) Hashtbl.t) (s : Dim_sites.
      | None -> s)
   | Some (SOde _ | SObservation _ | SBinding _ | SContrast _ | SInit _ | SParameter _
          | SQuantity _ | SIntervention _ | SLet _ | SForcing _ | STable _ | SBalance _
-         | SNoiseDriver _ | SReparam _)
+         | SDerivedCompartment _ | SNoiseDriver _ | SReparam _)
   | None -> s
 
 let check_model_exn ?prior_args ~constant_dims ~table_dims ~typed_lets ~defines

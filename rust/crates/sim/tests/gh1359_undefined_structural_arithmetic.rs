@@ -37,6 +37,7 @@ fn model_with(kind: TimeFuncKind) -> Model {
 /// One compartment, one forcing `f`, one fixed parameter `v` with value `v`.
 fn model_with_v(kind: TimeFuncKind, v: f64) -> Model {
     Model {
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "gh1359".into(),

@@ -70,14 +70,16 @@ let show_amount = function
   | Ir.Param p -> p
   | _ -> "<expr>"
 
+let show_dst = function Some d -> d | None -> "<derived>"
+
 let show_pairs pairs =
-  String.concat ", " (List.map (fun (s, d) -> s ^ ">" ^ d) pairs)
+  String.concat ", " (List.map (fun (s, d) -> s ^ ">" ^ show_dst d) pairs)
 
 let show_action : Ir.action -> string = function
   | Ir.FractionTransfer { src; dst; fraction; _ } ->
-    Printf.sprintf "fraction %s [%s>%s]" (show_amount fraction) src dst
+    Printf.sprintf "fraction %s [%s>%s]" (show_amount fraction) src (show_dst dst)
   | Ir.AbsoluteTransfer { src; dst; count } ->
-    Printf.sprintf "count %s [%s>%s]" (show_amount count) src dst
+    Printf.sprintf "count %s [%s>%s]" (show_amount count) src (show_dst dst)
   | Ir.GroupedTransfer { pairs; amount = Ir.GroupedFraction { fraction; _ } } ->
     Printf.sprintf "grouped fraction %s [%s]" (show_amount fraction) (show_pairs pairs)
   | Ir.GroupedTransfer { pairs; amount = Ir.GroupedCount { count } } ->
@@ -144,7 +146,8 @@ let flat_src ?(stages = 3) effects =
 let e_stages age = List.map (fun s -> Printf.sprintf "E_%s_%s" age s) [ "s1"; "s2"; "s3" ]
 
 let grouped ?(kind = "fraction") amount pairs =
-  Printf.sprintf "grouped %s %s [%s]" kind amount (show_pairs pairs)
+  Printf.sprintf "grouped %s %s [%s]" kind amount
+    (show_pairs (List.map (fun (s, d) -> (s, Some d)) pairs))
 
 (* ── Residence mapping ───────────────────────────────────────────────────── *)
 

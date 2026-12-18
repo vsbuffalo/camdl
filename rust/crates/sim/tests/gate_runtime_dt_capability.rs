@@ -86,6 +86,7 @@ fn dt_hidden_in_binding_requires_runtime_dt() {
     // `Expr::Dt`, the shape the binding hoister produces for `let dtf = dt`.
     let m = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "hoisted_dt".into(),

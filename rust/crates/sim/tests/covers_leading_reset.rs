@@ -57,6 +57,7 @@ const T_END: f64 = 10.0;
 fn model() -> Arc<CompiledModel> {
     let m = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "covers_leading_reset".into(),

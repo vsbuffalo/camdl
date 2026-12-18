@@ -27,6 +27,7 @@ use sim::compiled_model::CompiledModel;
 fn model_with_forcing(kind: TimeFuncKind) -> Model {
     Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "structural".into(),

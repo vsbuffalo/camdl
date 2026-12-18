@@ -581,12 +581,16 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
             match action {
                 Action::FractionTransfer(ft) => {
                     check_target(&ft.src, &mut errors);
-                    check_target(&ft.dst, &mut errors);
+                    if let Some(d) = &ft.dst {
+                        check_target(d, &mut errors);
+                    }
                     check_expr(&ft.fraction, &ctx, false, &mut errors);
                 }
                 Action::AbsoluteTransfer(at) => {
                     check_target(&at.src, &mut errors);
-                    check_target(&at.dst, &mut errors);
+                    if let Some(d) = &at.dst {
+                        check_target(d, &mut errors);
+                    }
                     check_expr(&at.count, &ctx, false, &mut errors);
                 }
                 Action::GroupedTransfer(gt) => {
@@ -598,7 +602,9 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
                     };
                     for (src, dst) in &gt.pairs {
                         check_target(src, &mut errors);
-                        check_target(dst, &mut errors);
+                        if let Some(d) = dst {
+                            check_target(d, &mut errors);
+                        }
                     }
                     if gt.pairs.len() < 2 {
                         malformed(
@@ -613,7 +619,11 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
                             &mut errors,
                         );
                     }
-                    let cells = || gt.pairs.iter().flat_map(|(s, d)| [s.as_str(), d.as_str()]);
+                    let cells = || {
+                        gt.pairs.iter().flat_map(|(s, d)| {
+                            std::iter::once(s.as_str()).chain(d.as_deref())
+                        })
+                    };
                     if cells().any(|c| real_comps.contains(c))
                         && cells().any(|c| int_comps.contains(c))
                     {
@@ -631,6 +641,15 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
                 }
             }
         }
+    }
+
+    // ── Derived compartment checks ────────────────────────────────────────────
+    let mut seen_derived: HashSet<&str> = HashSet::new();
+    for dc in &model.derived_compartments {
+        if comp_names.contains(dc.name.as_str()) || !seen_derived.insert(dc.name.as_str()) {
+            errors.push(ValidationError::DuplicateCompartment(dc.name.clone()));
+        }
+        check_expr(&dc.expr, &ctx, false, &mut errors);
     }
 
     // ── Balance constraint target check ────────────────────────────────────────
@@ -1093,6 +1112,9 @@ fn check_misplaced_forcing_basis(model: &Model, errors: &mut Vec<ValidationError
     }
     if let Some(b) = &model.balance {
         sites.push(&b.expr);
+    }
+    for dc in &model.derived_compartments {
+        sites.push(&dc.expr);
     }
     for (_, spec) in &model.initial_conditions {
         sites.extend(spec.exprs());
@@ -2061,7 +2083,7 @@ mod tests {
             fire: crate::intervention::FireSource::Scheduled(InterventionSchedule::AtTimes(vec![1.0])),
             actions: vec![Action::FractionTransfer(FractionTransfer {
                 src: "S".into(),         // declared
-                dst: "Nowhere".into(),   // not declared
+                dst: Some("Nowhere".into()),   // not declared
                 fraction: Expr::const_(0.1),
                 fraction_grad: Default::default(),
             })],
@@ -2089,7 +2111,7 @@ mod tests {
                 base_name: None,
                 fire: crate::intervention::FireSource::Scheduled(InterventionSchedule::AtTimes(vec![1.0])),
                 actions: vec![Action::GroupedTransfer(GroupedTransfer {
-                    pairs: pairs.iter().map(|(s, d)| ((*s).to_string(), (*d).to_string())).collect(),
+                    pairs: pairs.iter().map(|(s, d)| ((*s).to_string(), Some((*d).to_string()))).collect(),
                     amount: GroupedAmount::Fraction {
                         fraction: Expr::const_(0.1),
                         fraction_grad: Default::default(),

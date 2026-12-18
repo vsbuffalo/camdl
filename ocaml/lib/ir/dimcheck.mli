@@ -57,6 +57,7 @@ type subject = Dim_sites.subject =
   | SForcing     of string   (** A forcing, by expanded name, for its arguments. *)
   | STable       of string   (** A table, for its inline cells. *)
   | SBalance     of string   (** The balance expression, by its target compartment. *)
+  | SDerivedCompartment of string (** A derived compartment's defining expression, by name. *)
   | SNoiseDriver of string   (** A shared noise driver, by expanded name. *)
   | SReparam     of string   (** A reparameterization block, by map name. *)
 

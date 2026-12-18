@@ -425,6 +425,7 @@ mod tests {
     fn minimal_model() -> ir::Model {
         ir::Model {
             constants: vec![],
+            derived_compartments: vec![],
             reparameterizations: vec![],
             ic_grad: Default::default(),
             name: "t".into(),

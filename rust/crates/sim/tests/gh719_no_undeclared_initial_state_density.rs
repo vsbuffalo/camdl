@@ -63,6 +63,7 @@ fn count_ivp_model() -> CompiledModel {
 
     let model = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "gh719_count_ivp".into(),

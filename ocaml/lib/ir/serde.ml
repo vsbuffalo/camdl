@@ -1026,23 +1026,31 @@ let intervention_schedule_of_json j =
   )
   | _ -> fail "intervention_schedule must be a single-key object"
 
+let opt_dst_to_json = function
+  | Some d -> str d
+  | None -> null
+
+let opt_dst_of_json = function
+  | `Null -> None
+  | j -> Some (as_string j)
+
 let action_to_json (a : action) : Yojson.Safe.t =
   match a with
   | FractionTransfer ft ->
     obj [("fraction_transfer", obj ([
       ("src",      str ft.src);
-      ("dst",      str ft.dst);
+      ("dst",      opt_dst_to_json ft.dst);
       ("fraction", expr_to_json ft.fraction);
     ] @ grad_field "fraction_grad" ft.fraction_grad))]
   | AbsoluteTransfer at_ ->
     obj [("absolute_transfer", obj [
       ("src",   str at_.src);
-      ("dst",   str at_.dst);
+      ("dst",   opt_dst_to_json at_.dst);
       ("count", expr_to_json at_.count);
     ])]
   | GroupedTransfer gt ->
     let pairs =
-      `List (List.map (fun (src, dst) -> `List [ str src; str dst ]) gt.pairs) in
+      `List (List.map (fun (src, dst) -> `List [ str src; opt_dst_to_json dst ]) gt.pairs) in
     obj [("grouped_transfer", obj (("pairs", pairs) ::
       (match gt.amount with
        | GroupedFraction { fraction; fraction_grad } ->
@@ -1067,21 +1075,21 @@ let action_of_json j =
     | "fraction_transfer" ->
       FractionTransfer {
         src           = as_string (member "src" v);
-        dst           = as_string (member "dst" v);
+        dst           = opt_dst_of_json (member "dst" v);
         fraction      = expr_of_json (member "fraction" v);
         fraction_grad = grad_field_of v "fraction_grad";
       }
     | "absolute_transfer" ->
       AbsoluteTransfer {
         src   = as_string (member "src"   v);
-        dst   = as_string (member "dst"   v);
+        dst   = opt_dst_of_json (member "dst" v);
         count = expr_of_json (member "count" v);
       }
     | "grouped_transfer" ->
       let pairs =
         List.map (fun p ->
           match as_list p with
-          | [ src; dst ] -> (as_string src, as_string dst)
+          | [ src; dst ] -> (as_string src, opt_dst_of_json dst)
           | _ -> fail "grouped_transfer: each pair must be [source, destination]")
           (as_list (member "pairs" v)) in
       let amount =
@@ -2385,6 +2393,16 @@ let reparameterization_of_json (j : Yojson.Safe.t) : reparameterization =
                               (as_list (member "jacobian" j));
     rp_second_derivatives = List.map map_second_deriv_of_json (as_list (member "second_derivatives" j)); }
 
+let derived_compartment_to_json (dc : derived_compartment) : Yojson.Safe.t =
+  obj [
+    ("name", str dc.dc_name);
+    ("expr", expr_to_json dc.dc_expr);
+  ]
+
+let derived_compartment_of_json (j : Yojson.Safe.t) : derived_compartment =
+  { dc_name = as_string (member "name" j);
+    dc_expr = expr_of_json (member "expr" j) }
+
 let model_to_json (m : model) : Yojson.Safe.t =
   obj ([
     ("name",               str m.name);
@@ -2394,6 +2412,10 @@ let model_to_json (m : model) : Yojson.Safe.t =
   ] @ (match m.origin with None -> [] | Some s -> [("origin", str s)])
     @ (match m.origin_rata_die with None -> [] | Some n -> [("origin_rata_die", `Int n)]) @ [
     ("compartments",       arr (List.map compartment_to_json m.compartments));
+  ] @ (match m.derived_compartments with
+       | [] -> []
+       | dcs -> [("derived_compartments", arr (List.map derived_compartment_to_json dcs))])
+    @ [
     ("transitions",        arr (List.map transition_to_json m.transitions));
   ] @ (match m.noise_processes with
        | [] -> []
@@ -2453,6 +2475,8 @@ let model_of_json (j : Yojson.Safe.t) : model =
     origin             = (match member_opt "origin" j with Some (`String s) -> Some s | _ -> None);
     origin_rata_die    = (match member_opt "origin_rata_die" j with Some (`Int n) -> Some n | _ -> None);
     compartments       = List.map compartment_of_json      (as_list (member "compartments"   j));
+    derived_compartments = (match member_opt "derived_compartments" j with
+                            | Some (`List v) -> List.map derived_compartment_of_json v | _ -> []);
     transitions        = List.map transition_of_json       (as_list (member "transitions"    j));
     noise_processes    = (match member_opt "noise_processes" j with
                           | Some (`List v) -> List.map noise_process_of_json v | _ -> []);

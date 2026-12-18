@@ -402,6 +402,7 @@ fn zero_rate_model(
 ) -> CompiledModel {
     let m = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: name.into(),
@@ -549,7 +550,7 @@ fn within_dt_pair_transfer_fires_once_per_step_on_grid_and_once_per_time_on_exac
         vec![2.3, 2.4],
         Action::AbsoluteTransfer(AbsoluteTransfer {
             src: "S".into(),
-            dst: "V".into(),
+            dst: Some("V".into()),
             count: Expr::const_(30.0),
         }),
     )]);
@@ -802,7 +803,7 @@ fn coincident_add_and_fraction_drain_event_reads_post_inflow_state() {
                 vec![3.0],
                 Action::FractionTransfer(FractionTransfer {
                     src: "I".into(),
-                    dst: "R".into(),
+                    dst: Some("R".into()),
                     fraction: Expr::const_(0.5),
                     fraction_grad: Default::default(),
                 }),
@@ -837,7 +838,7 @@ fn coincident_add_and_count_drain_event_reads_post_inflow_state() {
                 vec![3.0],
                 Action::AbsoluteTransfer(AbsoluteTransfer {
                     src: "I".into(),
-                    dst: "R".into(),
+                    dst: Some("R".into()),
                     count: Expr::const_(4.0),
                 }),
             ),
@@ -942,7 +943,7 @@ fn drain_event(name: &str, frac: f64) -> Intervention {
         vec![3.0],
         Action::FractionTransfer(FractionTransfer {
             src: "X".into(),
-            dst: "Y".into(),
+            dst: Some("Y".into()),
             fraction: Expr::const_(frac),
             fraction_grad: Default::default(),
         }),
@@ -1047,7 +1048,7 @@ fn count_drain_event(name: &str, count: f64) -> Intervention {
         vec![3.0],
         Action::AbsoluteTransfer(AbsoluteTransfer {
             src: "X".into(),
-            dst: "Y".into(),
+            dst: Some("Y".into()),
             count: Expr::const_(count),
         }),
     )

@@ -618,7 +618,7 @@ let test_action_endpoints_not_rewritten () =
   match iv.Ir.actions with
   | [ Ir.AbsoluteTransfer t ] ->
     Alcotest.(check string) "src untouched" "S" t.Ir.src;
-    Alcotest.(check string) "dst untouched" "R" t.Ir.dst
+    Alcotest.(check (option string)) "dst untouched" (Some "R") t.Ir.dst
   | _ -> Alcotest.fail "expected a single AbsoluteTransfer"
 
 let test_non_hyper_action_operand_untouched () =

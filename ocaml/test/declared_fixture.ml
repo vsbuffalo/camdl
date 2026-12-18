@@ -166,8 +166,8 @@ let model : declared_model =
           dd_levels = [ "north"; "south_west" ] } ];
     dm_compartments =
       [ { cd_text = written; cd_name = "S"; cd_kind = CkInteger; cd_dims = [ "age" ];
-          cd_expands_to = Some [ "S_child"; "S_adult" ] };
-        { cd_text = None; cd_name = "W"; cd_kind = CkReal; cd_dims = []; cd_expands_to = None } ];
+          cd_expands_to = Some [ "S_child"; "S_adult" ]; cd_expr = None };
+        { cd_text = None; cd_name = "W"; cd_kind = CkReal; cd_dims = []; cd_expands_to = None; cd_expr = None } ];
     dm_stratify =
       [ { st_text = written; st_dim = "age"; st_only = None };
         { st_text = written; st_dim = "patch"; st_only = Some [ "S"; "I" ] } ];

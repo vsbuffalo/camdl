@@ -18,6 +18,7 @@ use sim::resolved_expr::{eval_resolved, ResolvedExpr};
 /// One compartment, one forcing `f`, one fixed parameter `v` (= 1).
 fn model_with(kind: TimeFuncKind) -> Model {
     Model {
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "bspline".into(),

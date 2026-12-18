@@ -106,6 +106,7 @@ fn death_model(d_rate_d_n0: Expr) -> Arc<CompiledModel> {
 
     let model = Model {
         constants: vec![],
+        derived_compartments: vec![],
         reparameterizations: vec![],
         ic_grad: Default::default(),
         name: "gh475_death_with_init_law".into(),
