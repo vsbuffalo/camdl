@@ -60,8 +60,10 @@ pub(crate) struct ResolvedProfileConfig {
     pub tables: Vec<(String, std::path::PathBuf)>,
     /// `--dt`, checked against the model's declared step by the one dt rule.
     pub dt: Option<f64>,
-    /// `--sweep`: the focal axes and their values.
+    /// `--sweep`: the focal axes and their values (empty when `--sweep-file` is used).
     pub sweep: Vec<SweepSpec>,
+    /// `--sweep-file`: explicit multi-parameter design TSV (mutually exclusive with `--sweep`).
+    pub sweep_file: Option<std::path::PathBuf>,
     /// `--particles` on an IF2 cell (required there); 0 on an nl-* cell,
     /// which runs no particle filter.
     pub particles: usize,
@@ -183,6 +185,7 @@ pub(crate) fn resolve(
         fit,
         _from_manifest,
         sweep,
+        sweep_file,
         particles,
         iterations,
         n_starts,
@@ -205,15 +208,69 @@ pub(crate) fn resolve(
     let (allow_forcing_extrapolation,) = forcing_extrapolation.into_parts();
     let ProfileGates { backend, allow_nonconverged_source } = gates;
 
-    // Parse the CLI strings into the typed registry entry (the string boundary);
-    // all downstream dispatch reads the typed FitAlgorithm / InferenceBackend.
-    let algo_name = algorithm.as_deref().unwrap_or("if2");
-    let backend_name = backend.as_deref().unwrap_or("chain_binomial");
-    // Refused on any backend, before the registry's own (algorithm, backend)
-    // check, so `--algorithm pmmh --backend ode` gets the same answer.
-    if crate::fit::methods::parse_algorithm(algo_name) == Some(crate::run_meta::FitAlgorithm::Pmmh) {
+    // Refused on any backend (even before reading `--fit`), so
+    // `--algorithm pmmh --backend ode` always gets the same explanation.
+    if algorithm.as_deref().and_then(crate::fit::methods::parse_algorithm)
+        == Some(crate::run_meta::FitAlgorithm::Pmmh)
+    {
         out.fail(format!("error: --algorithm pmmh is not accepted: {PROFILE_NO_PMMH}"));
     }
+
+    // A profile's problem is a stored fit problem: the one a fit file poses,
+    // or a stored fit's. Flags do not pose one.
+    let Some(fit) = fit else {
+        out.fail(
+            "error: a profile is of a fit problem: pass `--fit FIT.toml` (the problem the file poses, \
+             stored as `camdl fit run` stores it) or `--fit @RUN` (a stored fit's). A problem posed \
+             by `--data` and the other flags alone is not accepted yet.",
+        );
+    };
+    let fit = Some(fit);
+
+    // The fit `--fit` names: the file already read, or a stored fit, read
+    // here from the store this profile is stored in. Read before algorithm /
+    // backend selection so an omitted `--algorithm` / `--backend` inherits a
+    // profile-supported `[method]` from the fit config.
+    crate::fit_store::set_reader_root(store_root.to_path_buf());
+    let fit_store = crate::camdl_store::open_existing(store_root);
+    let fit: Option<FitProblem> = fit.as_ref().map(|handle| {
+        fit_file.unwrap_or_else(|| FitProblem::read(&handle.to_string_lossy(), fit_store.as_ref()).unwrap_or_else(|e| {
+            out.fail(format!("error: --fit {}: {e}", handle.display()));
+        }))
+    });
+    let fit_method = fit.as_ref().and_then(|f| f.config.inference.method.as_ref());
+    let fit_profile_method: Option<(&'static str, &'static str)> = fit_method.and_then(|m| {
+        use crate::fit::config_v2::Algorithm;
+        match &m.algorithm {
+            Algorithm::IF2 { .. } => Some(("if2", "chain_binomial")),
+            Algorithm::NlSbplx(_) => Some(("nl-sbplx", "ode")),
+            Algorithm::NlBobyqa(_) => Some(("nl-bobyqa", "ode")),
+            Algorithm::NlLbfgs(_) => Some(("nl-lbfgs", "ode")),
+            Algorithm::PMMH { .. } | Algorithm::PGAS { .. } | Algorithm::Mh { .. } => None,
+        }
+    });
+
+    // Parse the CLI strings (or inherited `--fit` `[method]`) into the typed
+    // registry entry (the string boundary); all downstream dispatch reads the
+    // typed FitAlgorithm / InferenceBackend.
+    let inherited_algo = algorithm.is_none() && fit_profile_method.is_some();
+    let algo_name = algorithm
+        .as_deref()
+        .or_else(|| fit_profile_method.map(|(a, _)| a))
+        .unwrap_or("if2");
+    let inherited_backend = backend.is_none() && algorithm.is_none() && fit_profile_method.is_some();
+    let backend_name = match backend.as_deref() {
+        Some(b) => b,
+        None if algorithm.is_none() => fit_profile_method.map(|(_, b)| b).unwrap_or("chain_binomial"),
+        None => match crate::fit::methods::parse_algorithm(algo_name) {
+            Some(
+                crate::run_meta::FitAlgorithm::NlSbplx
+                | crate::run_meta::FitAlgorithm::NlBobyqa
+                | crate::run_meta::FitAlgorithm::NlLbfgs,
+            ) => "ode",
+            _ => "chain_binomial",
+        },
+    };
     let method = crate::fit::methods::parse_combo(algo_name, backend_name).unwrap_or_else(|msg| {
         out.fail(format!("error: {}", msg));
     });
@@ -262,28 +319,37 @@ pub(crate) fn resolve(
             0
         }
     };
-    // A profile's problem is a stored fit problem: the one a fit file poses,
-    // or a stored fit's. Flags do not pose one.
-    let Some(fit) = fit else {
-        out.fail(
-            "error: a profile is of a fit problem: pass `--fit FIT.toml` (the problem the file poses, \
-             stored as `camdl fit run` stores it) or `--fit @RUN` (a stored fit's). A problem posed \
-             by `--data` and the other flags alone is not accepted yet.",
-        );
-    };
-    let fit = Some(fit);
 
-    // The fit `--fit` names: the file already read, or a stored fit, read
-    // here from the store this profile is stored in.
-    crate::fit_store::set_reader_root(store_root.to_path_buf());
-    let fit_store = crate::camdl_store::open_existing(store_root);
-    let fit: Option<FitProblem> = fit.as_ref().map(|handle| {
-        let f = fit_file.unwrap_or_else(|| FitProblem::read(&handle.to_string_lossy(), fit_store.as_ref()).unwrap_or_else(|e| {
-            out.fail(format!("error: --fit {}: {e}", handle.display()));
-        }));
-        out.say(format_args!("profile: using --fit '{}' for priors / bounds / [fixed]", f.handle));
-        f
-    });
+    if let Some(f) = fit.as_ref() {
+        if inherited_algo && inherited_backend {
+            out.say(format_args!(
+                "profile: using --fit '{}' for priors / bounds / [fixed] and [method] ({} on {})",
+                f.handle, method.algorithm, method.backend
+            ));
+        } else if inherited_algo {
+            out.say(format_args!(
+                "profile: using --fit '{}' for priors / bounds / [fixed] and [method] algorithm ({})",
+                f.handle, method.algorithm
+            ));
+        } else {
+            out.say(format_args!("profile: using --fit '{}' for priors / bounds / [fixed]", f.handle));
+        }
+        if algorithm.is_none() && fit_profile_method.is_none() {
+            if let Some(m) = fit_method {
+                use crate::fit::config_v2::Algorithm;
+                let non_profile = match &m.algorithm {
+                    Algorithm::PMMH { .. } => "pmmh",
+                    Algorithm::PGAS { .. } => "pgas",
+                    Algorithm::Mh { .. } => "mh",
+                    _ => "unknown",
+                };
+                out.say(format_args!(
+                    "profile: --fit '{}' [method] uses '{}' (not a profile optimizer); defaulting to if2 on chain_binomial",
+                    f.handle, non_profile
+                ));
+            }
+        }
+    }
     let problem = fit.as_ref().map(|f| &f.config.problem);
     // A rate that collapses (a division by an empty compartment, a power to
     // NaN) is 0 under `--allow-degenerate-rates` or the fit's `[config]
@@ -307,7 +373,6 @@ pub(crate) fn resolve(
     // nl-* optimizer (so a profile of that fit optimizes each cell as the fit
     // did), else the profile's defaults. Recorded in the method identity
     // either way.
-    let fit_method = fit.as_ref().and_then(|f| f.config.inference.method.as_ref());
     if let Some(m) = fit_method {
         if !m.reparameterizations.is_empty() {
             out.say(format_args!(
@@ -360,6 +425,7 @@ pub(crate) fn resolve(
         tables: table.iter().map(|t| (t.name.clone(), t.path.clone())).collect(),
         dt,
         sweep,
+        sweep_file,
         particles,
         iterations: iterations.unwrap_or(crate::profile::PROFILE_DEFAULT_ITERATIONS),
         cooling: crate::profile::profile_cooling_schedule(cooling, cooling_target_iters),

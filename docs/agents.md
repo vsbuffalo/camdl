@@ -505,6 +505,21 @@ without priors or for profiles, not to place the final chains:
 `starts = { from_mle = … }` leaves R̂ not assessed. The method table and the
 reasoning are `camdl docs workflow`, "Choose a method".
 
+**Profile likelihoods use `camdl profile`, not `fit run --sweep` or hand-written
+per-point configs.** To profile a parameter (pin it at each grid value and
+re-estimate the remaining `[estimate]` parameters), run
+`camdl profile MODEL --fit fit.toml --sweep "R0=lin(1,5,15)"`. Do not use
+`fit run --sweep` (which sweeps a `[fixed]` parameter) and do not generate one
+`fit.toml` per grid point by hand. Every swept parameter must be listed under
+`[estimate]` in `fit.toml` (not `[fixed]`), whose bounds constrain the grid.
+When `--algorithm` and `--backend` are omitted, `camdl profile --fit` inherits
+both from the fit's `[method]` if it uses `if2` or an ODE optimizer (`nl-sbplx`,
+`nl-bobyqa`, `nl-lbfgs`), and accepts the flags as overrides. To profile over
+paired parameter combinations (for example `latent_days` and `infectious_days`
+along a fixed share without rewriting the model), pass `--sweep-file design.tsv`
+where each row is one design point over several `[estimate]` parameters
+(`camdl docs profile`).
+
 **Score a parameter design when a fit needs it, not by reflex.**
 `camdl design lhs MODEL --fit fit.toml --n 200 --seed 1 -o design.tsv` writes a
 Latin-hypercube design over the `[estimate]` bounds, and

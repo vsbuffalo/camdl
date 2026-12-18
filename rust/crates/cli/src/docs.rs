@@ -68,8 +68,8 @@ const TOPICS: &[Topic] = &[
     },
     Topic {
         slug: "inference",
-        aliases: &["fit", "fitting", "mcmc"],
-        summary: "Fitting: particle filter, IF2, PGAS, ODE fitting (mh, NLopt), profiles, diagnostics",
+        aliases: &["fit", "fitting", "mcmc", "profile", "profiles", "profile-likelihood"],
+        summary: "Fitting and profile likelihoods: particle filter, IF2, PGAS, ODE fitting (mh, NLopt), `camdl profile`, diagnostics",
         body: include_str!("../../../../docs/inference.md"),
         page: Some("inference.md"),
     },

@@ -1013,6 +1013,8 @@ pub struct FitProblemFlags {
 
     /// Cartesian sweep over a fixed parameter (may repeat): one problem per
     /// point. SPEC is `V1,V2,...` | `lin(min,max,n)` | `log10(min,max,n)`.
+    /// To profile a parameter (pin it at each grid value and re-estimate the
+    /// rest), use `camdl profile --sweep`.
     #[arg(long, value_name = "NAME=SPEC")]
     #[input(expands)]
     pub sweep: Vec<SweepSpec>,
@@ -2798,9 +2800,16 @@ Examples:
   camdl profile sir.camdl --fit fit.toml \\
       --sweep \"tau=lin(-35,-1,30)\" --fixed gamma=0.1 --particles 2000
 
-  # Deterministic per-cell MLE on the ODE backend
+  # Deterministic per-cell MLE on the ODE backend (inherits [method] from
+  # fit.toml when it uses nl-sbplx / nl-bobyqa / nl-lbfgs, or pass
+  # --algorithm / --backend to override)
   camdl profile sir.camdl --fit fit.toml \\
-      --sweep \"gamma=lin(0.08,0.2,13)\" --algorithm nl-sbplx --backend ode
+      --sweep \"gamma=lin(0.08,0.2,13)\"
+
+  # Profile over paired parameter combinations (each row is one cell over
+  # several parameters, e.g. latent_days + infectious_days at a fixed share)
+  camdl profile seir.camdl --fit fit.toml \\
+      --sweep-file gen_interval_grid.tsv
 
   # Warm-start chains from a hand-written params TOML of estimated values
   camdl profile sir.camdl --fit fit.toml \\
@@ -2809,12 +2818,16 @@ Examples:
 
 WHAT EACH CELL COMPUTES
 
-  A profile likelihood: at each grid value of the swept parameter,
+  A profile likelihood: at each grid value of the swept parameter(s),
   the maximum of the likelihood over the other estimated parameters.
-  Every cell is a maximization (--algorithm if2, or an nl-* optimizer
-  on --backend ode); priors are not used. For a posterior of the
-  swept parameter, fit once with `camdl fit run` (pmmh or pgas) and
-  read its marginal.
+  Every swept parameter must be listed under [estimate] in the --fit
+  config (not [fixed]), whose bounds constrain the grid. Every cell is
+  a maximization (--algorithm if2, or an nl-* optimizer on --backend
+  ode); when --algorithm and --backend are omitted, profile inherits
+  them from --fit's [method] if it names if2 or an nl-* optimizer,
+  else defaults to if2 on chain_binomial. Priors are not used. For a
+  posterior of the swept parameter, fit once with `camdl fit run`
+  (pmmh or pgas) and read its marginal.
 
 OUTPUT
 
@@ -2901,11 +2914,24 @@ pub struct ProfileArgs {
     #[input(identity, vary = crate::input_fixtures::other_manifest)]
     pub from_manifest: Option<PathBuf>,
 
-    /// Profile grid (repeat for 2D+).
+    /// Profile grid (repeat for 2D+ Cartesian product).
     /// SPEC is `V1,V2,...` | `lin(min,max,n)` | `log10(min,max,n)`.
-    #[arg(long, value_name = "NAME=SPEC", required = true)]
+    /// Every swept parameter must be listed under `[estimate]` in the `--fit`
+    /// config (not `[fixed]`), whose bounds constrain the grid. For paired
+    /// multi-parameter design points (non-Cartesian), use `--sweep-file`.
+    #[arg(long, value_name = "NAME=SPEC", conflicts_with = "sweep_file", required_unless_present = "sweep_file")]
     #[input(expands)]
     pub sweep: Vec<SweepSpec>,
+
+    /// Explicit profile design from a TSV file: one row per cell over one or
+    /// more parameters (header names model parameters, plus optional
+    /// `point_id`), e.g. paired values of `latent_days` and `infectious_days`
+    /// along a fixed share. Every parameter column must be listed under
+    /// `[estimate]` in the `--fit` config (not `[fixed]`). Conflicts with
+    /// `--sweep`.
+    #[arg(long = "sweep-file", value_name = "PATH", conflicts_with = "sweep", required_unless_present = "sweep")]
+    #[input(expands)]
+    pub sweep_file: Option<PathBuf>,
 
     /// Particles per IF2 cell. Required for `--algorithm if2`; refused for
     /// an nl-* cell, which runs no particle filter.
@@ -3058,9 +3084,10 @@ pub struct ProfileArgs {
     #[input(export)]
     pub link_root: Option<PathBuf>,
 
-    /// Per-cell inference algorithm. When omitted the per-cell runner
-    /// uses `if2` on `chain-binomial` (the historical default). Pass an
-    /// algorithm + backend pair from `camdl fit methods` to switch
+    /// Per-cell inference algorithm. When omitted, inherits `--fit`'s
+    /// `[method] algorithm` if it is a profile optimizer (`if2`, `nl-sbplx`,
+    /// `nl-bobyqa`, `nl-lbfgs`), else defaults to `if2` on `chain-binomial`.
+    /// Pass an algorithm + backend pair from `camdl fit methods` to override
     /// (e.g. `--algorithm nl-sbplx --backend ode` for deterministic
     /// per-cell MLE — typically 100×–1000× faster on equilibrium /
     /// large-population fits where the PF is structurally redundant).
@@ -3070,9 +3097,11 @@ pub struct ProfileArgs {
     #[input(identity, vary = crate::input_fixtures::profile_other_algorithm)]
     pub algorithm: Option<String>,
 
-    /// Simulation backend. Defaults to `chain-binomial`; pass
-    /// `--backend ode` together with an ODE-compatible algorithm
-    /// (`nl-sbplx`, `nl-bobyqa`, `nl-lbfgs`) for deterministic per-cell MLE.
+    /// Simulation backend. When omitted, inherits `--fit`'s `[method] backend`
+    /// alongside its algorithm (or the backend matching `--algorithm`), else
+    /// defaults to `chain-binomial`. Pass `--backend ode` together with an
+    /// ODE-compatible algorithm (`nl-sbplx`, `nl-bobyqa`, `nl-lbfgs`) to
+    /// override.
     #[arg(long, value_name = "NAME")]
     #[input(execution, exercised_by = crate::input_fixtures::profile_backend)]
     pub backend: Option<String>,

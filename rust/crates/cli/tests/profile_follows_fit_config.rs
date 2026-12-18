@@ -325,8 +325,8 @@ fn an_nlopt_profile_of_a_fit_config_needs_no_rw_sd() {
 fn an_if2_profile_of_a_fit_config_takes_the_automatic_step() {
     let tmp = workdir(&fit_toml(""));
     let dir = tmp.path();
-    let o = profile(dir, &["--fit", "fit.toml", "--sweep", "gamma=0.15", "--n-starts", "1",
-        "--starts", "single", "--particles", "50", "--iterations", "2"]);
+    let o = profile(dir, &["--fit", "fit.toml", "--algorithm", "if2", "--sweep", "gamma=0.15",
+        "--n-starts", "1", "--starts", "single", "--particles", "50", "--iterations", "2"]);
     assert_ok(&o, "if2 --fit without --rw-sd");
     let tables = mle_tables(dir);
     assert_eq!(tables.len(), 1);
@@ -775,4 +775,136 @@ fn starts_rules_after(dir: &Path, extra: &[&str]) -> Vec<String> {
     args.extend_from_slice(extra);
     assert_ok(&profile(dir, &args), "rerun");
     starts_rules(dir)
+}
+
+/// When `--algorithm` and `--backend` are omitted, `camdl profile --fit`
+/// inherits both from the fit's `[method]` if it names a profile optimizer
+/// (`if2`, `nl-sbplx`, `nl-bobyqa`, `nl-lbfgs`), says so in its startup line,
+/// stores the exact same point IDs as passing the flags explicitly, and lets
+/// `--algorithm` override.
+#[test]
+fn profile_inherits_algorithm_and_backend_from_fit_method() {
+    let tmp = workdir(&fit_toml(""));
+    let dir = tmp.path();
+
+    // No --algorithm / --backend: inherits nl-sbplx on ode from fit.toml.
+    let o = profile(dir, &["--fit", "fit.toml", "--sweep", "gamma=0.12,0.15",
+        "--n-starts", "1", "--starts", "single"]);
+    assert_ok(&o, "inherit [method] from fit.toml");
+    let err = stderr(&o);
+    assert!(
+        err.contains("profile: using --fit 'fit.toml' for priors / bounds / [fixed] and [method] (nl-sbplx on ode)"),
+        "startup line must report inherited [method]:\n{err}"
+    );
+
+    // Explicitly passing the same flags reuses the exact same stored points.
+    let o2 = profile(dir, &["--fit", "fit.toml", "--sweep", "gamma=0.12,0.15",
+        "--algorithm", "nl-sbplx", "--backend", "ode", "--n-starts", "1", "--starts", "single"]);
+    assert_ok(&o2, "explicit flags match inherited");
+    assert!(
+        stderr(&o2).contains("2 of 2 points already stored"),
+        "inherited and explicit flags must share store identity:\n{}",
+        stderr(&o2)
+    );
+
+    // Overriding --algorithm without repeating --backend ode works cleanly.
+    let o3 = profile(dir, &["--fit", "fit.toml", "--sweep", "gamma=0.12",
+        "--algorithm", "nl-bobyqa", "--n-starts", "1", "--starts", "single"]);
+    assert_ok(&o3, "override --algorithm nl-bobyqa without --backend");
+    assert!(stderr(&o3).contains("nl-bobyqa"), "{}", stderr(&o3));
+}
+
+/// `--sweep-file` profiles explicit paired multi-parameter design points
+/// (one cell per TSV row, non-Cartesian), reuses stored points when rows grow,
+/// and enforces the same bounds and `[fixed]` rules as `--sweep`.
+#[test]
+fn profile_sweep_file_profiles_paired_parameters_and_reuses_store() {
+    let fit = fit_toml("").replace(
+        "[fixed]\nN0 = 10000\nI0 = 10\nrho = 0.6\n",
+        "rho = { bounds = [0.1, 0.9], start = 0.6 }\n\n[fixed]\nN0 = 10000\nI0 = 10\n",
+    );
+    let tmp = workdir(&fit);
+    let dir = tmp.path();
+
+    std::fs::write(
+        dir.join("pairs.tsv"),
+        "beta\tgamma\n0.3\t0.1\n0.4\t0.15\n0.5\t0.2\n",
+    )
+    .unwrap();
+    let o = profile(dir, &[
+        "--fit", "fit.toml",
+        "--sweep-file", "pairs.tsv",
+        "--n-starts", "1",
+        "--starts", "single",
+        "-o", "out.tsv",
+    ]);
+    assert_ok(&o, "profile --sweep-file");
+    let tsv = std::fs::read_to_string(dir.join("out.tsv")).unwrap();
+    let rows: Vec<&str> = tsv.lines().collect();
+    assert_eq!(rows.len(), 4, "1 header + 3 paired rows (not 3x3 Cartesian):\n{tsv}");
+    let header: Vec<&str> = rows[0].split('\t').collect();
+    assert_eq!(&header[..4], &["beta", "gamma", "loglik", "rho"]);
+
+    // Adding a 4th row reuses the first 3 stored points.
+    std::fs::write(
+        dir.join("pairs4.tsv"),
+        "beta\tgamma\n0.3\t0.1\n0.4\t0.15\n0.5\t0.2\n0.45\t0.18\n",
+    )
+    .unwrap();
+    let o4 = profile(dir, &[
+        "--fit", "fit.toml",
+        "--sweep-file", "pairs4.tsv",
+        "--n-starts", "1",
+        "--starts", "single",
+        "-o", "out4.tsv",
+    ]);
+    assert_ok(&o4, "profile --sweep-file reuse");
+    assert!(
+        stderr(&o4).contains("3 of 4 points already stored"),
+        "growing --sweep-file must reuse earlier points:\n{}",
+        stderr(&o4)
+    );
+
+    // Out-of-bounds value in --sweep-file is refused.
+    std::fs::write(dir.join("oob.tsv"), "beta\tgamma\n0.4\t0.99\n").unwrap();
+    let o_oob = profile(dir, &["--fit", "fit.toml", "--sweep-file", "oob.tsv", "--n-starts", "1"]);
+    assert_refused(&o_oob, "--sweep-file out of bounds", &["--sweep-file", "gamma", "outside"]);
+
+    // Sweeping a [fixed] parameter in --sweep-file is refused.
+    std::fs::write(dir.join("fixed_col.tsv"), "k\tgamma\n10.0\t0.15\n").unwrap();
+    let o_fix = profile(dir, &["--fit", "fit.toml", "--sweep-file", "fixed_col.tsv", "--n-starts", "1"]);
+    assert_refused(&o_fix, "--sweep-file naming [fixed] param", &["--sweep-file", "k", "[estimate]"]);
+}
+
+/// Help text and `camdl docs profile` discoverability checks.
+#[test]
+fn fit_run_help_points_to_profile_and_docs_profile_resolves() {
+    let tmp = workdir(&fit_toml(""));
+    let fit_help = Command::new(binary())
+        .env("CAMDL_SKIP_VERSION_CHECK", "1")
+        .current_dir(tmp.path())
+        .args(["fit", "run", "--help"])
+        .output()
+        .unwrap();
+    assert!(fit_help.status.success());
+    let fit_text = String::from_utf8_lossy(&fit_help.stdout);
+    assert!(
+        fit_text.contains("camdl profile --sweep"),
+        "`fit run --help` must point to `camdl profile --sweep`:\n{fit_text}"
+    );
+
+    let prof_help = profile(tmp.path(), &["--help"]);
+    assert!(prof_help.status.success());
+    let prof_text = String::from_utf8_lossy(&prof_help.stdout);
+    assert!(prof_text.contains("--sweep-file"), "`profile --help` must document --sweep-file");
+    assert!(prof_text.contains("[estimate]"), "`profile --help` must say swept params belong in [estimate]");
+
+    let docs = Command::new(binary())
+        .env("CAMDL_SKIP_VERSION_CHECK", "1")
+        .current_dir(tmp.path())
+        .args(["docs", "profile"])
+        .output()
+        .unwrap();
+    assert!(docs.status.success(), "`camdl docs profile` must succeed:\n{}", stderr(&docs));
+    assert!(String::from_utf8_lossy(&docs.stdout).contains("## Profile likelihoods"));
 }

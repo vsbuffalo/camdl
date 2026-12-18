@@ -91,6 +91,31 @@ pub fn design_from_specs(specs: &[SweepSpec]) -> ResolvedDesign {
 /// under.
 pub const POINT_ID_COLUMN: &str = "point_id";
 
+/// Reads only the parameter column names from a `--sweep-file` header (dropping
+/// any `point_id` column). Used before the compiled model is loaded when the
+/// caller only needs to know which names are swept (e.g. so `pose_problem`
+/// keeps them out of `--fixed-file`). Full validation still runs in
+/// [`read_sweep_file`].
+#[expect(clippy::disallowed_methods, reason = "reads the header of a `--sweep-file` design (declared `#[input(expands)]` on `profile`) before the model loads")]
+pub fn read_sweep_file_param_names(path: &Path) -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read --sweep-file {}: {}", path.display(), e))?;
+    let header = text
+        .lines()
+        .next()
+        .ok_or_else(|| format!("--sweep-file {} is empty", path.display()))?;
+    let params: Vec<String> = header
+        .split('\t')
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != POINT_ID_COLUMN)
+        .map(str::to_string)
+        .collect();
+    if params.is_empty() {
+        return Err(format!("--sweep-file {}: the header names no parameter", path.display()));
+    }
+    Ok(params)
+}
+
 /// A `--sweep-file` read and checked: its design points in file order, each
 /// with the id it is written under, and the resolved design to record (the
 /// header's parameters, the file digest and the ids).

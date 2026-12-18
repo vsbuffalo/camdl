@@ -415,6 +415,7 @@ fn run_profile(
         tables,
         dt: dt_flag,
         sweep,
+        sweep_file,
         particles: n_particles,
         iterations: n_iterations,
         cooling: cooling_schedule,
@@ -439,12 +440,17 @@ fn run_profile(
     let info = store::RunInfo::new(&given, &execution_record, &request)
         .unwrap_or_else(|e| out.fail(format!("error: {e}")));
     let named_fit = fit.unwrap_or_else(|| out.fail("error: internal: a profile resolved without --fit"));
+    let mut focal_names: Vec<String> = match &sweep_file {
+        Some(path) => crate::sweep::read_sweep_file_param_names(path)
+            .unwrap_or_else(|e| out.fail(format!("error: {e}"))),
+        None => sweep.iter().map(|s| s.name.clone()).collect(),
+    };
     let posed = crate::profile_store::pose_problem(
         out, &store, &info, &named_fit, &ir_path, compile,
         &crate::profile_store::ProblemOverrides {
             fixed: &fixed_cli_vec,
             fixed_files: &fixed_files_vec,
-            swept: &sweep.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+            swept: &focal_names,
             tables: &tables,
             scenario: &scenario_flags,
             allow_degenerate_rates: eval.allow_degenerate_rates,
@@ -464,7 +470,6 @@ fn run_profile(
         None => (model_ir, None),
     };
     let fit = Some(posed_fit);
-    let focal_names: Vec<String> = sweep.iter().map(|s| s.name.clone()).collect();
 
     struct FocalGrid { name: String, values: Vec<f64>, param_idx: usize }
     let mut focal_grids: Vec<FocalGrid> = Vec::new();
@@ -940,23 +945,16 @@ fn run_profile(
     };
     let observations = Arc::new(observations);
 
-    for sw in &sweep {
-        let idx = compiled.param_index.get(sw.name.as_str()).copied()
-            .unwrap_or_else(|| {
-                out.fail(format!("focal parameter '{}' not found{}", sw.name,
-                    crate::util::constant_hints(&compiled.model, [sw.name.as_str()])));
-            });
-        let values = sw.grid.expand();
-        // A grid value outside the parameter's range would be written straight
-        // over the parameter at that cell, where no other check sees it (a
-        // `--starts` value goes through the resolver's bounds check; a sweep
-        // value does not). The range is the model's (`resolved_bounds`, read
-        // off the IR as loaded), narrowed by the fit config's `[estimate]`
-        // bounds when it gives them.
+    // Shared bounds check for every swept value (from `--sweep` or `--sweep-file`):
+    // a grid value outside the parameter's range would be written straight over
+    // the parameter at that cell, where no other check sees it. The range is the
+    // model's (`resolved_bounds`, read off the IR as loaded), narrowed by the
+    // fit config's `[estimate]` bounds when it gives them.
+    let check_focal_bounds = |flag: &str, name: &str, values: &[f64]| {
         let model_bounds = model_pre.parameters.iter()
-            .find(|p| p.name == sw.name)
+            .find(|p| p.name == name)
             .and_then(crate::params_resolver::resolved_bounds);
-        let fit_bounds = fit_estimate.get(&sw.name).and_then(|e| e.bounds);
+        let fit_bounds = fit_estimate.get(name).and_then(|e| e.bounds);
         let bounds = match (model_bounds, fit_bounds) {
             (Some((mlo, mhi)), Some((flo, fhi))) => Some((mlo.max(flo), mhi.min(fhi))),
             (m, f) => f.or(m),
@@ -968,24 +966,75 @@ fn run_profile(
                 .collect();
             if !outside.is_empty() {
                 out.fail(format!(
-                    "error: --sweep {}: value(s) {} outside the parameter's bounds [{}, {}]{}. \
+                    "error: {flag} {name}: value(s) {} outside the parameter's bounds [{lo}, {hi}]{}. \
                      Sweep only inside the bounds.",
-                    sw.name, outside.join(", "), lo, hi,
+                    outside.join(", "),
                     if fit_bounds.is_some() { " (the model's, narrowed by --fit [estimate])" }
                     else { " (the model's)" },
                 ));
             }
         }
-        focal_grids.push(FocalGrid {
-            name: sw.name.clone(),
-            values,
-            param_idx: idx,
-        });
-    }
-    // Axes sorted by name, the order of a point's focal values. Each point's
-    // `mle.toml` lists the focal values in this order, so the bytes stored
-    // under a run id do not depend on the order of the `--sweep` flags.
-    focal_grids.sort_by(|a, b| a.name.cmp(&b.name));
+    };
+
+    let sweep_file_rows: Option<Vec<Vec<(usize, f64)>>> = if let Some(path) = &sweep_file {
+        let sf = crate::sweep::read_sweep_file(path, &compiled.model)
+            .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+        let col_names: Vec<String> = sf.points[0].1.iter().map(|(n, _)| n.clone()).collect();
+        let col_indices: Vec<usize> = col_names
+            .iter()
+            .map(|name| {
+                compiled.param_index.get(name.as_str()).copied().unwrap_or_else(|| {
+                    out.fail(format!(
+                        "focal parameter '{}' not found{}",
+                        name,
+                        crate::util::constant_hints(&compiled.model, [name.as_str()])
+                    ));
+                })
+            })
+            .collect();
+        for (k, name) in col_names.iter().enumerate() {
+            let values: Vec<f64> = sf.points.iter().map(|(_, pt)| pt[k].1).collect();
+            check_focal_bounds("--sweep-file", name, &values);
+            focal_grids.push(FocalGrid {
+                name: name.clone(),
+                values,
+                param_idx: col_indices[k],
+            });
+        }
+        focal_names = col_names;
+        let rows: Vec<Vec<(usize, f64)>> = sf
+            .points
+            .into_iter()
+            .map(|(_, pt)| {
+                col_indices
+                    .iter()
+                    .zip(pt)
+                    .map(|(&idx, (_, val))| (idx, val))
+                    .collect()
+            })
+            .collect();
+        Some(rows)
+    } else {
+        for sw in &sweep {
+            let idx = compiled.param_index.get(sw.name.as_str()).copied()
+                .unwrap_or_else(|| {
+                    out.fail(format!("focal parameter '{}' not found{}", sw.name,
+                        crate::util::constant_hints(&compiled.model, [sw.name.as_str()])));
+                });
+            let values = sw.grid.expand();
+            check_focal_bounds("--sweep", &sw.name, &values);
+            focal_grids.push(FocalGrid {
+                name: sw.name.clone(),
+                values,
+                param_idx: idx,
+            });
+        }
+        // Axes sorted by name, the order of a point's focal values. Each point's
+        // `mle.toml` lists the focal values in this order, so the bytes stored
+        // under a run id do not depend on the order of the `--sweep` flags.
+        focal_grids.sort_by(|a, b| a.name.cmp(&b.name));
+        None
+    };
 
     // The names this profile pins: `--fixed`, the fit config's `[fixed]` and
     // every `--fixed-file`. Their values were resolved above (a `--fixed`
@@ -1013,6 +1062,7 @@ fn run_profile(
     // simultaneously be the sweep axis and a fixed value. Surface
     // *which* source declared the fixed entry so the user knows where
     // to remove it.
+    let sweep_flag = if sweep_file.is_some() { "`--sweep-file`" } else { "`--sweep`" };
     for sw in &focal_names {
         let in_cli = cli_fixed_names.contains(sw);
         let in_toml = fit_toml_fixed.contains_key(sw);
@@ -1024,10 +1074,10 @@ fn run_profile(
                 (false, false) => unreachable!(),
             };
             out.fail(format!(
-                "error: parameter '{}' is in both `--sweep` and {}. \
+                "error: parameter '{}' is in both {} and {}. \
                  A swept parameter is pinned per cell at the sweep value; \
                  listing it as fixed is contradictory. Drop it from {}.{}",
-                sw, source,
+                sw, sweep_flag, source,
                 if in_cli && !in_toml { "`--fixed`" }
                 else if in_toml && !in_cli { "the fit toml's [fixed]" }
                 else { "both" },
@@ -1410,19 +1460,26 @@ fn run_profile(
             }))
     };
 
-    // Build Cartesian product of all focal grids.
-    let mut grid_points: Vec<Vec<(usize, f64)>> = vec![vec![]];
-    for fg in &focal_grids {
-        let mut expanded = Vec::new();
-        for existing in &grid_points {
-            for &val in &fg.values {
-                let mut point = existing.clone();
-                point.push((fg.param_idx, val));
-                expanded.push(point);
+    // Build grid cells: explicit rows from `--sweep-file`, else Cartesian
+    // product of all `--sweep` focal grids.
+    let grid_points: Vec<Vec<(usize, f64)>> = match sweep_file_rows {
+        Some(rows) => rows,
+        None => {
+            let mut pts: Vec<Vec<(usize, f64)>> = vec![vec![]];
+            for fg in &focal_grids {
+                let mut expanded = Vec::new();
+                for existing in &pts {
+                    for &val in &fg.values {
+                        let mut point = existing.clone();
+                        point.push((fg.param_idx, val));
+                        expanded.push(point);
+                    }
+                }
+                pts = expanded;
             }
+            pts
         }
-        grid_points = expanded;
-    }
+    };
 
     // One entry per parameter the cells estimate, in the resolver's order
     // (declaration order). Each entry's bounds are those of the transform the cells' IF2 or
@@ -1539,9 +1596,16 @@ fn run_profile(
     };
 
     let total_jobs = grid_points.len() * n_starts * seeds.len();
-    let dim_str = focal_grids.iter()
-        .map(|fg| format!("{}={}", fg.name, fg.values.len()))
-        .collect::<Vec<_>>().join(" × ");
+    let dim_str = match &sweep_file {
+        Some(path) => format!(
+            "{} from {}",
+            focal_grids.iter().map(|fg| fg.name.as_str()).collect::<Vec<_>>().join(", "),
+            path.display(),
+        ),
+        None => focal_grids.iter()
+            .map(|fg| format!("{}={}", fg.name, fg.values.len()))
+            .collect::<Vec<_>>().join(" × "),
+    };
     // The banner names the per-cell optimizer and its budget: a deterministic
     // nl-* cell has no particles or iterations to report.
     let algo_label = match profile_algo {

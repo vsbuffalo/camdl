@@ -842,11 +842,21 @@ $\theta$ is shared by the whole swarm and the jitter above does not exist. See
 
 ## Profile likelihoods
 
-Fix a focal parameter at a grid of values and maximize over the remaining
-parameters at each: with IF2 on `chain_binomial` (the default), or with an
-`nl-*` optimizer (`--algorithm nl-sbplx|nl-bobyqa|nl-lbfgs --backend ode`) for a
-deterministic per-cell maximum. The resulting curve shows how the MLE changes —
-revealing identifiability, confidence intervals, and parameter correlations.
+Fix one or more focal parameters at a grid of values and maximize over the
+remaining `[estimate]` parameters at each: with IF2 on `chain_binomial`, or with
+an `nl-*` optimizer (`nl-sbplx`, `nl-bobyqa`, `nl-lbfgs` on `ode`) for a
+deterministic per-cell maximum. When `--algorithm` and `--backend` are omitted,
+`camdl profile --fit` inherits both from the `--fit` config's `[method]`
+whenever it uses `if2` or an `nl-*` optimizer (and defaults to `if2` on
+`chain_binomial` otherwise); passing `--algorithm` or `--backend` overrides the
+fit's setting. The resulting curve shows how the MLE changes — revealing
+identifiability, confidence intervals, and parameter correlations.
+
+> **Not `fit run --sweep`.** `camdl fit run --sweep` sweeps a `[fixed]`
+> parameter as separate fit problems. For a profile likelihood — pinning an
+> `[estimate]` parameter at each grid value and re-estimating the rest — use
+> `camdl profile`. Every swept parameter must appear under `[estimate]` (not
+> `[fixed]`), whose bounds constrain the grid.
 
 ### 1D profile
 
@@ -880,8 +890,8 @@ steps and must name every `[estimate]` parameter that is not swept or pinned,
 since one it left out would be held at its start.
 
 ```bash
-camdl profile model.camdl --fit fit.toml \
-    --sweep "gamma=lin(0.08,0.2,13)" --algorithm nl-sbplx --backend ode
+# Inherits nl-sbplx / ode from fit.toml's [method] (or pass --algorithm / --backend to override)
+camdl profile model.camdl --fit fit.toml --sweep "gamma=lin(0.08,0.2,13)"
 ```
 
 Every cell scores the training rows of the stored problem, the rows `fit run` of
@@ -905,6 +915,26 @@ camdl profile model.camdl --fit fit.toml --starts from_params=p.toml \
 Shows ridges and correlations between parameters. An elongated contour along the
 alpha-gamma diagonal means those parameters trade off — you can't identify both
 independently.
+
+### Paired or non-Cartesian profiles (`--sweep-file`)
+
+`--sweep` forms the Cartesian product of single-parameter axes. To profile over
+paired combinations of parameters — for example sweeping a generation interval
+`latent_days + infectious_days` at a fixed latent share without rewriting the
+model — pass a TSV design file with `--sweep-file`:
+
+```bash
+camdl profile model.camdl --fit fit.toml --sweep-file gen_interval_grid.tsv
+```
+
+Each row of the TSV is one profile cell (header names `[estimate]` parameters,
+plus an optional `point_id` column). Every listed parameter is pinned at its row
+value while the remaining `[estimate]` parameters are re-estimated, and each
+cell's points are cached in the run store by their focal values just like
+`--sweep`. If the derived combination is a permanent scientific coordinate of
+interest, reparameterizing the model (or declaring a `reparameterizations { }`
+block for fitting) is often cleaner; `--sweep-file` lets you profile along any
+curve immediately without editing the model.
 
 ### Priors and precedence
 
@@ -2097,8 +2127,8 @@ particle-filter fit, which never writes any — is refused by name rather than
 falling back to `init {}`, which would look like a forecast and be a
 free-forward replay. An ODE fit is refused separately and for a different
 reason: it stores no paths because X is recomputed from θ, and the post-origin
-re-integration seam is not supported
-(see <https://github.com/vsbuffalo/camdl/issues/325>).
+re-integration seam is not supported (see
+<https://github.com/vsbuffalo/camdl/issues/325>).
 
 The refusals for a reactive policy, a non-chain-binomial `--backend` and an
 off-grid origin apply here exactly as they do to the file source. `--scenario`

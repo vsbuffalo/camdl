@@ -260,6 +260,8 @@ fn fixture_files() -> Vec<(&'static str, String)> {
         ("fixed2.toml", "gamma = 0.25\n".into()),
         ("pstart.toml", "rho = 0.5\n".into()),
         ("draws.tsv", "chain\trho\n0\t0.4\n0\t0.5\n1\t0.6\n".into()),
+        ("sweep_profile2.tsv", "beta_a\n0.3\n0.4\n".into()),
+        ("sweep_profile3.tsv", "beta_a\n0.3\n0.4\n0.5\n".into()),
         (
             "weekly_cases.tsv",
             "time\tweekly_cases\n7\t47\n14\t111\n21\t474\n28\t1066\n35\t1471\n42\t533\n49\t300\n56\t40\n".into(),
@@ -408,6 +410,7 @@ fn argv(inv: &ProfileInvocation) -> Vec<String> {
         fit,
         from_manifest,
         sweep,
+        sweep_file,
         particles,
         iterations,
         n_starts,
@@ -470,6 +473,7 @@ fn argv(inv: &ProfileInvocation) -> Vec<String> {
     for s in sweep {
         opt("--sweep", Some(format!("{}={}", s.name, s.grid.expand().iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","))));
     }
+    opt("--sweep-file", sweep_file.as_deref().map(p));
     opt("--particles", particles.map(|x| x.to_string()));
     opt("--iterations", iterations.map(|x| x.to_string()));
     opt("--n-starts", Some(n_starts.to_string()));
@@ -676,6 +680,10 @@ impl Harness {
                 base = profile_from(&["sir.ir.json", "--fit", "fit.toml", "--sweep", "beta_a=0.3,0.4",
                     "--n-starts", "1", "--algorithm", "nl-sbplx", "--backend", "ode"]);
             }
+            "args.sweep_file" => {
+                base.args.sweep.clear();
+                base.args.sweep_file = Some("sweep_profile2.tsv".into());
+            }
             "no_licm" => {
                 base.args.model = "sir.camdl".into();
                 base.args.fit = Some("fit_source.toml".into());
@@ -710,6 +718,7 @@ impl InputHarness for Harness {
                 a.fit = Some("fit_other_model.toml".into());
             }
             ("args.sweep", Class::Expands) => a.sweep = vec!["beta_a=0.3,0.4,0.5".parse().unwrap()],
+            ("args.sweep_file", Class::Expands) => a.sweep_file = Some("sweep_profile3.tsv".into()),
             ("args.seeds", Class::Expands) => a.seeds = Some("1,2".parse().unwrap()),
             ("args.output", _) => a.output = Some("table.tsv".into()),
             ("args.manifest", _) => a.manifest = Some("m.json".into()),

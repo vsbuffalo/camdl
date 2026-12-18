@@ -64,6 +64,7 @@ Some of camdl's features:
 **Fit and check a model**
 
 - [The fit workflow](workflow.md)
+- [Inference and profile likelihoods](inference.md#profile-likelihoods)
 - [Diagnosing a fit](diagnosing-fits.md)
 - [Checking and comparing models](guide/checking-and-comparing-models.qmd)
 :::
