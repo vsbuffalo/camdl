@@ -165,3 +165,62 @@ pub struct StoreReindexArgs {
     #[command(flatten)]
     pub store: StoreRootArgs,
 }
+
+#[derive(Args, Debug, Clone)]
+#[command(after_help = colored_help!("\
+Attaches a label to a completed stored result (or moves a label from an earlier
+invocation) by writing a new invocation record that lists the result and its
+recorded dependencies as reused. Completed result folders are never modified.
+
+When a label moves to a newer result, the earlier holder stays in history and
+remains addressable as `@LABEL~1`, `@LABEL~2`, ... . Prefer setting `--label`
+when running `fit run`, `simulate`, `pfilter`, or `import`; `camdl dev label`
+is for backfilling unlabelled or imported runs.
+
+With `--from-file`, reads a two-column tab-separated file (`<handle>\\t<label>`
+per line). Blank lines, `#` comment lines, and an optional header row
+(`run_id`/`handle`/`run` and `label`) are skipped. Every row is validated
+before any invocation is written; rows are then applied in file order so
+repeated labels build `@L~1`, `@L` history in one call.
+
+Examples:
+  # Label one stored run by run-id prefix
+  camdl dev label 318a6e1b baseline_fit
+
+  # Copy an existing label to a new name
+  camdl dev label @old_name new_name
+
+  # Bulk-label from a TSV file (preview first with --dry-run)
+  camdl dev label --from-file labels.tsv --dry-run
+  camdl dev label --from-file labels.tsv
+"))]
+pub struct DevLabelArgs {
+    /// Stored result to label: run-id prefix, folder path, or `@LABEL`
+    #[arg(
+        value_name = "HANDLE",
+        requires = "label",
+        conflicts_with = "from_file",
+        required_unless_present = "from_file"
+    )]
+    pub handle: Option<String>,
+
+    /// Label to attach (1–128 chars; no `/`, `\\`, `~`, leading `.`, or control characters)
+    #[arg(
+        value_name = "LABEL",
+        requires = "handle",
+        conflicts_with = "from_file",
+        required_unless_present = "from_file"
+    )]
+    pub label: Option<String>,
+
+    /// Tab-separated mapping file (`<handle>\t<label>` per line) to apply in file order
+    #[arg(long, value_name = "TSV", conflicts_with_all = ["handle", "label"])]
+    pub from_file: Option<PathBuf>,
+
+    /// Validate all handles and labels and print planned assignments without writing
+    #[arg(long)]
+    pub dry_run: bool,
+
+    #[command(flatten)]
+    pub store: StoreRootArgs,
+}

@@ -771,8 +771,10 @@ camdl list                              # the new run appears alongside the prev
 ```
 
 A label names an invocation and moves: rerunning a changed fit under
-`--label m0` makes `@m0` the new run and `@m0~1` the previous one. A fit run is
-named only when it runs. Resolve each label once per session with
+`--label m0` makes `@m0` the new run and `@m0~1` the previous one. Set `--label`
+when a run starts; to backfill labels on already-stored or imported runs, use
+`camdl dev label <handle> <label>` or `camdl dev label --from-file labels.tsv`
+(add `--dry-run` to preview). Resolve each label once per session with
 `camdl show @m0 --format json`, read its `run_id` and `path`, and use the run id
 from then on.
 

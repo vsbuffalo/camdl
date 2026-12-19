@@ -9,7 +9,7 @@
 use crate::error::{Error, Result};
 
 /// Longest label, in characters, after trimming.
-const MAX_CHARS: usize = 64;
+const MAX_CHARS: usize = 128;
 
 /// A label: one to [`MAX_CHARS`] characters after trimming surrounding
 /// whitespace, each an ASCII letter or digit, a space, a comma, a dot, an
@@ -104,9 +104,9 @@ mod tests {
     }
 
     #[test]
-    fn a_label_is_at_most_64_characters() {
-        assert!(Label::parse(&"a".repeat(64)).is_ok());
-        assert!(why(&"a".repeat(65)).contains("64"));
+    fn a_label_is_at_most_128_characters() {
+        assert!(Label::parse(&"a".repeat(128)).is_ok());
+        assert!(why(&"a".repeat(129)).contains("128"));
     }
 
     #[test]

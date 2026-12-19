@@ -63,7 +63,7 @@ pub use import::{Imported, Unregistered};
 pub use record::{Lineage, Reference, Status, INVOCATION_FORMAT, MAX_PRESERVED_ATTEMPTS, RECORD_FORMAT, STORE_FORMAT};
 pub use run::{ByProductRun, ExpectedFiles, FileHandle, Run};
 pub use fsutil::write_file_atomic;
-pub use storage::{Begin, Declared, PlanState, Planned, Reuse, Store, Wanted};
+pub use storage::{Begin, Declared, PlanState, Planned, PlannedLabel, Reuse, Store, Wanted};
 pub use stored::{Dep, Entry, EntryState, Located, Stored};
 pub use store_derive::{EnvInputs, FileInputs, Identity, Inputs};
 

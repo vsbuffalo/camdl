@@ -1217,3 +1217,51 @@ fn records_the_store_does_not_read_are_listed_and_left_out() {
     let (id, attributes) = sim(41);
     assert!(matches!(store.begin::<Sim>(&id, &attributes, &i, Reuse::IfCompleted).unwrap(), Begin::Reused(r) if r.id() == s.id()));
 }
+
+#[test]
+fn plan_and_apply_label_preserves_history_and_isolates_siblings() {
+    let root = TempRoot::new("plan-apply-label");
+    let store = open(root.path());
+
+    // One unlabelled invocation produces two sibling simulations (as a sweep
+    // or multi-run import does).
+    let batch_info = info();
+    let s1 = run_sim(&store, &batch_info, 101);
+    let s2 = run_sim(&store, &batch_info, 102);
+    let _ = batch_info.finish(&store).unwrap();
+
+    // Labelling s1 by run-id prefix must include only s1, not sibling s2.
+    let planned_1 = store.plan_label(&s1.id().key().short12()).unwrap();
+    assert_eq!(planned_1.primary_kind, "sim");
+    assert_eq!(planned_1.primary_run_id, s1.id().key());
+    assert_eq!(planned_1.n_listings(), 1);
+
+    let lbl = crate::Label::parse("exp_cell_1").unwrap();
+    assert_eq!(store.check_label_available(&lbl).unwrap(), None);
+    let i1 = labelled("exp_cell_1");
+    store.apply_label(planned_1, &i1).unwrap();
+    let inv1 = i1.finish(&store).unwrap();
+    assert_eq!(inv1.took_label_from(), None);
+
+    // Moving the same label to s2 keeps s1 reachable as @exp_cell_1~1.
+    let planned_2 = store.plan_label(&s2.id().key().short12()).unwrap();
+    assert_eq!(store.check_label_available(&lbl).unwrap(), Some(inv1.seq()));
+    let i2 = labelled("exp_cell_1");
+    store.apply_label(planned_2, &i2).unwrap();
+    let inv2 = i2.finish(&store).unwrap();
+    assert_eq!(inv2.took_label_from(), Some(inv1.seq()));
+
+    let cur = store.resolve::<Sim>(&"@exp_cell_1".parse().unwrap()).unwrap();
+    let prev = store.resolve::<Sim>(&"@exp_cell_1~1".parse().unwrap()).unwrap();
+    assert_eq!(cur.id(), s2.id());
+    assert_eq!(prev.id(), s1.id());
+
+    // Copying @exp_cell_1~1 to a new label resolves to s1.
+    let planned_copy = store.plan_label("@exp_cell_1~1").unwrap();
+    assert_eq!(planned_copy.primary_run_id, s1.id().key());
+    let i3 = labelled("archived_cell_1");
+    store.apply_label(planned_copy, &i3).unwrap();
+    let _ = i3.finish(&store).unwrap();
+    let copied = store.resolve::<Sim>(&"@archived_cell_1".parse().unwrap()).unwrap();
+    assert_eq!(copied.id(), s1.id());
+}

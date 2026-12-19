@@ -4181,7 +4181,7 @@ A lookup is among the candidate results its source names:
   result itself before its by-products, so `run.json` names the cell's record,
   and `obs:run.json` its observations'.
 
-A label is one to 64 characters once surrounding whitespace is trimmed, each an
+A label is one to 128 characters once surrounding whitespace is trimmed, each an
 ASCII letter or digit, a space, a comma, a dot, an underscore or a hyphen, and
 is neither `.` nor `..`. Every command that takes `--label` applies this rule
 before it stores anything and records the trimmed label; it refuses any other
@@ -4468,6 +4468,26 @@ again finds the results already placed `present`.
 `--manifest PATH` writes the output manifest of the imported results, placed and
 present alike (§2.10), so a workflow rule can declare a pull's manifest as its
 output, and `--link-root DIR` links them under the import's label (§2.11).
+
+#### Labelling stored results: `dev label`
+
+Prefer setting `--label` when a run starts (`fit run`, `simulate`, `pfilter`, or
+`import`). To backfill labels on already-completed or imported runs,
+`camdl dev label` records a new invocation listing the target result and its
+recorded dependency and model-source closure as reused, without modifying any
+sealed result folder.
+
+```bash
+camdl dev label 318a6e1b baseline_fit
+camdl dev label --from-file labels.tsv --dry-run
+camdl dev label --from-file labels.tsv
+```
+
+When a label moves to a newer result, the previous holder stays addressable as
+`@LABEL~1`, `@LABEL~2`, … . With `--from-file`, each non-blank, non-`#` line
+holds `<handle>\t<label>` (with an optional `run_id\tlabel`, `handle\tlabel`, or
+`run\tlabel` header). Every row is validated before anything is written; rows
+are then applied in file order.
 
 ### 4.6 Synthetic Observations
 
@@ -6090,7 +6110,7 @@ pub struct FitRunArgs {
     #[arg(long)]
     pub dt: Option<f64>,
 
-    /// Display label, 1–64 chars of `[A-Za-z0-9 ,._-]`.
+    /// Display label, 1–128 chars of `[A-Za-z0-9 ,._-]`.
     #[arg(long, value_name = "TEXT")]
     pub label: Option<String>,
 
@@ -9893,6 +9913,8 @@ camdl eval MODEL --expr "a,b"
 
 ```
 camdl dev compile / camdl dev doctest      (see "Compiler passthroughs")
+camdl dev label HANDLE LABEL [--dry-run] [--store DIR]
+camdl dev label --from-file TSV [--dry-run] [--store DIR]
 ```
 
 ### Sensitivity analysis

@@ -10,7 +10,7 @@
 //! whole by a rename, and the `.lock` in the final folder for an in-place run.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -402,6 +402,161 @@ impl Store {
         Ok(())
     }
 
+    /// Read-only: resolves `handle_text` and collects the completed listings
+    /// (with their attributes, recorded sources, and dependency closure) to
+    /// record on a new labelled invocation via [`Store::apply_label`].
+    ///
+    /// - For a label handle (`@L`, `@L~1`), carries every completed listing of
+    ///   that invocation forward.
+    /// - For a result handle (run id, prefix or folder), verifies the result is
+    ///   completed on disk and carries forward only that result's own
+    ///   dependency, upstream by-product, and recorded-source closure from its
+    ///   answering invocation (leaving unrelated sibling results out).
+    pub fn plan_label(&self, handle_text: &str) -> Result<PlannedLabel> {
+        let handle: crate::handle::Handle = handle_text.parse()?;
+        let listings = self.listings(&handle)?;
+        match listings.by() {
+            crate::listings::By::Label { .. } => {
+                let answering = listings
+                    .answering()
+                    .ok_or_else(|| Error::NotFound { handle: handle_text.to_string() })?;
+                let mut entries: Vec<Listing<Pending>> = Vec::new();
+                for l in answering.invocation().record.listings().iter().filter(|l| l.completed()) {
+                    self.require_completed_on_disk(l.kind, &l.run_id, handle_text)?;
+                    entries.push(Listing {
+                        kind: l.kind.to_string(),
+                        run_id: l.run_id,
+                        attributes: l.attributes.clone(),
+                        source: l.source.cloned(),
+                        outcome: Pending::Planned,
+                    });
+                }
+                let Some(last) = entries.last() else {
+                    return Err(Error::NotFound { handle: handle_text.to_string() });
+                };
+                Ok(PlannedLabel {
+                    handle: handle_text.to_string(),
+                    primary_kind: last.kind.clone(),
+                    primary_run_id: last.run_id,
+                    entries,
+                })
+            }
+            crate::listings::By::Result { run_id } => {
+                let Some((dir, ident)) = self.inner.find_any_kind(&run_id)? else {
+                    return Err(Error::NotFound { handle: handle_text.to_string() });
+                };
+                check_completed_state(&dir, &run_id, &self.inner.kinds, handle_text)?;
+                let mut entries: Vec<Listing<Pending>> = Vec::new();
+                if let Some(answering) = listings.answering().filter(|a| !a.unfinished) {
+                    let src_listings = answering.invocation().record.listings();
+                    let mut needed: BTreeSet<Key> = BTreeSet::new();
+                    let mut queue: VecDeque<Key> = VecDeque::new();
+                    needed.insert(run_id);
+                    queue.push_back(run_id);
+                    // Include by-products (`Relation::Upstream`) of the target result listed in the same invocation.
+                    for l in src_listings.iter().filter(|l| l.completed()) {
+                        if needed.contains(&l.run_id) {
+                            continue;
+                        }
+                        if let Some((_, child_ident)) = self.inner.find_any_kind(&l.run_id)? {
+                            if child_ident.parent.as_ref().is_some_and(|p| p.relation == Relation::Upstream && p.run_id == run_id) {
+                                needed.insert(l.run_id);
+                                queue.push_back(l.run_id);
+                            }
+                        }
+                    }
+                    // Transitive upward closure: parent, deps, and recorded listing sources.
+                    while let Some(k) = queue.pop_front() {
+                        if let Some((d, id_file)) = self.inner.find_any_kind(&k)? {
+                            if let Some(p) = id_file.parent {
+                                if needed.insert(p.run_id) {
+                                    queue.push_back(p.run_id);
+                                }
+                            }
+                            if let Read::Ok(run_file) = read_record::<RunFile>(&d.join(RUN_FILE)) {
+                                for dep in run_file.deps {
+                                    if needed.insert(dep.run_id) {
+                                        queue.push_back(dep.run_id);
+                                    }
+                                }
+                            }
+                        }
+                        for l in src_listings.iter().filter(|l| l.run_id == k && l.completed()) {
+                            if let Some(src) = l.source {
+                                if needed.insert(src.run_id) {
+                                    queue.push_back(src.run_id);
+                                }
+                            }
+                        }
+                    }
+                    let mut seen: BTreeSet<(String, Key, Option<Key>)> = BTreeSet::new();
+                    for l in src_listings.iter().filter(|l| l.completed() && needed.contains(&l.run_id)) {
+                        let key = (l.kind.to_string(), l.run_id, l.source.map(|s| s.run_id));
+                        if !seen.insert(key) {
+                            continue;
+                        }
+                        if self.inner.find_completed(l.kind, &l.run_id)?.is_some() {
+                            entries.push(Listing {
+                                kind: l.kind.to_string(),
+                                run_id: l.run_id,
+                                attributes: l.attributes.clone(),
+                                source: l.source.cloned(),
+                                outcome: Pending::Planned,
+                            });
+                        }
+                    }
+                }
+                if !entries.iter().any(|e| e.run_id == run_id) {
+                    entries.push(Listing {
+                        kind: ident.kind.clone(),
+                        run_id,
+                        attributes: serde_json::json!({}),
+                        source: None,
+                        outcome: Pending::Planned,
+                    });
+                }
+                Ok(PlannedLabel {
+                    handle: handle_text.to_string(),
+                    primary_kind: ident.kind,
+                    primary_run_id: run_id,
+                    entries,
+                })
+            }
+        }
+    }
+
+    fn require_completed_on_disk(&self, kind: &str, run_id: &Key, handle_text: &str) -> Result<()> {
+        let Some(dir) = self.inner.find_any(kind, run_id)? else {
+            return Err(Error::NotFound { handle: handle_text.to_string() });
+        };
+        check_completed_state(&dir, run_id, &self.inner.kinds, handle_text)
+    }
+
+    /// Read-only: refuses `label` with [`Error::LabelInUse`] if another live
+    /// invocation currently holds it, otherwise returns the sequence number of
+    /// the latest closed invocation that currently holds `label` (if any).
+    pub fn check_label_available(&self, label: &crate::label::Label) -> Result<Option<u64>> {
+        for r in self.inner.running().iter().filter(|r| r.head.label.as_ref() == Some(label)) {
+            if &r.head.owner == this_owner() {
+                continue;
+            }
+            if self.inner.liveness(&r.head.owner, STALE_AFTER) == Liveness::Dead {
+                continue;
+            }
+            let running = r.results.iter().find(|l| l.outcome == Pending::Planned).map(|l| l.run_id);
+            return Err(Error::LabelInUse { label: label.to_string(), running, owner: r.head.owner.clone() });
+        }
+        Ok(label_holders(&self.inner, label.as_str()).first().map(Invocation::seq))
+    }
+
+    /// Records `planned`'s listings on the invocation `info` as reused,
+    /// without touching any stored result folder.
+    pub fn apply_label(&self, planned: PlannedLabel, info: &RunInfo) -> Result<()> {
+        let idx = info.shared.register(&self.inner, planned.entries, Reuse::IfCompleted)?;
+        info.shared.set(&idx, Outcome::Reused);
+        Ok(())
+    }
+
     /// Read-only: the content artifact holding `content`, when it is stored.
     /// Nothing is written, so a command that only plans can name it.
     pub fn get_content<C: ContentFiles>(&self, content: &C::Identity) -> Result<Option<Stored<C>>> {
@@ -570,6 +725,36 @@ impl Store {
         }
         let idx = info.shared.register(&self.inner, list, reuse)?;
         Ok(Entries { upstream: vec![idx[0]], by_products: idx[1..].iter().map(|i| vec![*i]).collect() })
+    }
+}
+
+/// A resolved handle ready to be recorded on a new labelled invocation via
+/// [`Store::apply_label`].
+#[derive(Debug, Clone)]
+pub struct PlannedLabel {
+    pub handle: String,
+    pub primary_kind: String,
+    pub primary_run_id: Key,
+    entries: Vec<Listing<Pending>>,
+}
+
+impl PlannedLabel {
+    /// How many result listings (the primary result plus its recorded
+    /// dependency/source closure) will be written to the invocation record.
+    pub fn n_listings(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+fn check_completed_state(dir: &Path, run_id: &Key, kinds: &Kinds, handle_text: &str) -> Result<()> {
+    match folder_state(dir, run_id, kinds) {
+        State::Completed { .. } => Ok(()),
+        State::Damaged { what, .. } => Err(Error::Damaged { run_id: *run_id, what }),
+        State::Running { .. } | State::Claim { .. } | State::HalfMade { .. } => {
+            Err(Error::NotCompleted { run_id: *run_id, status: "running" })
+        }
+        State::Failed { .. } => Err(Error::NotCompleted { run_id: *run_id, status: "failed" }),
+        State::Absent => Err(Error::NotFound { handle: handle_text.to_string() }),
     }
 }
 

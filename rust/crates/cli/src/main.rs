@@ -363,6 +363,9 @@ Examples:
   camdl dev doctest --gate docs/spec.md
 "))]
     Doctest(Passthrough),
+
+    /// Attach or move labels on completed results in the run store
+    Label(args::DevLabelArgs),
 }
 
 /// `camdl mre <fit|simulate>` — bundle a reproduction. See
@@ -654,6 +657,7 @@ fn main() {
             });
         }
         Command::Dev(DevCmd::Doctest(a)) => delegate("doctest", &a.args, compile),
+        Command::Dev(DevCmd::Label(a)) => store_commands::cmd_dev_label(a),
     }
 }
 

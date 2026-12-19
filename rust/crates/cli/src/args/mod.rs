@@ -7,7 +7,7 @@
 
 pub mod types;
 mod store_commands;
-pub use store_commands::{CleanArgs, ImportArgs, StatusArgs, StoreReindexArgs, VerifyArgs};
+pub use store_commands::{CleanArgs, DevLabelArgs, ImportArgs, StatusArgs, StoreReindexArgs, VerifyArgs};
 
 use std::path::PathBuf;
 use clap::{Args, ArgGroup};
@@ -944,7 +944,7 @@ pub struct FitRunArgs {
     #[input(store)]
     pub force: bool,
 
-    /// A name for this invocation, found again as `@LABEL` (1–64 chars after
+    /// A name for this invocation, found again as `@LABEL` (1–128 chars after
     /// trim; allowed: letters, digits, spaces, commas, dot, underscore,
     /// hyphen). It names the invocation, never a run: rerunning under another
     /// label reuses every stored run, and an invocation that makes one run
@@ -3044,7 +3044,7 @@ pub struct ProfileArgs {
     #[input(expands)]
     pub seeds: Option<SeedSpec>,
 
-    /// A name for this invocation, found again as `@LABEL` (1–64 chars after
+    /// A name for this invocation, found again as `@LABEL` (1–128 chars after
     /// trim; allowed: letters, digits, spaces, commas, dot, underscore,
     /// hyphen). It names the invocation and every point it asked for, never
     /// a point: rerunning under another label reuses every stored point.

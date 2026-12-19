@@ -130,7 +130,7 @@ fn label(s: &str) -> store::Label {
 #[test]
 fn the_longest_label_has_temporary_names_that_fit() {
     let root = tempfile::tempdir().unwrap();
-    let longest = "a".repeat(64);
+    let longest = "a".repeat(128);
     assert!(store::Label::parse(&format!("{longest}a")).is_err(), "the store's limit moved; check the bound below");
     LinkTree::claim(root.path(), Some(&label(&longest))).unwrap();
     for kind in [".camdl-new.", ".camdl-old."] {
