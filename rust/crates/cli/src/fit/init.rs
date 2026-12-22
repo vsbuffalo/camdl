@@ -146,25 +146,6 @@ pub(crate) fn draw_param_uniform_unconstrained(
     map_uniform_unconstrained(lo, hi, spec.scale, rng.uniform())
 }
 
-/// Per-chain uniform random draw within each parameter's draw box on its
-/// resolved scale, for every chain `0..n_chains` (keyed per parameter and
-/// chain, at `(filter_attempt = 0, check_attempt = 0, off_end_attempt = 0)`).
-pub(crate) fn build_uniform_chain_starts(
-    base: &[StartDrawSpec],
-    n_chains: usize,
-    seed: u64,
-) -> Vec<HashMap<String, f64>> {
-    (0..n_chains)
-        .map(|chain_id| {
-            base.iter()
-                .map(|spec| {
-                    (spec.name.clone(), draw_param_uniform(spec, seed, chain_id, 0, 0, 0))
-                })
-                .collect()
-        })
-        .collect()
-}
-
 /// Latin-hypercube stratified starts, scale-aware via [`StartDrawSpec::scale`].
 ///
 /// Algorithm (textbook stratified LHS):
@@ -221,28 +202,6 @@ pub(crate) fn build_lhs_chain_starts(
 /// chain draws `z ~ Uniform(-2, 2)` per parameter (Stan's `init_radius`,
 /// mc-stan.org Reference Manual, "Initialization"). Not configurable.
 pub(crate) const STAN_INIT_RADIUS: f64 = 2.0;
-
-/// Stan-style starts: i.i.d. `z ~ Uniform(-R, R)` on the unconstrained
-/// scale from the keyed per-parameter stream, squashed to the open unit
-/// interval `u = σ(z)` and mapped to natural scale via [`map_unit_to_box`].
-pub(crate) fn build_uniform_unconstrained_chain_starts(
-    base: &[StartDrawSpec],
-    n_chains: usize,
-    seed: u64,
-) -> Vec<HashMap<String, f64>> {
-    (0..n_chains)
-        .map(|chain_id| {
-            base.iter()
-                .map(|spec| {
-                    (
-                        spec.name.clone(),
-                        draw_param_uniform_unconstrained(spec, seed, chain_id, 0, 0, 0),
-                    )
-                })
-                .collect()
-        })
-        .collect()
-}
 
 #[cfg(test)]
 mod tests {
@@ -314,10 +273,9 @@ mod tests {
         let sig = |z: f64| 1.0 / (1.0 + (-z).exp());
         let band_lo = lo + (hi - lo) * sig(-STAN_INIT_RADIUS);
         let band_hi = lo + (hi - lo) * sig(STAN_INIT_RADIUS);
-        let base = vec![es("p", lo, hi, Transform::Identity)];
-        let starts = build_uniform_unconstrained_chain_starts(&base, 200, 7);
-        for c in &starts {
-            let v = c["p"];
+        let spec = es("p", lo, hi, Transform::Identity);
+        for c in 0..200 {
+            let v = draw_param_uniform_unconstrained(&spec, 7, c, 0, 0, 0);
             assert!(v > band_lo - 1e-12 && v < band_hi + 1e-12,
                 "start {v} escaped the σ(±2) interior band [{band_lo}, {band_hi}]");
             assert!(v > lo && v < hi, "start {v} on/outside bound [{lo}, {hi}]");
@@ -326,10 +284,9 @@ mod tests {
 
     #[test]
     fn uniform_unconstrained_log_param_stays_in_log_interior() {
-        let base = vec![es("rate", 1e-5, 1e-2, Transform::for_domain(1e-5, 1e-2, true).expect("domain"))];
-        let starts = build_uniform_unconstrained_chain_starts(&base, 200, 7);
-        for c in &starts {
-            let l = c["rate"].log10();
+        let spec = es("rate", 1e-5, 1e-2, Transform::for_domain(1e-5, 1e-2, true).expect("domain"));
+        for c in 0..200 {
+            let l = draw_param_uniform_unconstrained(&spec, 7, c, 0, 0, 0).log10();
             assert!(l > -4.65 && l < -2.35,
                 "log10(start) = {l} escaped the σ(±2) log-interior [-4.64, -2.36]");
         }
@@ -337,24 +294,36 @@ mod tests {
 
     #[test]
     fn uniform_unconstrained_deterministic_and_iid() {
-        let base = vec![
-            es("a", 0.0, 1.0, Transform::Identity),
-            es("b", 1e-3, 1.0, Transform::for_domain(1e-3, 1.0, true).expect("domain")),
-        ];
-        let s1 = build_uniform_unconstrained_chain_starts(&base, 16, 42);
-        let s2 = build_uniform_unconstrained_chain_starts(&base, 16, 42);
-        assert_eq!(s1, s2);
-        assert_ne!(s1[0]["a"], s1[1]["a"]);
-        assert_ne!(s1[0]["b"], s1[1]["b"]);
+        let a = es("a", 0.0, 1.0, Transform::Identity);
+        let b = es("b", 1e-3, 1.0, Transform::for_domain(1e-3, 1.0, true).expect("domain"));
+        for c in 0..16 {
+            assert_eq!(
+                draw_param_uniform_unconstrained(&a, 42, c, 0, 0, 0).to_bits(),
+                draw_param_uniform_unconstrained(&a, 42, c, 0, 0, 0).to_bits(),
+            );
+            assert_eq!(
+                draw_param_uniform_unconstrained(&b, 42, c, 0, 0, 0).to_bits(),
+                draw_param_uniform_unconstrained(&b, 42, c, 0, 0, 0).to_bits(),
+            );
+        }
+        assert_ne!(
+            draw_param_uniform_unconstrained(&a, 42, 0, 0, 0, 0),
+            draw_param_uniform_unconstrained(&a, 42, 1, 0, 0, 0),
+        );
+        assert_ne!(
+            draw_param_uniform_unconstrained(&b, 42, 0, 0, 0, 0),
+            draw_param_uniform_unconstrained(&b, 42, 1, 0, 0, 0),
+        );
     }
 
     #[test]
     fn uniform_draws_every_chain_including_chain_zero() {
-        let base = vec![ds("a", 0.0, 1.0, StartScale::Linear)];
-        let starts = build_uniform_chain_starts(&base, 4, 42);
-        assert_ne!(starts[0]["a"], 0.5, "chain 0 is drawn, not pinned to a scalar");
-        for c in &starts {
-            assert!(c["a"] >= 0.0 && c["a"] <= 1.0);
+        let spec = ds("a", 0.0, 1.0, StartScale::Linear);
+        let c0 = draw_param_uniform(&spec, 42, 0, 0, 0, 0);
+        assert_ne!(c0, 0.5, "chain 0 is drawn, not pinned to a scalar");
+        for c in 0..4 {
+            let v = draw_param_uniform(&spec, 42, c, 0, 0, 0);
+            assert!((0.0..=1.0).contains(&v));
         }
     }
 
@@ -413,95 +382,6 @@ mod tests {
     const MAPPED_VALUE_REL_TOL: f64 = 1e-15;
 
     #[test]
-    fn invariant_2a_parameter_set_and_order_invariance() {
-        let a = ds("alpha", 0.1, 0.9, StartScale::Linear);
-        let b = ds("beta", 0.05, 1.5, StartScale::Log);
-        let g = ds("gamma", 0.01, 0.5, StartScale::Log);
-        let d = ds("delta", 1.0, 10.0, StartScale::Linear);
-
-        for builder in [
-            build_uniform_unconstrained_chain_starts
-                as fn(&[StartDrawSpec], usize, u64) -> Vec<HashMap<String, f64>>,
-            build_uniform_chain_starts,
-        ] {
-            let s1 = builder(&[a.clone(), b.clone(), g.clone()], 4, 7);
-            let s2 = builder(&[g.clone(), a.clone()], 4, 7);
-            let s3 = builder(&[d.clone(), a.clone(), g.clone(), b.clone()], 4, 7);
-            for c in 0..4 {
-                assert_eq!(s1[c]["alpha"].to_bits(), s2[c]["alpha"].to_bits(), "alpha chain {c} s1 vs s2");
-                assert_eq!(s1[c]["gamma"].to_bits(), s2[c]["gamma"].to_bits(), "gamma chain {c} s1 vs s2");
-                assert_eq!(s1[c]["alpha"].to_bits(), s3[c]["alpha"].to_bits(), "alpha chain {c} s1 vs s3");
-                assert_eq!(s1[c]["gamma"].to_bits(), s3[c]["gamma"].to_bits(), "gamma chain {c} s1 vs s3");
-            }
-        }
-    }
-
-    #[test]
-    fn invariant_2c_changing_one_range_keeps_sibling_and_unit_draw() {
-        let a = ds("alpha", 0.1, 0.9, StartScale::Linear);
-        // Linear range change: [1, 10] -> [2, 20]
-        let b_lin_1 = ds("beta", 1.0, 10.0, StartScale::Linear);
-        let b_lin_2 = ds("beta", 2.0, 20.0, StartScale::Linear);
-        // Log range change: [1, 100] -> [10, 1000]
-        let b_log_1 = ds("beta", 1.0, 100.0, StartScale::Log);
-        let b_log_2 = ds("beta", 10.0, 1000.0, StartScale::Log);
-
-        for (tag, builder) in [
-            (
-                "uniform_unconstrained",
-                build_uniform_unconstrained_chain_starts
-                    as fn(&[StartDrawSpec], usize, u64) -> Vec<HashMap<String, f64>>,
-            ),
-            ("uniform", build_uniform_chain_starts),
-        ] {
-            let s1 = builder(&[a.clone(), b_lin_1.clone()], 6, 7);
-            let s2 = builder(&[a.clone(), b_lin_2.clone()], 6, 7);
-            let sl1 = builder(&[a.clone(), b_log_1.clone()], 6, 7);
-            let sl2 = builder(&[a.clone(), b_log_2.clone()], 6, 7);
-            for c in 0..6 {
-                assert_eq!(s1[c]["alpha"].to_bits(), s2[c]["alpha"].to_bits());
-                assert_eq!(sl1[c]["alpha"].to_bits(), sl2[c]["alpha"].to_bits());
-                // Underlying unit draw `u` is identical because key is unchanged.
-                let u_a = start_rng(tag, 7, "beta", c, 0, 0, 0).uniform();
-                let u_b = start_rng(tag, 7, "beta", c, 0, 0, 0).uniform();
-                assert_eq!(u_a.to_bits(), u_b.to_bits());
-                // Linear normalized position preserved.
-                let p1 = (s1[c]["beta"] - 1.0) / 9.0;
-                let p2 = (s2[c]["beta"] - 2.0) / 18.0;
-                assert!((p1 - p2).abs() < 1e-14, "{tag} chain {c} linear norm pos {p1} vs {p2}");
-                // Log normalized position preserved.
-                let lp1 = (sl1[c]["beta"] / 1.0).ln() / (100.0_f64 / 1.0).ln();
-                let lp2 = (sl2[c]["beta"] / 10.0).ln() / (1000.0_f64 / 10.0).ln();
-                assert!((lp1 - lp2).abs() < 1e-14, "{tag} chain {c} log norm pos {lp1} vs {lp2}");
-            }
-        }
-    }
-
-    #[test]
-    fn invariant_2d_chain_count_prefix_invariance() {
-        let specs = vec![
-            ds("alpha", 0.1, 0.9, StartScale::Linear),
-            ds("beta", 0.05, 1.5, StartScale::Log),
-        ];
-        for builder in [
-            build_uniform_unconstrained_chain_starts
-                as fn(&[StartDrawSpec], usize, u64) -> Vec<HashMap<String, f64>>,
-            build_uniform_chain_starts,
-        ] {
-            let s1 = builder(&specs, 1, 7);
-            let s4 = builder(&specs, 4, 7);
-            let s12 = builder(&specs, 12, 7);
-            for name in ["alpha", "beta"] {
-                assert_eq!(s1[0][name].to_bits(), s4[0][name].to_bits());
-                assert_eq!(s1[0][name].to_bits(), s12[0][name].to_bits());
-                for c in 0..4 {
-                    assert_eq!(s4[c][name].to_bits(), s12[c][name].to_bits());
-                }
-            }
-        }
-    }
-
-    #[test]
     fn attempt_triples_produce_pairwise_distinct_streams() {
         let triples = [
             (0, 0, 0),
@@ -534,18 +414,18 @@ mod tests {
         // Unit draws `u` and linear-box mappings are exact bit patterns on every
         // platform; log-box and sigmoid mappings are checked within
         // `MAPPED_VALUE_REL_TOL`.
-        let vectors: [(&str, u64, &str, usize, usize, usize, usize, u64, u64, f64, f64); 9] = [
-            ("uniform_unconstrained", 1, "R0_term", 0, 0, 0, 0, 0x3fcd07e47dc3c0b8, 0x3fd20328324e4d16, 12.366577073810994, 13.123799001521421),
-            ("uniform_unconstrained", 7, "R0_term", 0, 0, 0, 0, 0x3fd4f47b4fdb01c4, 0x3fd729fc3fe267d0, 15.818393447183412, 16.073603995348098),
-            ("uniform_unconstrained", 7, "rho",     7, 0, 0, 0, 0x3fea4fa0db0dc2d5, 0x3fe83fb3e27168ab, 53.077811485651495, 48.33446885805704),
-            ("uniform",               1, "R0_term", 0, 0, 0, 0, 0x3fdeba6ff8006180, 0x3fdefb8cc666b466, 22.983825161132156, 22.984413061090752),
-            ("uniform",               7, "rho",     7, 0, 0, 0, 0x3fe2fe62d8db5c37, 0x3fe2651be0af7cf9, 30.334814847370364, 30.255013513467446),
-            ("from_prior",            7, "R0_term", 0, 0, 0, 0, 0x3fcd286a317de0a0, 0x3fd2102a7a3259da, 12.396643041597363, 13.147815365382938),
-            ("uniform_unconstrained", 7, "R0_term", 0, 1, 0, 0, 0x3fb88a325ef4a388, 0x3fc69dadbf950e37,  8.976634742013356, 10.64882314101477),
-            ("uniform_unconstrained", 7, "R0_term", 0, 0, 1, 0, 0x3fe7105b0e54a415, 0x3fe5a6af3eaa1cde, 41.408696123636744, 40.08236166372313),
-            ("uniform_unconstrained", 7, "R0_term", 0, 0, 0, 1, 0x3fb8d5f038847728, 0x3fc6bbf9b034fc77,  9.002053221850048, 10.665510799304665),
+        let vectors: [(&str, u64, &str, usize, usize, usize, usize, u64, u64, f64, f64, f64); 9] = [
+            ("uniform_unconstrained", 1, "R0_term", 0, 0, 0, 0, 0x3fcd07e47dc3c0b8, 0x3fd20328324e4d16, 12.366577073810994, 0.30087513219412854, 13.123799001521421),
+            ("uniform_unconstrained", 7, "R0_term", 0, 0, 0, 0, 0x3fd4f47b4fdb01c4, 0x3fd729fc3fe267d0, 15.818393447183412, 0.36717092103878846, 16.073603995348098),
+            ("uniform_unconstrained", 7, "rho",     7, 0, 0, 0, 0x3fea4fa0db0dc2d5, 0x3fe83fb3e27168ab, 53.077811485651495, 0.7271661848822418,  48.33446885805704),
+            ("uniform",               1, "R0_term", 0, 0, 0, 0, 0x3fdeba6ff8006180, 0x3fdefb8cc666b466, 22.983825161132156, 0.48411175129133655, 22.984413061090752),
+            ("uniform",               7, "rho",     7, 0, 0, 0, 0x3fe2fe62d8db5c37, 0x3fe2651be0af7cf9, 30.334814847370364, 0.5739810770217832,  30.255013513467446),
+            ("from_prior",            7, "R0_term", 0, 0, 0, 0, 0x3fcd286a317de0a0, 0x3fd2102a7a3259da, 12.396643041597363, 0.30147295610863234, 13.147815365382938),
+            ("uniform_unconstrained", 7, "R0_term", 0, 1, 0, 0, 0x3fb88a325ef4a388, 0x3fc69dadbf950e37,  8.976634742013356, 0.23254329952318017, 10.64882314101477),
+            ("uniform_unconstrained", 7, "R0_term", 0, 0, 1, 0, 0x3fe7105b0e54a415, 0x3fe5a6af3eaa1cde, 41.408696123636744, 0.6659525180952915,  40.08236166372313),
+            ("uniform_unconstrained", 7, "R0_term", 0, 0, 0, 1, 0x3fb8d5f038847728, 0x3fc6bbf9b034fc77,  9.002053221850048, 0.2330553071025757,  10.665510799304665),
         ];
-        for (rule, seed, name, cid, f, c, e, u_bits, lin_bits, exp_log, exp_uu_log) in vectors {
+        for (rule, seed, name, cid, f, c, e, u_bits, lin_bits, exp_log, exp_uu_lin, exp_uu_log) in vectors {
             let u = start_rng(rule, seed, name, cid, f, c, e).uniform();
             assert_eq!(u.to_bits(), u_bits, "unit draw mismatch for ({rule}, {seed}, {name}, {cid}, {f}, {c}, {e})");
             let lin = map_unit_to_box(0.1, 0.9, StartScale::Linear, u);
@@ -553,6 +433,9 @@ mod tests {
             let logv = map_unit_to_box(7.1, 82.0, StartScale::Log, u);
             let rel_log = (logv - exp_log).abs() / exp_log.abs();
             assert!(rel_log <= MAPPED_VALUE_REL_TOL, "log map rel err {rel_log} > {MAPPED_VALUE_REL_TOL}");
+            let uu_lin = map_uniform_unconstrained(0.1, 0.9, StartScale::Linear, u);
+            let rel_uu_lin = (uu_lin - exp_uu_lin).abs() / exp_uu_lin.abs();
+            assert!(rel_uu_lin <= MAPPED_VALUE_REL_TOL, "uu_lin map rel err {rel_uu_lin} > {MAPPED_VALUE_REL_TOL}");
             let uu_log = map_uniform_unconstrained(7.1, 82.0, StartScale::Log, u);
             let rel_uu = (uu_log - exp_uu_log).abs() / exp_uu_log.abs();
             assert!(rel_uu <= MAPPED_VALUE_REL_TOL, "uu_log map rel err {rel_uu} > {MAPPED_VALUE_REL_TOL}");

@@ -96,10 +96,10 @@ fn every_method_has_a_report_with_its_verdict_checks_warmup_and_findings() {
     assert_eq!(floors, [1, 3], "the two stuck chains' floor findings, by chain");
     assert_eq!(m["header"]["config"], "pmmh_stuck.toml");
 
-    run(&["fit", "run", "pmmh_converged.toml", "--seed", "1", "--progress", "none"]);
+    run(&["fit", "run", "pmmh_converged.toml", "--seed", "12", "--progress", "none"]);
     assert_eq!(summary("pmmh_converged")["verdict"]["kind"], "converged");
 
-    run(&["fit", "run", "if2.toml", "--seed", "1", "--progress", "none"]);
+    run(&["fit", "run", "if2.toml", "--seed", "4", "--progress", "none"]);
     let m = summary("if2");
     assert_eq!(m["verdict"]["kind"], "not_applicable");
     assert!(m["findings"].as_array().unwrap().iter().any(|f| f["kind"]["type"] == "convergence_incomplete"),

@@ -119,45 +119,48 @@ stuck.summary	stdout	line	⚠ chain 1:	took no step after burn-in
 stuck.summary	stdout	line	⚠ chain 3:	took no step after burn-in
 stuck.summary	stdout	line	chains 1, 3 not compared:	the trace has 1.0 effective draws
 converged	stderr	line	fit:	pmmh_converged.toml (method=pmmh)
-converged	stderr	line	log L̂ mean	-177.0
-converged	stderr	block	pfilter noise check	⚠ no noise measurement
+converged	stderr	line	log L̂ mean	-69.6
+converged	stderr	line	log L̂ mean	sd σ = 2.22
+converged	stderr	line	log L̂ ratio spread s	3.38 ±0.55
+converged	stderr	line	acceptance ceiling 2·Φ(-s/2)	9.1%
+converged	stderr	block	pfilter noise check	⚠ ceiling below target
 converged	stderr	line	pmmh:	4 chains × 2000 steps × 100 particles
 converged	stderr	line	chain 2:	start 1 of 10 refused by the filter
-converged	stderr	block	acceptance rates:	0           30.6% ✓                   8.440e-1        0 / 1000
-converged	stderr	block	acceptance rates:	1           34.3% ✓                   8.568e-1        0 / 1000
-converged	stderr	block	acceptance rates:	2           35.3% ✓                   9.210e-1        0 / 1000
-converged	stderr	block	acceptance rates:	3           35.5% ✓                   9.696e-1        0 / 1000
-converged	stderr	line	beta         Rhat=	1.008 ✓ ESS bulk=331 tail=284 (82.8% of 400 draws)
-converged	stderr	line	gamma        Rhat=	1.015 ✓ ESS bulk=350 tail=368 (87.6% of 400 draws)
+converged	stderr	block	acceptance rates:	0           38.3% ✓                   7.079e-1        0 / 1000
+converged	stderr	block	acceptance rates:	1           41.6% ✓                   9.053e-1        0 / 1000
+converged	stderr	block	acceptance rates:	2           32.1% ✓                    1.165e0        0 / 1000
+converged	stderr	block	acceptance rates:	3           36.6% ✓                   7.947e-1        0 / 1000
+converged	stderr	line	beta         Rhat=	1.004 ✓ ESS bulk=350 tail=370 (87.6% of 400 draws)
+converged	stderr	line	gamma        Rhat=	1.006 ✓ ESS bulk=314 tail=166 (78.5% of 400 draws)
 converged	stderr	line	draws.tsv:	400 posterior samples (all 4 params)
 converged	stderr	line	✓ converged	✓ converged
-converged	stderr	line	max R̂	1.015 (gamma), threshold 1.05
+converged	stderr	line	max R̂	1.006 (gamma), threshold 1.05
 converged	stderr	line	pmmh complete in	(8000 PF evaluations
-converged	stderr	line	loglik at the highest log-posterior draw	-44.2 (chain 2)
+converged	stderr	line	loglik at the highest log-posterior draw	-44.1 (chain 0)
 converged	stderr	line	stored pmmh	/runs/pmmh-
-converged.summary	stdout	line	pmmh	4 chains · 400 draws · loglik -44.2
+converged.summary	stdout	line	pmmh	4 chains · 400 draws · loglik -44.1
 converged.summary	stdout	line	✓ converged	✓ converged
-converged.summary	stdout	line	max R̂	1.015 (gamma), threshold 1.05
+converged.summary	stdout	line	max R̂	1.006 (gamma), threshold 1.05
 converged.summary	stdout	line	parameters above threshold	0 of 2 parameters above threshold · chains' log-likelihoods agree
 converged.summary	stdout	line	forkable	0/400 forkable
-converged.summary	stdout	line	gamma                  0.1171	350        368    1.015
-converged.summary	stdout	line	beta                   0.5774	331        284    1.008
-converged.summary	stdout	line	gamma             1.000	1.015     0.999   folded 128 117 90 55
-converged.summary	stdout	line	beta              1.008	0.993     1.006   bulk   99 100 68 54
-converged.summary	stdout	line	acceptance =	0.339 (mean across chains)
-converged.summary	stdout	line	ESS/iter =	0.0828  (min-param ESS 331 / 4000 raw sampling iters)
-converged.summary	stdout	line	      1  	-44.74     -0.01    0.12
+converged.summary	stdout	line	gamma                  0.1169	314        166    1.006
+converged.summary	stdout	line	beta                   0.5811	350        370    1.004
+converged.summary	stdout	line	gamma             1.002	1.006     0.996   folded 83 88 52 122
+converged.summary	stdout	line	beta              1.000	1.004     0.995   folded 140 85 47 97
+converged.summary	stdout	line	acceptance =	0.371 (mean across chains)
+converged.summary	stdout	line	ESS/iter =	0.0785  (min-param ESS 314 / 4000 raw sampling iters)
+converged.summary	stdout	line	      1  	-44.79     +0.05    0.51
 resumed	stderr	line	fit:	pmmh_resumed.toml (method=pmmh)
 resumed	stderr	line	chain 0:	resuming from step 2000
 resumed	stderr	line	chain 3:	resuming from step 2000
 resumed	stderr	line	pmmh:	4 chains × 2500 steps × 100 particles
 resumed	stderr	line	chain 1: resuming from step	2000
-resumed	stderr	block	acceptance rates:	0           29.7% ✓                   8.440e-1        0 / 1000
-resumed	stderr	block	acceptance rates:	1           33.0% ✓                   8.568e-1        0 / 1000
-resumed	stderr	block	acceptance rates:	2           34.9% ✓                   9.210e-1        0 / 1000
-resumed	stderr	block	acceptance rates:	3           35.9% ✓                   9.696e-1        0 / 1000
-resumed	stderr	line	beta         Rhat=	1.013 ✓ ESS bulk=391 tail=537 (65.1% of 600 draws)
-resumed	stderr	line	gamma        Rhat=	1.011 ✓ ESS bulk=473 tail=500 (78.9% of 600 draws)
+resumed	stderr	block	acceptance rates:	0           37.9% ✓                   7.079e-1        0 / 1000
+resumed	stderr	block	acceptance rates:	1           40.2% ✓                   9.053e-1        0 / 1000
+resumed	stderr	block	acceptance rates:	2           32.1% ✓                    1.165e0        0 / 1000
+resumed	stderr	block	acceptance rates:	3           36.0% ✓                   7.947e-1        0 / 1000
+resumed	stderr	line	beta         Rhat=	1.005 ✓ ESS bulk=518 tail=352 (86.4% of 600 draws)
+resumed	stderr	line	gamma        Rhat=	1.007 ✓ ESS bulk=474 tail=234 (79.0% of 600 draws)
 resumed	stderr	line	draws.tsv:	600 posterior samples (all 4 params)
 resumed	stderr	line	pmmh complete in	(2000 PF evaluations
 resumed	stderr	line	stored pmmh	/runs/pmmh-
@@ -198,22 +201,22 @@ pgas	stderr	line	best complete-data ll:	-116.3 (chain 0)
 pgas	stderr	line	stored pgas	/runs/pgas-
 if2	stderr	line	fit:	if2.toml (method=if2)
 if2	stderr	line	running	4 chains × 200 particles × 20 iterations, cooling=0.9, dt=1
-if2	stderr	line	beta         log_interval	[0.05, 2]  start=0.2838 z=-0.12  step(z)=0.050 ≈ 0.0216 natural at start 0.5 (default)
-if2	stderr	line	gamma        log_interval	[0.02, 1]  start=0.0554 z=-1.04  step(z)=0.050 ≈ 0.0095 natural at start 0.2 (default)
+if2	stderr	line	beta         log_interval	[0.05, 2]  start=0.6092 z=0.74  step(z)=0.050 ≈ 0.0216 natural at start 0.5 (default)
+if2	stderr	line	gamma        log_interval	[0.02, 1]  start=0.1504 z=0.06  step(z)=0.050 ≈ 0.0095 natural at start 0.2 (default)
 if2	stderr	line	parameters use the default step	2/2
 if2	stderr	line	cooling:	cf50=0.90, reached at iter 50 (target), over a 20-iteration run × 14 observed times
-if2	stderr	line	chain 0: ll=	-44.3
-if2	stderr	line	best chain:	1 (loglik=-44.17 ± 0.01)
-if2	stderr	line	chain clean logliks:	[-44.2, -44.2, -44.2, -44.3]
+if2	stderr	line	chain 0: ll=	-44.5
+if2	stderr	line	best chain:	3 (loglik=-44.19 ± 0.01)
+if2	stderr	line	chain clean logliks:	[-44.2, -44.2, -44.2, -44.2]
 if2	stderr	line	Â (IF2 chain agreement)	threshold 1.01
-if2	stderr	line	beta         Â=	1.718 ✗
-if2	stderr	line	gamma        Â=	1.851 ✗
-if2	stderr	line	dt = 0.5000	ll = -45.71 ± 0.02   Δ = -1.50 nats
-if2	stderr	line	⚠ MARGINAL:	leg-1 |Δ| = 1.50 nats < τ = 2.00
+if2	stderr	line	beta         Â=	2.610 ✗
+if2	stderr	line	gamma        Â=	3.021 ✗
+if2	stderr	line	dt = 0.5000	ll = -45.83 ± 0.02   Δ = -1.64 nats
+if2	stderr	line	⚠ MARGINAL:	leg-1 |Δ| = 1.64 nats < τ = 2.00
 if2	stderr	line	Auto step for 'beta'	0.0500 in its transformed coordinate
-if2	stderr	line	parameters have Â > 1.1	2/2 parameters have Â > 1.1 (max 1.85)
+if2	stderr	line	parameters have Â > 1.1	2/2 parameters have Â > 1.1 (max 3.02)
 if2	stderr	line	error(s)	1 error(s), 0 warning(s), 2 info
-if2	stderr	line	best ll=	-44.2 (chain 1)
+if2	stderr	line	best ll=	-44.2 (chain 3)
 if2	stderr	line	stored if2	/runs/if2-
 nlopt	stderr	line	fit:	nlopt.toml (method=nl-sbplx)
 nlopt	stderr	line	── method:	nl-sbplx
@@ -240,14 +243,14 @@ fail	stderr	line	error running pmmh:	all 2 chains failed init-eval with PFDegene
 fail	events	line	"type":"bad_init"	"severity":"error"
 fail	events	line	"event":"method_report"	"outcome":"failed"
 fail	events	line	"event":"method_report"	all 2 chains failed init-eval
-compare	stdout	line	@converged	trained        14   -44.31   -0.13   0.877    0.40   -0.6 dB, within noise   3.652   +0.171   3.263   +0.133        1.00    0.64
-compare	stdout	line	@if2	trained        14   -44.18       —       —       —                       —   3.481        —   3.130        —        1.00    0.71
+compare	stdout	line	@converged	trained        14   -44.55   -0.28   0.757    1.03   -1.2 dB, within noise   3.648   +0.077   3.278   +0.089        0.93    0.43
+compare	stdout	line	@if2	trained        14   -44.27       —       —       —                       —   3.570        —   3.189        —        0.93    0.64
 compare	stdout	line	Scored steps:	14 (t0=0).  Baseline: @if2.
-compare	stdout	line	filter-noise MC SE of elpd:	@if2 ±0.03, @converged ±0.02
-compare	stdout	line	lag-1 autocorrelation	@converged +0.16
+compare	stdout	line	filter-noise MC SE of elpd:	@if2 ±0.04, @converged ±0.04
+compare	stdout	line	lag-1 autocorrelation	@converged +0.05
 compare	stderr	line	compare: '@if2':	5 replicate scores
 compare	stderr	line	compare: '@converged':	5 replicate scores
-pfilter	stdout	line	-44.0509	-44.0509
+pfilter	stdout	line	-43.8714	-43.8714
 pfilter	stderr	line	pfilter: objective:	full likelihood (if2.toml does not set ic_free = true)
 pfilter	stderr	line	pfilter: bound streams:	cases(poisson)
 pfilter	stderr	line	pfilter:	14 observation boundaries × 1 streams, 200 particles, dt=1, seed=1
@@ -262,6 +265,8 @@ stuck.excluded	stdout	line	ESS/iter =	0.00388  (min-param ESS 6 / 1500 raw sampl
 stuck.excluded	stdout	block	(every chain is listed, including the excluded 3	the chains are compared over all of them)
 stuck.excluded	stdout	line	      3  	-197.07         —       —   not assessed
 stuck.excluded	stderr	line	warning: --exclude-chains dropped chain(s) 3	(3 of 4 chains kept)
+stuck.frozen_only	stdout	line	beta                   0.2606	2          —        ∞
+stuck.frozen_only	stdout	line	gamma                  0.1499	2          —        —
 pgas.summary	stdout	line	/runs/pgas-	/seed_1-
 pgas.summary	stdout	line	pgas	2 chains · 40 draws · 2 chains saved paths
 pgas.summary	stdout	line	seeded from:	from_prior (one independent draw per chain)
@@ -297,20 +302,21 @@ pgas.explain	stdout	block	`frozen-disagree`: cells where every chain sits consta
 if2.summary	stdout	line	if2	4 chains
 if2.summary	stdout	line	seeded from:	from_prior (one independent draw per chain)
 if2.summary	stdout	line	best loglik:	-44.2 (if2)  (loglik-eval, max across chains)
-if2.summary	stdout	block	compound convergence gate	Â leg:           max Â = 1.851 (gamma)  ✗  (threshold 1.01)
-if2.summary	stdout	line	decibans leg:	Δ = 0.6 dB / threshold 30.0 dB  ✓  (σ_max=0.02)
+if2.summary	stdout	block	compound convergence gate	Â leg:           max Â = 3.021 (gamma)  ✗  (threshold 1.01)
+if2.summary	stdout	line	decibans leg:	Δ = 0.1 dB / threshold 30.0 dB  ✓  (σ_max=0.02)
 if2.summary	stdout	line	overall:	✗ FAIL
 if2.summary	stdout	line	parameter estimates (loglik-eval, selected chain θ̂)	Â threshold 1.01
-if2.summary	stdout	line	beta         =	0.562523      Â=1.718 ✗
-if2.summary	stdout	line	gamma        =	0.092370      Â=1.851 ✗
+if2.summary	stdout	line	beta         =	0.556401      Â=2.610 ✗
+if2.summary	stdout	line	gamma        =	0.084275      Â=3.021 ✗
 if2.summary	stdout	line	per-chain loglik-eval	(4 chains)
 if2.summary	stdout	line	     0       -44.21	± 0.01
-if2.summary	stdout	line	     1       -44.17	± 0.01  ← selected
-if2.summary	stdout	block	ESS at θ̂	min  =     1684  (at obs step 2)    mean =     3063
-if2.summary	stdout	block	dt-convergence at θ̂ (Richardson)	verdict: MARGINAL    (leg-1 |Δ| = 1.50 nats < τ = 2.00; leg-2 |Δ| = 2.88 nats in [τ, 2τ]
+if2.summary	stdout	line	     3       -44.19	± 0.01  ← selected
+if2.summary	stdout	block	ESS at θ̂	min  =     1664  (at obs step 2)    mean =     3068
+if2.summary	stdout	block	dt-convergence at θ̂ (Richardson)	verdict: MARGINAL    (leg-1 |Δ| = 1.64 nats < τ = 2.00; leg-2 |Δ| = 3.13 nats in [τ, 2τ]
 if2.summary	stdout	line	threshold τ = 2.00 nats	(SE-aware floor 4·σ_max = 2.00)
-if2.summary	stdout	line	dt =  1.0000	ll =    -44.20 ± 0.02   (fit)
-if2.summary	stdout	line	dt =  0.2500	ll =    -47.09 ± 0.01
+if2.summary	stdout	line	dt =  1.0000	ll =    -44.19 ± 0.01   (fit)
+if2.summary	stdout	line	dt =  0.2500	ll =    -47.32 ± 0.04
+if2.summary	stdout	line	⚠ PF-SE inflated	as dt halved (auxiliary signal).
 if2.summary	stdout	block	provenance	final_params.toml ↔ mle_params.toml: ✓ params match
 if2.summary	stdout	line	fit_state.toml ↔ final_params.toml:	✓ params match
 nlopt.summary	stdout	line	nl-sbplx	nl-sbplx
@@ -322,23 +328,23 @@ fail.summary	stderr	line	names a fit run that did not complete and is not read:	
 fail.summary	stderr	line	names a fit run that did not complete and is not read:	failed while pmmh: error running pmmh
 fail.summary	stderr	line	names a fit run that did not complete and is not read:	all 2 chains failed init-eval with PFDegenerate
 pfilter.replicates	stdout	line	seed	status
-pfilter.replicates	stdout	line	-44.3532	ok
+pfilter.replicates	stdout	line	-44.3557	ok
 pfilter.replicates	stderr	line	pfilter:	3 replicates × 100 particles
-pfilter.replicates	stderr	line	loglik =	-44.1 ± 0.09 SE (replicate SD = 0.17, ESS = 2.9; 3 replicates, N=100)
+pfilter.replicates	stderr	line	loglik =	-44.2 ± 0.08 SE (replicate SD = 0.13, ESS = 3.0; 3 replicates, N=100)
 pfilter.replicates	stderr	line	stored	pfilter/sir-
 pfilter.files	stderr	line	[info] --save-filtering	emits filtering marginals
 pfilter.files	stderr	line	trace written to	tr.tsv
 pfilter.files	stderr	line	pf-health written to	h.tsv
 pfilter.files	stderr	line	pf-health summary	(14 obs, N=100)
-pfilter.files	stderr	line	ESS fraction:	median 80.7%, worst 38.6%
-pfilter.files	stderr	line	log-weight variance	median 0.88, max 5.70
-pfilter.files	stderr	line	implied N to avoid collapse	~2 (median step), ~17 (worst step)
+pfilter.files	stderr	line	ESS fraction:	median 81.2%, worst 39.6%
+pfilter.files	stderr	line	log-weight variance	median 0.68, max 5.19
+pfilter.files	stderr	line	implied N to avoid collapse	~1 (median step), ~13 (worst step)
 pfilter.files	stderr	line	Snyder et al. 2008 heuristic	not a guarantee
 pfilter.files	stderr	line	final particle states	(100 particles) at t=14 written to fs.tsv
 pfilter.files	stderr	line	sample paths written to	2 sample paths written to p.tsv
-pfilter.files	stderr	line	prequential trace written:	elpd=-44.73, mean_crps=3.622, PIT 90% cov=0.93
-pfilter.files	stderr	line	worst-scored observations	(5 of 14 scored; together 42.8% of elpd -44.7)
-pfilter.files	stderr	block	worst-scored observations	67         [62, 104]    -4.2 (-4.2)    9.5%  0.09     51.5
+pfilter.files	stderr	line	prequential trace written:	elpd=-44.42, mean_crps=3.599, PIT 90% cov=1.00
+pfilter.files	stderr	line	worst-scored observations	(5 of 14 scored; together 42.9% of elpd -44.4)
+pfilter.files	stderr	block	worst-scored observations	67         [65, 104]    -4.3 (-4.3)    9.6%  0.07     55.4
 pfilter.files	stderr	line	filtering marginals written to	f.tsv
 pfilter.files	stderr	line	loglik written to	ll.toml
 pfilter.no_data	stderr	line	error: pfilter needs observation data to score:	or `--fit FOO.toml` with a [data.observations] section.
@@ -391,10 +397,10 @@ list	stderr	line	fits	fits
 list	stderr	line	sims	sims
 list	stdout	line	converged	/runs/pmmh-
 list	stdout	line	LABEL	BEST_LL
-list	stdout	line	converged	-44.20
+list	stdout	line	converged	-44.09
 show	stdout	block	kind	fit_run
 show	stdout	block	method	if2
-show	stdout	block	seed	1
+show	stdout	block	seed	4
 cat	stdout	line	t_start	flow_infection
 cat	stdout	line	1076	619
 show.refused	stderr	line	error:	no run matches 'zzzzzzzz' in the run store camdl-store
@@ -404,5 +410,5 @@ fit.diff	stdout	line	algorithm:	"if2" → "pmmh"
 fit.diff	stdout	line	particles:	200 → 100
 fit.diff.refused	stderr	line	error loading nope.toml:	cannot read nope.toml
 fit.table	stdout	line	fit_id	best_ll
-fit.table	stdout	line	converged	pmmh     pmmh    yes             -44.2 marginal
-fit.table.md	stdout	line	| converged |	| pmmh | pmmh | ✓ | -44.2 | marginal |
+fit.table	stdout	line	converged	pmmh     pmmh    yes             -44.1 marginal
+fit.table.md	stdout	line	| converged |	| pmmh | pmmh | ✓ | -44.1 | marginal |

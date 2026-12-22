@@ -195,12 +195,13 @@ fn guard_start(
         guarded.refused.push(super::chain_starts::RejectedStart {
             chain_id, attempt, values, reason, ess: runner::ess_at_refusal(&e),
         });
-        let cs = super::runner::redraw_chain_start_for(
+        let redrawn = super::runner::redraw_chain_start_for(
             config, estimate, starts, n_chains, chain_id, seed, attempt + 1,
         )?;
-        guarded.start = config.layout.instantiate(&cs, &super::layout::GridPoint::empty())
+        guarded.refused.extend(redrawn.rejected);
+        guarded.start = config.layout.instantiate(&redrawn.start, &super::layout::GridPoint::empty())
             .map_err(|e| format!("chain {}: {e}", ChainIndex(chain_id)))?;
-        guarded.redrawn = Some(cs);
+        guarded.redrawn = Some(redrawn.start);
     }
 }
 

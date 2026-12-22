@@ -1149,12 +1149,13 @@ pub fn run_method(
                         chain, attempt + 1, super::chain_starts::MAX_START_ATTEMPTS,
                         reason));
                     attempt += 1;
-                    let cs = super::runner::redraw_chain_start_for(
+                    let redrawn = super::runner::redraw_chain_start_for(
                         &config, estimate, starts, n_chains, chain_id, seed, attempt,
                     )?;
-                    start_vec = config.layout.instantiate(&cs, &super::layout::GridPoint::empty())
+                    retry_rejected.lock().unwrap().extend(redrawn.rejected);
+                    start_vec = config.layout.instantiate(&redrawn.start, &super::layout::GridPoint::empty())
                         .map_err(|e| format!("pgas chain {}: {e}", chain))?;
-                    retry_accepted.lock().unwrap()[chain_id] = Some(cs);
+                    retry_accepted.lock().unwrap()[chain_id] = Some(redrawn.start);
                     continue;
                 }
                 // The chain's starting pair has non-finite complete-data

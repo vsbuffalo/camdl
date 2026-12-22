@@ -907,17 +907,26 @@ fn start_source_v5_hashes_resolved_scales_for_box_rules_only() {
         "changing start_scale under a box-drawing rule must re-key",
     );
 
-    // Under `single` (and other non-box rules), `scales` is empty and changing `start_scale` does not re-key.
-    let single_lin = source_of(&cfg_with(
-        "start = 0.4, start_scale = \"linear\"",
+    // Under all five non-box rules (`single`, `from_table`, `from_posterior`,
+    // `from_mle`, `from_params`), `scales` is empty and changing `start_scale`
+    // does not re-key.
+    for starts_line in [
         "starts = \"single\"",
-    ));
-    let single_log = source_of(&cfg_with(
-        "start = 0.4, start_scale = \"log\"",
-        "starts = \"single\"",
-    ));
-    assert!(single_lin.scales.is_empty());
-    assert_eq!(single_lin.content_hash(), single_log.content_hash());
+        "starts = { from_table = \"t.tsv\" }",
+        "starts = { from_posterior = \"p.tsv\" }",
+        "starts = { from_mle = \"m.toml\" }",
+        "starts = { from_params = \"q.toml\" }",
+    ] {
+        let s_lin = source_of(&cfg_with("start = 0.4, start_scale = \"linear\"", starts_line));
+        let s_log = source_of(&cfg_with("start = 0.4, start_scale = \"log\"", starts_line));
+        assert!(s_lin.scales.is_empty(), "{starts_line}: scales must be empty");
+        assert!(s_log.scales.is_empty(), "{starts_line}: scales must be empty");
+        assert_eq!(
+            s_lin.content_hash(),
+            s_log.content_hash(),
+            "{starts_line}: changing start_scale must not re-key",
+        );
+    }
 
     // Under `from_prior`, a parameter WITH a sampleable prior is omitted from `scales`,
     // while a parameter with `prior = { flat = {} }` draws from the box and enters `scales`.

@@ -350,7 +350,7 @@ fn if2_killed_and_rerun_writes_the_uninterrupted_bytes() {
 
 #[test]
 fn nl_sbplx_killed_and_rerun_writes_the_uninterrupted_bytes() {
-    let (a, b) = uninterrupted_vs_killed_and_rerun("nlsbplx", &nl_sbplx(0.002), Duration::from_millis(500));
+    let (a, b) = uninterrupted_vs_killed_and_rerun("nlsbplx", &nl_sbplx(0.0005), Duration::from_millis(500));
     assert_same("nl-sbplx", "an uninterrupted and a killed-and-rerun run", &a, &b);
 }
 

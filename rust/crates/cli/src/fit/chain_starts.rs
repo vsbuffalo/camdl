@@ -184,6 +184,16 @@ pub(crate) fn is_keyed_rule(rule: &ChainStarts) -> bool {
     )
 }
 
+/// The outcome of redrawing a single chain after a filter or trajectory
+/// refusal: the new accepted start plus any intermediate draws refused by
+/// `CompiledModel::check_params` during that redraw (recorded in
+/// `chain_starts.tsv`).
+#[derive(Debug, Clone)]
+pub struct RedrawnStart {
+    pub start: ChainStart,
+    pub rejected: Vec<RejectedStart>,
+}
+
 /// A fresh, independent start for `chain_id` under the same rule: attempt
 /// `attempt` (1-based; 0 is the original draw) of the bounded retry.
 ///
@@ -191,7 +201,9 @@ pub(crate) fn is_keyed_rule(rule: &ChainStarts) -> bool {
 /// `chain_id` is drawn at `(filter_attempt = attempt, check_attempt, off_end_attempt)`,
 /// so retrying one chain never touches or alters any other chain. For `lhs`
 /// and `from_posterior`, the rule is re-run at a seed derived from
-/// `(seed, attempt)` and this chain's slot is taken.
+/// `(seed, attempt)` and this chain's slot is taken. Any intermediate draws
+/// refused by `CompiledModel::check_params` are returned in
+/// [`RedrawnStart::rejected`] so callers record them in `chain_starts.tsv`.
 pub fn redraw_chain_start(
     ctx: &StartContext<'_>,
     starts: &ResolvedStarts,
@@ -199,17 +211,22 @@ pub fn redraw_chain_start(
     chain_id: usize,
     seed: u64,
     attempt: usize,
-) -> Result<ChainStart, InitError> {
+) -> Result<RedrawnStart, InitError> {
     if is_keyed_rule(&starts.rule) {
         return redraw_keyed_chain_start(ctx, &starts.rule, chain_id, seed, attempt);
     }
     let seed_k = seed ^ (attempt as u64).wrapping_mul(0xa24b_aed4_963e_e407);
     let fresh = draw_chain_starts(ctx, starts, n_chains, seed_k)?;
+    let rejected: Vec<RejectedStart> = fresh
+        .rejected
+        .into_iter()
+        .filter(|r| r.chain_id == chain_id)
+        .collect();
     let mut cs = fresh.starts.into_iter().nth(chain_id).ok_or(InitError::Unresolved {
         rule: starts.rule.spelled(),
     })?;
     cs.chain_id = chain_id;
-    Ok(cs)
+    Ok(RedrawnStart { start: cs, rejected })
 }
 
 impl DrawnStarts {
@@ -248,8 +265,9 @@ impl DrawnStarts {
             }
         }
         for mut r in rejected {
-            let offset = prior_counts.get(&r.chain_id).copied().unwrap_or(0);
-            r.attempt += offset;
+            let slot = prior_counts.entry(r.chain_id).or_insert(0);
+            r.attempt = *slot;
+            *slot += 1;
             self.rejected.push(r);
         }
         self.rejected.sort_by_key(|r| (r.chain_id, r.attempt));
@@ -665,30 +683,6 @@ pub(crate) fn draw_param_off_ends(
     val
 }
 
-/// Draw a full chain under `uniform` with a caller-supplied unit draw function
-/// `(param_name, off_end_attempt) -> u ∈ [0, 1)` and per-parameter off-end
-/// redraws. Production uses `start_rng`; retry tests pass an injected closure.
-#[cfg(test)]
-pub(crate) fn draw_uniform_chain_off_ends_with(
-    base_specs: &[EstimatedSpec],
-    draw_specs: &[super::init::StartDrawSpec],
-    mut unit_draw: impl FnMut(&str, usize) -> f64,
-) -> HashMap<String, f64> {
-    let draw_by_name: HashMap<&str, &super::init::StartDrawSpec> =
-        draw_specs.iter().map(|s| (s.name.as_str(), s)).collect();
-    let mut values = HashMap::with_capacity(base_specs.len());
-    for base in base_specs {
-        let spec = draw_by_name[base.name.as_str()];
-        let (lo, hi) = spec.draw_bounds;
-        let val = draw_param_off_ends(&base.transform, |off_end_attempt| {
-            let u = unit_draw(&spec.name, off_end_attempt);
-            super::init::map_unit_to_box(lo, hi, spec.scale, u)
-        });
-        values.insert(base.name.clone(), val);
-    }
-    values
-}
-
 /// Seed salt for the redraw of an unkeyed (`lhs`) drawn start that landed on a
 /// bound, distinct from [`redraw_chain_start`]'s so the two retries never
 /// share a draw.
@@ -897,6 +891,64 @@ fn draw_keyed_chain(
     Ok(ChainStart { chain_id, values, source })
 }
 
+/// Draw one chain under a keyed rule at `filter_attempt`, applying
+/// per-parameter off-end redraws and retrying the chain on
+/// `CompiledModel::check_params` failure up to [`MAX_START_ATTEMPTS`] times.
+/// Returns the accepted start and every `check_params`-refused attempt so both
+/// initial draws and filter-failure redraws record them in `chain_starts.tsv`.
+#[allow(clippy::too_many_arguments)]
+fn draw_keyed_chain_checked(
+    ctx: &StartContext<'_>,
+    rule: &ChainStarts,
+    prepared_prior: Option<&PreparedFromPrior<'_>>,
+    chain_id: usize,
+    seed: u64,
+    filter_attempt: usize,
+    box_fallbacks: &mut Vec<String>,
+) -> Result<RedrawnStart, InitError> {
+    let check_model = ctx.check_model.filter(|_| ctx.layout.swept().is_empty());
+    let empty_grid = GridPoint::empty();
+    let mut rejected = Vec::new();
+    let mut check_attempt = 0usize;
+    loop {
+        let cs = draw_keyed_chain(
+            ctx,
+            rule,
+            prepared_prior,
+            chain_id,
+            seed,
+            filter_attempt,
+            check_attempt,
+            true,
+            box_fallbacks,
+        )?;
+        let Some(compiled) = check_model else {
+            return Ok(RedrawnStart { start: cs, rejected });
+        };
+        let vec = ctx
+            .layout
+            .instantiate(&cs, &empty_grid)
+            .map_err(|e| InitError::InvalidParams { chain_id, msg: e.to_string() })?;
+        match compiled.check_params(vec.as_slice()) {
+            Ok(()) => return Ok(RedrawnStart { start: cs, rejected }),
+            Err(err) => {
+                let reason = err.to_string();
+                if check_attempt + 1 >= MAX_START_ATTEMPTS {
+                    return Err(InitError::InvalidParams { chain_id, msg: reason });
+                }
+                rejected.push(RejectedStart {
+                    chain_id,
+                    attempt: check_attempt,
+                    values: cs.values,
+                    reason,
+                    ess: None,
+                });
+                check_attempt += 1;
+            }
+        }
+    }
+}
+
 /// Redraw a single chain under a keyed rule at `filter_attempt >= 1`, including
 /// per-parameter off-end redraws and `check_params` validation.
 fn redraw_keyed_chain_start(
@@ -905,7 +957,7 @@ fn redraw_keyed_chain_start(
     chain_id: usize,
     seed: u64,
     filter_attempt: usize,
-) -> Result<ChainStart, InitError> {
+) -> Result<RedrawnStart, InitError> {
     if matches!(rule, ChainStarts::Spread(Spread::Uniform | Spread::UniformUnconstrained)) {
         refuse_spread_without_finite_box(ctx.draw_specs)?;
     }
@@ -915,38 +967,15 @@ fn redraw_keyed_chain_start(
         None
     };
     let mut box_fallbacks = Vec::new();
-    let check_model = ctx.check_model.filter(|_| ctx.layout.swept().is_empty());
-    let empty_grid = GridPoint::empty();
-    let mut check_attempt = 0usize;
-    loop {
-        let cs = draw_keyed_chain(
-            ctx,
-            rule,
-            prepared_prior.as_ref(),
-            chain_id,
-            seed,
-            filter_attempt,
-            check_attempt,
-            true,
-            &mut box_fallbacks,
-        )?;
-        let Some(compiled) = check_model else {
-            return Ok(cs);
-        };
-        let vec = ctx
-            .layout
-            .instantiate(&cs, &empty_grid)
-            .map_err(|e| InitError::InvalidParams { chain_id, msg: e.to_string() })?;
-        match compiled.check_params(vec.as_slice()) {
-            Ok(()) => return Ok(cs),
-            Err(err) => {
-                if check_attempt + 1 >= MAX_START_ATTEMPTS {
-                    return Err(InitError::InvalidParams { chain_id, msg: err.to_string() });
-                }
-                check_attempt += 1;
-            }
-        }
-    }
+    draw_keyed_chain_checked(
+        ctx,
+        rule,
+        prepared_prior.as_ref(),
+        chain_id,
+        seed,
+        filter_attempt,
+        &mut box_fallbacks,
+    )
 }
 
 /// Draw `n_chains` starts under `starts`.
@@ -1073,52 +1102,22 @@ fn draw_keyed_chain_starts(
         None
     };
 
-    let check_model = ctx.check_model.filter(|_| ctx.layout.swept().is_empty());
-    let empty_grid = GridPoint::empty();
     let mut box_fallbacks: Vec<String> = Vec::new();
     let mut chain_starts: Vec<ChainStart> = Vec::with_capacity(n_chains);
     let mut rejected: Vec<RejectedStart> = Vec::new();
 
     for chain_id in 0..n_chains {
-        let mut check_attempt = 0usize;
-        let accepted = loop {
-            let cs = draw_keyed_chain(
-                ctx,
-                rule,
-                prepared_prior.as_ref(),
-                chain_id,
-                seed,
-                0,
-                check_attempt,
-                true,
-                &mut box_fallbacks,
-            )?;
-            let Some(compiled) = check_model else {
-                break cs;
-            };
-            let vec = ctx
-                .layout
-                .instantiate(&cs, &empty_grid)
-                .map_err(|e| InitError::InvalidParams { chain_id, msg: e.to_string() })?;
-            match compiled.check_params(vec.as_slice()) {
-                Ok(()) => break cs,
-                Err(err) => {
-                    let reason = err.to_string();
-                    if check_attempt + 1 >= MAX_START_ATTEMPTS {
-                        return Err(InitError::InvalidParams { chain_id, msg: reason });
-                    }
-                    rejected.push(RejectedStart {
-                        chain_id,
-                        attempt: check_attempt,
-                        values: cs.values,
-                        reason,
-                        ess: None,
-                    });
-                    check_attempt += 1;
-                }
-            }
-        };
-        chain_starts.push(accepted);
+        let drawn = draw_keyed_chain_checked(
+            ctx,
+            rule,
+            prepared_prior.as_ref(),
+            chain_id,
+            seed,
+            0,
+            &mut box_fallbacks,
+        )?;
+        chain_starts.push(drawn.start);
+        rejected.extend(drawn.rejected);
     }
 
     if !box_fallbacks.is_empty() {
@@ -1172,26 +1171,28 @@ fn draw_chain_starts_once(
         ChainStarts::Point(Point::Declared) => {
             draw_single(base_specs, n_chains)?
         }
-        ChainStarts::Spread(Spread::Uniform) => {
-            from_maps(
-                super::init::build_uniform_chain_starts(ctx.draw_specs, n_chains, seed),
-                |chain_id| InitSource::UniformDraw { seed: derive_chain_seed(seed, chain_id) },
-            )
+        ChainStarts::Spread(Spread::Uniform) | ChainStarts::Spread(Spread::UniformUnconstrained) => {
+            let mut box_fallbacks = Vec::new();
+            let mut starts = Vec::with_capacity(n_chains);
+            for chain_id in 0..n_chains {
+                starts.push(draw_keyed_chain(
+                    ctx,
+                    &rule,
+                    None,
+                    chain_id,
+                    seed,
+                    0,
+                    0,
+                    false,
+                    &mut box_fallbacks,
+                )?);
+            }
+            starts
         }
         ChainStarts::Spread(Spread::Lhs) => {
             from_maps(
                 super::init::build_lhs_chain_starts(ctx.draw_specs, n_chains, seed),
                 |chain_id| InitSource::LhsCell { row: chain_id },
-            )
-        }
-        ChainStarts::Spread(Spread::UniformUnconstrained) => {
-            from_maps(
-                super::init::build_uniform_unconstrained_chain_starts(
-                    ctx.draw_specs, n_chains, seed,
-                ),
-                |chain_id| InitSource::UnconstrainedDraw {
-                    seed: derive_chain_seed(seed, chain_id),
-                },
             )
         }
         ChainStarts::Spread(Spread::FromPrior) => {
@@ -2469,9 +2470,9 @@ mod tests {
             let starts = ResolvedStarts::bare(rule.clone());
             let first = draw_chain_starts(&ctx, &starts, 3, 7).unwrap();
             for chain_id in 0..3 {
-                let a1 = redraw_chain_start(&ctx, &starts, 3, chain_id, 7, 1).unwrap();
-                let a1_again = redraw_chain_start(&ctx, &starts, 3, chain_id, 7, 1).unwrap();
-                let a2 = redraw_chain_start(&ctx, &starts, 3, chain_id, 7, 2).unwrap();
+                let a1 = redraw_chain_start(&ctx, &starts, 3, chain_id, 7, 1).unwrap().start;
+                let a1_again = redraw_chain_start(&ctx, &starts, 3, chain_id, 7, 1).unwrap().start;
+                let a2 = redraw_chain_start(&ctx, &starts, 3, chain_id, 7, 2).unwrap().start;
                 assert_eq!(a1.chain_id, chain_id);
                 assert_eq!(a1.values, a1_again.values, "{rule}: a redraw is reproducible");
                 assert_ne!(a1.values["beta"], first.starts[chain_id].values["beta"],
@@ -3156,7 +3157,7 @@ mod tests {
         assert!(matches!(uniform.starts[0].source, InitSource::UniformDraw { .. }));
         assert_eq!(
             uniform.starts[0].values["beta"],
-            super::super::init::build_uniform_chain_starts(&specs, 1, 7)[0]["beta"],
+            super::super::init::draw_param_uniform(&specs[0], 7, 0, 0, 0, 0),
         );
 
         let lhs = draw(&fx, &ResolvedStarts::bare(ChainStarts::Spread(Spread::Lhs)), 1, 7).unwrap();
@@ -3172,7 +3173,7 @@ mod tests {
         assert!(matches!(uu.starts[0].source, InitSource::UnconstrainedDraw { .. }));
         assert_eq!(
             uu.starts[0].values["beta"],
-            super::super::init::build_uniform_unconstrained_chain_starts(&specs, 1, 7)[0]["beta"],
+            super::super::init::draw_param_uniform_unconstrained(&specs[0], 7, 0, 0, 0, 0),
         );
     }
 
@@ -3441,55 +3442,371 @@ mod tests {
                 }
             }
         }
+        // Also check 2d chain-count invariance under `from_prior` (both sampled prior
+        // and flat-prior box fallback).
+        let fp_fx = mk_resolved(
+            vec![
+                mk_param(
+                    "alpha",
+                    0.5,
+                    Some(ir::parameter::PriorDist::Beta(ir::parameter::BetaPrior { alpha: 2.0, beta: 2.0 })),
+                    Some((0.01, 0.99)),
+                ),
+                mk_param("beta", 0.5, None, Some((0.05, 5.0))),
+            ],
+            &["alpha", "beta"],
+        );
+        let fp_ds = vec![
+            super::super::init::StartDrawSpec { name: "alpha".into(), draw_bounds: (0.01, 0.99), scale: StartScale::Linear },
+            super::super::init::StartDrawSpec { name: "beta".into(), draw_bounds: (0.1, 2.0), scale: StartScale::Log },
+        ];
+        let fp_rs = ResolvedStarts::bare(ChainStarts::from_prior());
+        let fp_1 = draw_chain_starts(&StartContext { layout: &fp_fx.layout, draw_specs: &fp_ds, priors: &fp_fx.priors, check_model: None }, &fp_rs, 1, 7).unwrap();
+        let fp_4 = draw_chain_starts(&StartContext { layout: &fp_fx.layout, draw_specs: &fp_ds, priors: &fp_fx.priors, check_model: None }, &fp_rs, 4, 7).unwrap();
+        let fp_12 = draw_chain_starts(&StartContext { layout: &fp_fx.layout, draw_specs: &fp_ds, priors: &fp_fx.priors, check_model: None }, &fp_rs, 12, 7).unwrap();
+        for name in ["alpha", "beta"] {
+            assert_eq!(fp_1.starts[0].values[name].to_bits(), fp_12.starts[0].values[name].to_bits(), "from_prior 2d c=0 {name}");
+            for c in 0..4 {
+                assert_eq!(fp_4.starts[c].values[name].to_bits(), fp_12.starts[c].values[name].to_bits(), "from_prior 2d c={c} {name}");
+            }
+        }
     }
 
     #[test]
-    fn off_end_redraw_moves_only_the_boundary_parameter_and_caps_at_max_attempts() {
+    fn keyed_rules_satisfy_2c_range_change_keeps_sibling_and_unit_position() {
         use super::super::config_v2::StartScale;
         use super::super::init::StartDrawSpec;
 
-        let base = vec![
-            EstimatedSpec {
-                name: "alpha".into(),
-                index: 0,
-                transform: Transform::Interval { lo: 0.0, hi: 1.0 },
-                written_start: None,
-            },
-            EstimatedSpec {
-                name: "beta".into(),
-                index: 1,
-                transform: Transform::Interval { lo: 0.0, hi: 1.0 },
-                written_start: None,
-            },
-        ];
-        let ds = vec![
-            StartDrawSpec { name: "alpha".into(), draw_bounds: (0.0, 1.0), scale: StartScale::Linear },
-            StartDrawSpec { name: "beta".into(), draw_bounds: (0.0, 1.0), scale: StartScale::Linear },
-        ];
+        let fx = mk_resolved(
+            vec![
+                mk_param("alpha", 0.5, None, Some((0.01, 0.99))),
+                mk_param("beta", 5.0, None, Some((0.5, 2000.0))),
+            ],
+            &["alpha", "beta"],
+        );
+        let a = StartDrawSpec { name: "alpha".into(), draw_bounds: (0.1, 0.9), scale: StartScale::Linear };
+        let b_lin_1 = StartDrawSpec { name: "beta".into(), draw_bounds: (1.0, 10.0), scale: StartScale::Linear };
+        let b_lin_2 = StartDrawSpec { name: "beta".into(), draw_bounds: (2.0, 20.0), scale: StartScale::Linear };
+        let b_log_1 = StartDrawSpec { name: "beta".into(), draw_bounds: (1.0, 100.0), scale: StartScale::Log };
+        let b_log_2 = StartDrawSpec { name: "beta".into(), draw_bounds: (10.0, 1000.0), scale: StartScale::Log };
 
-        // Inject u == 0.0 on alpha at attempt 0 (on the bound!), interior 0.37 at attempt 1;
-        // beta draws 0.61 at attempt 0 and must never advance to attempt 1.
-        let mut beta_attempts = Vec::new();
-        let vals = draw_uniform_chain_off_ends_with(&base, &ds, |name, attempt| {
-            if name == "alpha" {
-                if attempt == 0 { 0.0 } else { 0.37 }
-            } else {
-                beta_attempts.push(attempt);
-                if attempt == 0 { 0.61 } else { 0.99 }
+        for rule in [ChainStarts::uniform_unconstrained(), ChainStarts::Spread(Spread::Uniform)] {
+            let rs = ResolvedStarts::bare(rule.clone());
+            let draw_with = |ds: &[StartDrawSpec]| {
+                draw_chain_starts(
+                    &StartContext { layout: &fx.layout, draw_specs: ds, priors: &fx.priors, check_model: None },
+                    &rs, 6, 7,
+                ).unwrap()
+            };
+            let s1 = draw_with(&[a.clone(), b_lin_1.clone()]);
+            let s2 = draw_with(&[a.clone(), b_lin_2.clone()]);
+            let sl1 = draw_with(&[a.clone(), b_log_1.clone()]);
+            let sl2 = draw_with(&[a.clone(), b_log_2.clone()]);
+            for c in 0..6 {
+                assert_eq!(s1.starts[c].values["alpha"].to_bits(), s2.starts[c].values["alpha"].to_bits());
+                assert_eq!(sl1.starts[c].values["alpha"].to_bits(), sl2.starts[c].values["alpha"].to_bits());
+                // Linear normalized position preserved across [1, 10] -> [2, 20].
+                let p1 = (s1.starts[c].values["beta"] - 1.0) / 9.0;
+                let p2 = (s2.starts[c].values["beta"] - 2.0) / 18.0;
+                assert!((p1 - p2).abs() < 1e-14, "{rule} chain {c} linear norm pos {p1} vs {p2}");
+                // Log normalized position preserved across [1, 100] -> [10, 1000].
+                let lp1 = (sl1.starts[c].values["beta"] / 1.0).ln() / (100.0_f64 / 1.0).ln();
+                let lp2 = (sl2.starts[c].values["beta"] / 10.0).ln() / (1000.0_f64 / 10.0).ln();
+                assert!((lp1 - lp2).abs() < 1e-14, "{rule} chain {c} log norm pos {lp1} vs {lp2}");
             }
-        });
-        assert_eq!(vals["alpha"].to_bits(), 0.37_f64.to_bits());
-        assert_eq!(vals["beta"].to_bits(), 0.61_f64.to_bits());
-        assert_eq!(beta_attempts, vec![0], "sibling parameter must stay at attempt 0");
+        }
+    }
 
-        // When every injected draw is on the bound, loop stops after MAX_START_ATTEMPTS.
+    /// Issue 1: exercise the shipped `draw_chain_starts` -> `draw_keyed_chain`
+    /// path when one parameter (`edge`) lands within rounding of a search bound
+    /// at `off_end_attempt = 0` and must redraw, while sibling `sib` must keep
+    /// the exact bit pattern it draws when `edge` never triggers a redraw.
+    #[test]
+    fn off_end_redraw_moves_only_the_boundary_parameter_through_draw_chain_starts() {
+        use super::super::config_v2::StartScale;
+        use super::super::init::StartDrawSpec;
+
+        // Helper: baseline draw for `sib` alone (no `edge`, so never off-end).
+        let sib_only_fx = mk_resolved(
+            vec![mk_param(
+                "sib",
+                0.5,
+                Some(ir::parameter::PriorDist::Uniform(ir::parameter::UniformPrior { lower: 0.1, upper: 0.9 })),
+                Some((0.0, 1.0)),
+            )],
+            &["sib"],
+        );
+        let sib_only_ds = vec![StartDrawSpec {
+            name: "sib".into(),
+            draw_bounds: (0.1, 0.9),
+            scale: StartScale::Linear,
+        }];
+
+        // (a) `from_prior`: `edge ~ Beta(0.05, 1)` on `[0, 1]` lands within rounding
+        //     of 0 on ~32% of chains at `off_end_attempt = 0`.
+        let fp_fx = mk_resolved(
+            vec![
+                mk_param(
+                    "edge",
+                    0.5,
+                    Some(ir::parameter::PriorDist::Beta(ir::parameter::BetaPrior { alpha: 0.05, beta: 1.0 })),
+                    Some((0.0, 1.0)),
+                ),
+                mk_param(
+                    "sib",
+                    0.5,
+                    Some(ir::parameter::PriorDist::Uniform(ir::parameter::UniformPrior { lower: 0.1, upper: 0.9 })),
+                    Some((0.0, 1.0)),
+                ),
+            ],
+            &["edge", "sib"],
+        );
+        let fp_ds = vec![
+            StartDrawSpec { name: "edge".into(), draw_bounds: (0.0, 1.0), scale: StartScale::Linear },
+            sib_only_ds[0].clone(),
+        ];
+
+        // (b) `uniform` and `uniform_unconstrained`: search bounds `[0, 1]` have
+        //     `within_rounding_of_an_end(v) == true` for `v <= 1e-10`.
+        //     Give `edge` a draw box `(0.0, 2e-10)` inside `[0, 1]` so ~50% of chains
+        //     land within rounding of 0 at attempt 0 and redraw to `> 1e-10`.
+        let box_fx = mk_resolved(
+            vec![
+                mk_param("edge", 0.5, None, Some((0.0, 1.0))),
+                mk_param("sib", 0.5, None, Some((0.0, 1.0))),
+            ],
+            &["edge", "sib"],
+        );
+        let box_ds = vec![
+            StartDrawSpec { name: "edge".into(), draw_bounds: (0.0, 2e-10), scale: StartScale::Linear },
+            sib_only_ds[0].clone(),
+        ];
+
+        let cases: Vec<(&str, ChainStarts, &TestFixture, &[StartDrawSpec])> = vec![
+            ("from_prior", ChainStarts::from_prior(), &fp_fx, &fp_ds),
+            ("uniform", ChainStarts::Spread(Spread::Uniform), &box_fx, &box_ds),
+            ("uniform_unconstrained", ChainStarts::uniform_unconstrained(), &box_fx, &box_ds),
+        ];
+
+        for (label, rule, fx, ds) in cases {
+            let rs = ResolvedStarts::bare(rule);
+            let ctx = StartContext { layout: &fx.layout, draw_specs: ds, priors: &fx.priors, check_model: None };
+            let once = draw_chain_starts_once(&ctx, &rs, 32, 7).unwrap();
+            let drawn = draw_chain_starts(&ctx, &rs, 32, 7).unwrap();
+            let sib_base = draw_chain_starts(
+                &StartContext { layout: &sib_only_fx.layout, draw_specs: &sib_only_ds, priors: &sib_only_fx.priors, check_model: None },
+                &rs, 32, 7,
+            ).unwrap();
+
+            let edge_transform = &fx.layout.estimated()[0].transform;
+            let mut hit_count = 0usize;
+            for c in 0..32 {
+                let first_edge = once.starts[c].values["edge"];
+                let final_edge = drawn.starts[c].values["edge"];
+                if edge_transform.within_rounding_of_an_end(first_edge) {
+                    hit_count += 1;
+                    assert!(
+                        !edge_transform.within_rounding_of_an_end(final_edge),
+                        "{label} chain {c}: edge was not redrawn off the bound (still {final_edge})",
+                    );
+                    assert_ne!(
+                        first_edge.to_bits(),
+                        final_edge.to_bits(),
+                        "{label} chain {c}: edge must move on off-end redraw",
+                    );
+                } else {
+                    assert_eq!(
+                        first_edge.to_bits(),
+                        final_edge.to_bits(),
+                        "{label} chain {c}: interior edge must not move",
+                    );
+                }
+                // Critical check: sibling `sib` must keep its attempt-0 bit pattern
+                // even on the exact chains where `edge` redrew off an end.
+                assert_eq!(
+                    drawn.starts[c].values["sib"].to_bits(),
+                    sib_base.starts[c].values["sib"].to_bits(),
+                    "{label} chain {c}: off-end redraw of `edge` moved sibling `sib`!",
+                );
+            }
+            assert!(hit_count >= 4, "{label}: precondition failed — only {hit_count} chains hit the bound at attempt 0");
+        }
+
+        // Max-attempts termination through `draw_chain_starts`: when every draw of `edge`
+        // stays within rounding of 0 (`draw_bounds = (0.0, 1e-12)` inside `[0, 1]`),
+        // `draw_chain_starts` terminates after `MAX_START_ATTEMPTS` and leaves `sib` untouched.
+        let stuck_ds = vec![
+            StartDrawSpec { name: "edge".into(), draw_bounds: (0.0, 1e-12), scale: StartScale::Linear },
+            sib_only_ds[0].clone(),
+        ];
+        let rs_u = ResolvedStarts::bare(ChainStarts::Spread(Spread::Uniform));
+        let stuck_drawn = draw_chain_starts(
+            &StartContext { layout: &box_fx.layout, draw_specs: &stuck_ds, priors: &box_fx.priors, check_model: None },
+            &rs_u, 4, 7,
+        ).unwrap();
+        let sib_u = draw_chain_starts(
+            &StartContext { layout: &sib_only_fx.layout, draw_specs: &sib_only_ds, priors: &sib_only_fx.priors, check_model: None },
+            &rs_u, 4, 7,
+        ).unwrap();
+        for c in 0..4 {
+            assert_eq!(stuck_drawn.starts[c].values["sib"].to_bits(), sib_u.starts[c].values["sib"].to_bits());
+        }
         let mut calls = 0usize;
-        let stuck = draw_param_off_ends(&base[0].transform, |_| {
+        let stuck = draw_param_off_ends(&box_fx.layout.estimated()[0].transform, |_| {
             calls += 1;
             0.0
         });
         assert_eq!(stuck, 0.0);
         assert_eq!(calls, MAX_START_ATTEMPTS + 1, "attempt 0 plus MAX_START_ATTEMPTS retries");
+    }
+
+    /// Issue 6 & 8: filter-failure retry of one chain (`redraw_chain_start`)
+    /// leaves every other chain's start bit-identical, and returns any
+    /// `check_params`-refused intermediate attempts so `with_retry_outcome`
+    /// records them in `chain_starts.tsv`.
+    #[test]
+    fn filter_retry_of_one_chain_leaves_other_chains_unchanged_and_records_check_rejections() {
+        let fx = mk_resolved(
+            vec![
+                mk_param("beta", 0.5, Some(ir::parameter::PriorDist::Uniform(ir::parameter::UniformPrior { lower: 0.1, upper: 2.0 })), Some((0.05, 5.0))),
+                mk_param("gamma", 0.2, Some(ir::parameter::PriorDist::Uniform(ir::parameter::UniformPrior { lower: 0.05, upper: 1.0 })), Some((0.01, 2.0))),
+            ],
+            &["beta", "gamma"],
+        );
+        let ds = draw_specs_of(fx.layout.estimated());
+        let ctx = StartContext { layout: &fx.layout, draw_specs: &ds, priors: &fx.priors, check_model: None };
+
+        for rule in [
+            ChainStarts::uniform_unconstrained(),
+            ChainStarts::Spread(Spread::Uniform),
+            ChainStarts::from_prior(),
+        ] {
+            let rs = ResolvedStarts::bare(rule.clone());
+            let initial = draw_chain_starts(&ctx, &rs, 4, 7).unwrap();
+            let redrawn = redraw_chain_start(&ctx, &rs, 4, 1, 7, 1).unwrap();
+            assert!(redrawn.rejected.is_empty());
+            assert_ne!(
+                redrawn.start.values["beta"].to_bits(),
+                initial.starts[1].values["beta"].to_bits(),
+                "{rule}: chain 1 filter retry must draw a fresh start",
+            );
+            let mut accepted = vec![None; 4];
+            accepted[1] = Some(redrawn.start.clone());
+            let filter_rej = vec![RejectedStart {
+                chain_id: 1,
+                attempt: 0,
+                values: initial.starts[1].values.clone(),
+                reason: "synthetic filter refusal".into(),
+                ess: Some(1.0),
+            }];
+            let folded = initial.clone().with_retry_outcome(accepted, filter_rej, vec![]);
+            for other in [0usize, 2, 3] {
+                for name in ["beta", "gamma"] {
+                    assert_eq!(
+                        folded.starts[other].values[name].to_bits(),
+                        initial.starts[other].values[name].to_bits(),
+                        "{rule}: filter retry of chain 1 must not move chain {other} {name}",
+                    );
+                }
+            }
+            assert_eq!(folded.starts[1].values["beta"].to_bits(), redrawn.start.values["beta"].to_bits());
+            assert_eq!(folded.attempts_before(1), 1);
+            assert_eq!(folded.attempts_before(0), 0);
+        }
+
+        // Verify `redraw_chain_start` returns `check_params`-refused draws when a model
+        // rejects some draws during a filter redraw (Fourier model with period spanning `[-8, 8]`).
+        let fourier_src = r#"
+time_unit = 'days
+compartments { S, I }
+parameters {
+    beta : rate in [0.05, 5.0]
+    P    : real dim T in [-10 'days, 10 'days]
+    N0   : count in [100, 100000]
+}
+forcing {
+    seas : fourier 'ratio {
+        period    = P
+        harmonics = [[0.1, 0.0]]
+    }
+}
+init {
+    S = N0 - 1
+    I = 1
+}
+transitions {
+    inf : S --> I @ beta * (1 + seas(t)) * S * I / N0
+}
+simulate {
+    from = 0 'days
+    to   = 10 'days
+    dt   = 1 'days
+}
+"#;
+        let camdlc = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../ocaml/_build/default/bin/camdlc.exe");
+        let tmp = tempfile::tempdir().unwrap();
+        let src_path = tmp.path().join("fourier.camdl");
+        std::fs::write(&src_path, fourier_src).unwrap();
+        let out = std::process::Command::new(&camdlc).arg(&src_path).output().unwrap();
+        assert!(out.status.success(), "camdlc: {}", String::from_utf8_lossy(&out.stderr));
+        let ir_path = tmp.path().join("fourier.ir.json");
+        std::fs::write(&ir_path, &out.stdout).unwrap();
+        let (mut ir_model, _) = crate::util::load_ir(ir_path.to_str().unwrap()).unwrap();
+        let beta_idx = ir_model.parameters.iter().position(|p| p.name == "beta").unwrap();
+        let p_idx = ir_model.parameters.iter().position(|p| p.name == "P").unwrap();
+        let fixed_idx = ir_model.parameters.iter().position(|p| p.name == "N0").unwrap();
+        ir_model.parameters[fixed_idx].value = ir::parameter::ParamValue::Fixed { value: 1000.0 };
+        let names: Vec<String> = ir_model.parameters.iter().map(|p| p.name.clone()).collect();
+        let compiled = sim::CompiledModel::with_unbound(ir_model, &[beta_idx, p_idx]).unwrap();
+
+        let base_specs = vec![
+            EstimatedSpec {
+                name: "beta".into(),
+                index: beta_idx,
+                transform: Transform::LogInterval { lo: 0.05, hi: 5.0 },
+                written_start: None,
+            },
+            EstimatedSpec {
+                name: "P".into(),
+                index: p_idx,
+                transform: Transform::Interval { lo: -10.0, hi: 10.0 },
+                written_start: None,
+            },
+        ];
+        let layout = ParameterLayout::new(names, vec![(fixed_idx, 1000.0)], base_specs, vec![]).unwrap();
+        let f_ds = vec![
+            super::super::init::StartDrawSpec {
+                name: "beta".into(),
+                draw_bounds: (0.2, 0.8),
+                scale: super::super::config_v2::StartScale::Log,
+            },
+            super::super::init::StartDrawSpec {
+                name: "P".into(),
+                draw_bounds: (-8.0, 8.0),
+                scale: super::super::config_v2::StartScale::Linear,
+            },
+        ];
+        let f_ctx = StartContext {
+            layout: &layout,
+            draw_specs: &f_ds,
+            priors: &[],
+            check_model: Some(&compiled),
+        };
+        let rs = ResolvedStarts::bare(ChainStarts::uniform_unconstrained());
+        let mut saw_check_rejection_on_redraw = false;
+        for cid in 0..8 {
+            let redrawn = redraw_chain_start(&f_ctx, &rs, 8, cid, 7, 1).unwrap();
+            assert!(redrawn.start.values["P"] > 0.0);
+            if !redrawn.rejected.is_empty() {
+                saw_check_rejection_on_redraw = true;
+                assert!(redrawn.rejected.iter().all(|r| r.chain_id == cid && r.reason.contains("fourier forcing period")));
+            }
+        }
+        assert!(
+            saw_check_rejection_on_redraw,
+            "expected at least one filter-redraw attempt to hit and record a check_params rejection",
+        );
     }
 
     #[test]

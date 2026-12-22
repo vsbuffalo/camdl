@@ -378,9 +378,24 @@ starts     = "uniform_unconstrained"
     );
     assert_shared_eq("removed rho", &removed, &["beta"], 4);
 
-    // 2. `bounds` widened and narrowed around fixed `starts` (2b).
+    // 2. `bounds` narrowed and widened around fixed `starts` (2b).
     let bounds_narrow = run_starts("bounds_narrow", &base_toml.replace("bounds      = [0.05, 5.0]", "bounds      = [0.08, 2.5]"), &[]);
     assert_shared_eq("bounds narrowed", &bounds_narrow, &["beta", "rho"], 4);
+    // Widen `beta`'s bounds inside model_a's wider variant (`beta : rate in [0.005, 50.0]`).
+    std::fs::write(
+        dir.join("model_wide.camdl"),
+        sir_model("rho : probability in [0.05, 0.95]", true, true, false)
+            .replace("beta  : rate        in [0.05, 5.0]", "beta  : rate        in [0.005, 50.0]"),
+    )
+    .unwrap();
+    let bounds_wide = run_starts(
+        "bounds_wide",
+        &base_toml
+            .replace("model_a.camdl", "model_wide.camdl")
+            .replace("bounds      = [0.05, 5.0]", "bounds      = [0.01, 25.0]"),
+        &[],
+    );
+    assert_shared_eq("bounds widened", &bounds_wide, &["beta", "rho"], 4);
 
     // 3. `--chains 1` and `--chains 12` share prefix rows with 4 chains (2d).
     let c1 = run_starts("c1", base_toml, &["--chains", "1"]);
@@ -412,13 +427,35 @@ starts     = "uniform_unconstrained"
     let fixed_diff = run_starts("fixed_diff", &base_toml.replace("gamma = 0.2", "gamma = 0.45"), &[]);
     assert_shared_eq("fixed changed", &fixed_diff, &["beta", "rho"], 4);
 
-    // 7. Observation file and `[data.tables]` table replaced by others.
+    // 7. Observation file and `[data.tables]` table replaced by others — tested
+    //    both on an unanchored model and on an anchored model (`from = first_obs,
+    //    to = last_obs`) that actually reads the observation file.
     let data_diff = run_starts(
         "data_diff",
         &base_toml.replace("obs1.tsv", "obs2.tsv").replace("cal1.tsv", "cal2.tsv"),
         &[],
     );
     assert_shared_eq("obs and table changed", &data_diff, &["beta", "rho"], 4);
+
+    std::fs::write(
+        dir.join("model_anchored.camdl"),
+        sir_model("rho : probability in [0.05, 0.95]", true, true, true),
+    )
+    .unwrap();
+    let anc_obs1 = run_starts(
+        "anc_obs1",
+        &base_toml.replace("model_a.camdl", "model_anchored.camdl"),
+        &[],
+    );
+    let anc_obs2 = run_starts(
+        "anc_obs2",
+        &base_toml
+            .replace("model_a.camdl", "model_anchored.camdl")
+            .replace("obs1.tsv", "obs2.tsv"),
+        &[],
+    );
+    assert_shared_eq("anchored obs1", &anc_obs1, &["beta", "rho"], 4);
+    assert_shared_eq("anchored obs2", &anc_obs2, &["beta", "rho"], 4);
 
     // 8. Scenario changed.
     let scen_base = run_starts(
@@ -594,7 +631,7 @@ I0    = 10
         let (_, expected_rows) = parse_starts_tsv(&tsv);
 
         let store = dir.join(format!("store_{tag}"));
-        assert_ok(
+        let (_, run_err) = assert_ok(
             &run_camdl(
                 dir,
                 &[
@@ -605,6 +642,10 @@ I0    = 10
                 ],
             ),
             &format!("fit run {tag}"),
+        );
+        assert!(
+            !run_err.contains("was redrawn whole"),
+            "{tag}: clean fit run must not print check_params redraw note:\n{run_err}"
         );
         let runs = fit_store_support::runs_of_method(&store, method_dir_name);
         assert_eq!(runs.len(), 1);
@@ -662,9 +703,13 @@ starts    = "uniform_unconstrained"
     );
     let store_nl_direct = dir.join("store_nl_direct");
     let store_nl_tbl = dir.join("store_nl_tbl");
-    assert_ok(
+    let (_, nl_run_err) = assert_ok(
         &run_camdl(dir, &["fit", "run", nlopt_cfg.to_str().unwrap(), "--seed", "7", "--store", store_nl_direct.to_str().unwrap(), "--progress", "none"]),
         "fit run nlopt direct",
+    );
+    assert!(
+        !nl_run_err.contains("was redrawn whole"),
+        "clean nl-sbplx fit run must not print check_params redraw note:\n{nl_run_err}"
     );
     assert_ok(
         &run_camdl(
@@ -679,7 +724,35 @@ starts    = "uniform_unconstrained"
         ),
         "fit run nlopt from_table",
     );
-    let res_direct = std::fs::read_to_string(fit_store_support::runs_of_method(&store_nl_direct, "nl-sbplx")[0].join("chain_results.tsv")).unwrap();
+    // Issue 5: compare NLopt's recorded eval-1 start points in `opt_trace.tsv`
+    // (written with exact round-trip `{v}`) bit-for-bit against `fit starts`.
+    let (_, nl_expected) = parse_starts_tsv(&std::fs::read_to_string(&nlopt_tsv).unwrap());
+    let nl_direct_dir = &fit_store_support::runs_of_method(&store_nl_direct, "nl-sbplx")[0];
+    let opt_trace = std::fs::read_to_string(nl_direct_dir.join("opt_trace.tsv")).unwrap();
+    let mut trace_lines = opt_trace.lines();
+    let trace_hdr: Vec<&str> = trace_lines.next().unwrap().split('\t').collect();
+    let col_chain = trace_hdr.iter().position(|h| *h == "chain").unwrap();
+    let col_eval = trace_hdr.iter().position(|h| *h == "eval").unwrap();
+    let col_beta = trace_hdr.iter().position(|h| *h == "beta").unwrap();
+    let col_rho = trace_hdr.iter().position(|h| *h == "rho").unwrap();
+    let mut eval1: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
+    for line in trace_lines {
+        if line.trim().is_empty() { continue; }
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols[col_eval] == "1" {
+            let cid: usize = cols[col_chain].parse().unwrap();
+            let b: f64 = cols[col_beta].parse().unwrap();
+            let r: f64 = cols[col_rho].parse().unwrap();
+            eval1.insert(cid, (b, r));
+        }
+    }
+    assert_eq!(eval1.len(), nl_expected.len(), "expected one eval=1 row per chain in opt_trace.tsv");
+    for (cid, exp) in nl_expected.iter().enumerate() {
+        let (b, r) = eval1[&cid];
+        assert_eq!(b.to_bits(), exp["beta"].to_bits(), "nl-sbplx chain {cid} beta eval-1 start != fit starts");
+        assert_eq!(r.to_bits(), exp["rho"].to_bits(), "nl-sbplx chain {cid} rho eval-1 start != fit starts");
+    }
+    let res_direct = std::fs::read_to_string(nl_direct_dir.join("chain_results.tsv")).unwrap();
     let res_tbl = std::fs::read_to_string(fit_store_support::runs_of_method(&store_nl_tbl, "nl-sbplx")[0].join("chain_results.tsv")).unwrap();
     assert_eq!(res_direct, res_tbl, "nl-sbplx direct vs from_table must produce identical chain_results.tsv");
 
@@ -688,13 +761,18 @@ starts    = "uniform_unconstrained"
     let (tsv_seed1, _) = assert_ok(&run_camdl(dir, &["fit", "starts", nlopt_cfg.to_str().unwrap(), "--seed", "1"]), "explicit seed 1");
     assert_eq!(tsv_default, tsv_seed1, "default seed of `fit starts` must be 1");
 
-    let cfg_seeds_one = dir.join("fit_seeds_one.toml");
+    // File name deliberately avoids "fit_seeds" so the refusal check cannot match the path.
+    let cfg_seeds_one = dir.join("one_seed.toml");
     std::fs::write(&cfg_seeds_one, format!("fit_seeds = [7]\n{}", std::fs::read_to_string(&nlopt_cfg).unwrap())).unwrap();
     let (tsv_fit_seeds_7, _) = assert_ok(&run_camdl(dir, &["fit", "starts", cfg_seeds_one.to_str().unwrap()]), "single fit_seeds");
     assert_eq!(tsv_fit_seeds_7, std::fs::read_to_string(&nlopt_tsv).unwrap());
     let conflict = run_camdl(dir, &["fit", "starts", cfg_seeds_one.to_str().unwrap(), "--seed", "7"]);
     assert!(!conflict.status.success(), "--seed with fit_seeds must be refused");
-    assert!(stderr_str(&conflict).contains("fit_seeds"));
+    let conflict_err = stderr_str(&conflict);
+    assert!(
+        conflict_err.contains("declares `fit_seeds`, which replaces it, so the flag would change nothing"),
+        "expected exact --seed + fit_seeds refusal, got:\n{conflict_err}"
+    );
 
     let cfg_seeds_multi = dir.join("fit_seeds_multi.toml");
     std::fs::write(&cfg_seeds_multi, format!("fit_seeds = [1, 2]\n{}", std::fs::read_to_string(&nlopt_cfg).unwrap())).unwrap();
@@ -834,14 +912,34 @@ starts = "uniform_unconstrained"
     let out = run_camdl(dir, &["fit", "starts", bad_log.to_str().unwrap()]);
     assert!(!out.status.success());
     let err = stderr_str(&out);
-    assert!(err.contains("start_scale = \"log\""), "{err}");
+    assert!(
+        err.contains("strictly positive lower draw bound"),
+        "expected log-scale non-positive bound refusal, got:\n{err}"
+    );
 
-    // `from_prior` ignores `starts`/`start_scale` on a param with a prior (emitting note)
+    // Also refuse `start_scale = "log"` when the draw box comes from `bounds` with lower <= 0.
+    let bad_log_bounds = dir.join("bad_log_bounds.toml");
+    std::fs::write(
+        &bad_log_bounds,
+        std::fs::read_to_string(&bare)
+            .unwrap()
+            .replace("sir.camdl", "sir_unwalled.camdl")
+            .replace("starts = [0.2, 0.8]", "bounds = [0.0, 0.8]\nstart_scale = \"log\""),
+    )
+    .unwrap();
+    let out_b = run_camdl(dir, &["fit", "starts", bad_log_bounds.to_str().unwrap()]);
+    assert!(!out_b.status.success());
+    let err_b = stderr_str(&out_b);
+    assert!(
+        err_b.contains("strictly positive lower draw bound"),
+        "expected log-scale non-positive bounds refusal, got:\n{err_b}"
+    );
+
+    // `from_prior` ignores `starts`/`start_scale` on a param with a prior (emitting note
+    // and drawing the exact same prior values as without `starts`/`start_scale`),
     // and uses them on a param without a prior (flat).
     let fp_cfg = dir.join("fp_mixed.toml");
-    std::fs::write(
-        &fp_cfg,
-        r#"
+    let fp_toml = r#"
 [model]
 camdl = "sir.camdl"
 [data.observations]
@@ -868,14 +966,27 @@ particles = 20
 iterations = 2
 cooling = 0.7
 starts = "from_prior"
-"#,
-    )
-    .unwrap();
+"#;
+    std::fs::write(&fp_cfg, fp_toml).unwrap();
     let (tsv, err) = assert_ok(&run_camdl(dir, &["fit", "starts", fp_cfg.to_str().unwrap(), "--seed", "7"]), "fp mixed");
-    assert!(err.contains("ignores `starts`/`start_scale`") && err.contains("beta"), "{err}");
+    assert!(
+        err.contains("ignores `starts`/`start_scale` on parameter(s) with a sampleable prior: beta (`starts`, `start_scale`)."),
+        "expected exact unused-box note naming beta on the note line:\n{err}"
+    );
     assert!(!err.contains("rho (`starts`"), "rho has no prior so its starts box IS used:\n{err}");
     let (_, rows) = parse_starts_tsv(&tsv);
-    for r in &rows {
+    // Compare against the same config with `starts`/`start_scale` removed from `beta`:
+    // proves `from_prior` genuinely drew `beta` from its prior, not from `[0.2, 0.8]`.
+    let fp_clean = dir.join("fp_clean.toml");
+    std::fs::write(
+        &fp_clean,
+        fp_toml.replace("starts      = [0.2, 0.8]\nstart_scale = \"log\"\n", ""),
+    )
+    .unwrap();
+    let (tsv_clean, _) = assert_ok(&run_camdl(dir, &["fit", "starts", fp_clean.to_str().unwrap(), "--seed", "7"]), "fp clean");
+    let (_, rows_clean) = parse_starts_tsv(&tsv_clean);
+    for (c, (r, rc)) in rows.iter().zip(&rows_clean).enumerate() {
+        assert_eq!(r["beta"].to_bits(), rc["beta"].to_bits(), "chain {c}: from_prior beta must ignore starts/start_scale");
         assert!((0.3..=0.4).contains(&r["rho"]), "flat-prior rho must draw inside its starts box [0.3, 0.4], got {}", r["rho"]);
     }
 
@@ -910,7 +1021,10 @@ starts = "single"
     )
     .unwrap();
     let (s_tsv, s_err) = assert_ok(&run_camdl(dir, &["fit", "starts", single_cfg.to_str().unwrap(), "--seed", "7"]), "single unused");
-    assert!(s_err.contains("does not draw from a box") && s_err.contains("beta"), "{s_err}");
+    assert!(
+        s_err.contains("does not draw from a box, so `starts`/`start_scale` is ignored for: beta (`starts`, `start_scale`)."),
+        "expected exact unused-box note for single naming beta on the note line:\n{s_err}"
+    );
     assert!(s_err.contains("writing 1 unique row"), "{s_err}");
     assert_eq!(parse_starts_tsv(&s_tsv).1.len(), 1);
 }
@@ -1027,12 +1141,17 @@ starts     = "uniform_unconstrained"
     assert!(!ghost_store.exists(), "camdl fit starts must never create a store directory");
     assert!(nodata_err.contains("scale=log (explicit)") && nodata_err.contains("scale=linear (explicit)"), "{nodata_err}");
 
-    // Anchored model with missing obs fails with the anchor resolver's error.
-    let cfg_anchored = dir.join("anchored_nodata.toml");
+    // Anchored model with missing obs fails with the anchor resolver's own error
+    // (config filename deliberately avoids the word "anchor").
+    let cfg_anchored = dir.join("first_obs_nodata.toml");
     std::fs::write(&cfg_anchored, std::fs::read_to_string(&cfg_nodata).unwrap().replace("sir_a.camdl", "sir_anchored.camdl")).unwrap();
     let out_anc = run_camdl(dir, &["fit", "starts", cfg_anchored.to_str().unwrap(), "--seed", "7"]);
     assert!(!out_anc.status.success(), "anchored model with missing obs must fail");
-    assert!(stderr_str(&out_anc).contains("anchor") || stderr_str(&out_anc).contains("does_not_exist.tsv"));
+    let anc_err = stderr_str(&out_anc);
+    assert!(
+        anc_err.contains("resolving this model's start and observation anchors from [data]"),
+        "expected anchor resolver error, got:\n{anc_err}"
+    );
 
     // (b) Screening: `simulate --sweep-file` and `pfilter --sweep-file` accept `fit starts` TSV (spread + single).
     let cfg_a = dir.join("cell_a.toml");

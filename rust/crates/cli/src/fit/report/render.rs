@@ -2195,4 +2195,34 @@ mod tests {
         assert!(at("estimate: beta, gamma") < at("── diagnostics"));
         assert!(at("── diagnostics") < at("error: all 2 chains failed"));
     }
+
+    #[test]
+    fn non_finite_tail_ess_renders_as_em_dash() {
+        use score::convergence::{ParamConvergence, Stat};
+        let diag = PosteriorDiagnostics {
+            per_param: BTreeMap::from([(
+                "beta".into(),
+                ParamConvergence::Scored {
+                    rhat: Stat::Value(3.0),
+                    rhat_bulk: Stat::Value(3.0),
+                    rhat_folded: Stat::Value(2.0),
+                    rhat_classic: Stat::Value(10.0),
+                    ess_bulk: Stat::Value(5.0),
+                    ess_tail: Stat::Undefined,
+                    ess_per_chain: vec![50.0, 1.0],
+                    all_chains_frozen: false,
+                    rhat_withheld: None,
+                },
+            )]),
+            n_samples: 200,
+            thin: 1,
+            wall_time_secs: None,
+            n_chains: 2,
+            frozen_chains: None,
+            chain_logliks: None,
+        };
+        let lines: Vec<String> = rhat_run_table(&diag).iter().map(Line::text).collect();
+        let row = lines.iter().find(|l| l.contains("beta")).expect("beta row");
+        assert!(row.contains("ESS bulk=5 tail=—"), "{row}");
+    }
 }

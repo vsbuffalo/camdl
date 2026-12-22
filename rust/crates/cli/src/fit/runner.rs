@@ -901,7 +901,7 @@ pub fn redraw_chain_start_for(
     chain_id: usize,
     seed: u64,
     attempt: usize,
-) -> Result<super::chain_starts::ChainStart, String> {
+) -> Result<super::chain_starts::RedrawnStart, String> {
     let priors: Vec<(String, Prior)> = config
         .layout
         .estimated()
@@ -1004,9 +1004,11 @@ pub fn preflight_spread_starts(
                                 "  chain {}: start {} of {} refused by the filter ({}); drawing another",
                                 ChainIndex(chain_id), attempt + 1, MAX_START_ATTEMPTS, reason));
                             attempt += 1;
-                            current = redraw_chain_start_for(
+                            let redrawn = redraw_chain_start_for(
                                 config, estimate, starts, n_chains, chain_id, seed, attempt,
                             )?;
+                            rejected.extend(redrawn.rejected);
+                            current = redrawn.start;
                         }
                         // The model or its configuration cannot run (`SimError::is_structural`).
                         Err(other) if other.is_structural() => {
@@ -7663,12 +7665,12 @@ dt = 1.0
         zero_starts.get_mut("R0").unwrap().starts = Some((0.0, 100.0));
         zero_starts.get_mut("R0").unwrap().start_scale = Some(StartScale::Log);
         let err = validate_start_boxes(&zero_starts, &model).unwrap_err();
-        assert!(err.contains("R0") && err.contains("start_scale = \"log\""), "{err}");
+        assert!(err.contains("R0") && err.contains("strictly positive lower draw bound"), "{err}");
 
         let mut zero_bounds = est.clone();
         zero_bounds.get_mut("R0").unwrap().starts = None;
         zero_bounds.get_mut("R0").unwrap().start_scale = Some(StartScale::Log);
         let err = validate_start_boxes(&zero_bounds, &model).unwrap_err();
-        assert!(err.contains("R0") && err.contains("start_scale = \"log\""), "{err}");
+        assert!(err.contains("R0") && err.contains("strictly positive lower draw bound"), "{err}");
     }
 }
