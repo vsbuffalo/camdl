@@ -6,6 +6,11 @@ paths:
   - "rust/crates/ir/src/model_hash/**"
   - "rust/crates/cli/src/camdl_store.rs"
   - "rust/crates/cli/src/resolve.rs"
+  - "rust/crates/cli/src/args/**"
+  - "rust/crates/cli/src/*_store.rs"
+  - "rust/crates/cli/src/*_config.rs"
+  - "rust/crates/cli/src/fit/config_v2.rs"
+  - "rust/crates/cli/src/fit/run_config.rs"
 description: CAS / run-identity — what re-keys a run, what is presentation, and the required reading before touching either
 ---
 

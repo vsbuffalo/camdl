@@ -37,6 +37,25 @@ undecided questions in a proposal you're treating as done.
 
 Drafting with open questions is fine. _Shipping_ with them is not.
 
+## Every new input has a class
+
+A proposal that adds or changes an input of a command that stores a result (a
+command-line flag, a key of a fit or parameters file, an environment variable, a
+file a command reads) lists each one in a table with four columns: the input,
+its class (identity, presentation or provenance, as
+`docs/engineering/run-identity.md` defines them), the identity type or record it
+lands in, and the test that pins the class. Read that page's "Where a change
+lands" table first; it names the place and the test for each kind of input.
+
+A new command says whether it stores a result. One that stores none declares no
+classes, and the proposal says how its output is keyed when a storing command
+reads it later.
+
+A new field of an identity type has the type of the value, not its printed form:
+an enum that derives `store::Identity`, not a `String` holding its name. State
+the version bump of each identity type the proposal changes and which stored
+results the bump re-keys.
+
 ## Implementation
 
 Implementation commits cite the proposal via a `Proposal:` footer. A necessary
