@@ -535,7 +535,7 @@ fn an_over_long_label_is_refused_before_anything_is_stored() {
     let p = Project::new();
     let label = "a".repeat(240);
     let err = p.refused(&sim(&["--seed", "1", "--label", &label, "--link-root", "results"]));
-    assert!(err.contains("at most 64"), "{err}");
+    assert!(err.contains("at most 128"), "{err}");
     assert_eq!(p.invocations(), 0, "nothing was stored");
 }
 
