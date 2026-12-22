@@ -101,7 +101,8 @@ camdl = "sir.camdl"
 cases = "obs.tsv"
 
 [estimate.beta]
-starts = [0.2, 0.5]
+starts      = [0.2, 0.5]
+start_scale = "log"
 
 [fixed]
 gamma = 0.2

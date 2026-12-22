@@ -529,6 +529,11 @@ impl StatefulRng {
         StatefulRng { inner: ChaCha8Rng::from_seed(seed_bytes), algo: DEFAULT_BINOMIAL }
     }
 
+    /// Construct a ChaCha8 stream directly from a 32-byte seed digest.
+    pub fn from_seed_bytes(seed_bytes: [u8; 32]) -> Self {
+        StatefulRng { inner: ChaCha8Rng::from_seed(seed_bytes), algo: DEFAULT_BINOMIAL }
+    }
+
     /// An independent stream for embarrassingly parallel paths such as
     /// per-particle RNGs. The same master seed with a different `stream` gives
     /// independent ChaCha8 output through the cipher's 64-bit stream counter

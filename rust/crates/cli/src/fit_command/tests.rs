@@ -1489,3 +1489,60 @@ fn a_saved_final_state_reads_a_stored_holdout_fit_as_its_fit_file() {
     assert_eq!(String::from_utf8_lossy(&ll_stored), String::from_utf8_lossy(&ll_file), "one log-likelihood");
     assert_eq!(state_stored, state_file, "one final state");
 }
+
+/// Identity class of `[estimate.<p>] start_scale` (`docs/dev/proposals/2026-12-21-reproducible-chain-starts.md`):
+/// 1. Under `uniform_unconstrained`, differing only in `start_scale` keeps the
+///    same problem id, produces different run ids, and writes different
+///    `chain_starts.tsv`.
+/// 2. Under `starts = "single"`, differing only in `start_scale` produces the
+///    same run id and the same stored files.
+/// 3. Writing the kind-derived scale explicitly on a parameter drawn from
+///    `bounds` produces the same run id and the same stored files as omitting it.
+#[test]
+fn start_scale_keeps_its_identity_class() {
+    let mk_fit = |beta_extra: &str, starts_rule: &str| -> String {
+        format!(
+            "[model]\ncamdl = \"sir.ir.json\"\n[data.observations]\ncases = \"cases.tsv\"\n\
+             [estimate]\n\
+             beta = {{ bounds = [0.05, 2.0]{beta_extra} }}\n\
+             gamma = {{ bounds = [0.01, 1.0], start = 0.2 }}\n\
+             [fixed]\nrho = 0.5\nk = 0.3\n\
+             [method]\n{}starts = \"{starts_rule}\"\n",
+            method("if2"),
+        )
+    };
+
+    let run_one = |toml: String| -> (ObservedResult, ObservedResult, Vec<u8>) {
+        let cwd = workdir();
+        let store = cwd.path().join("store");
+        std::fs::write(cwd.path().join("f.toml"), toml).unwrap();
+        let o = camdl(cwd.path(), &store, &[
+            "fit".into(), "run".into(), "f.toml".into(), "--seed".into(), "7".into(), "--progress".into(), "none".into(),
+        ], &[]);
+        assert!(o.status.success(), "fit run failed:\n{}", String::from_utf8_lossy(&o.stderr));
+        let all = observe(&store);
+        let prob = all.iter().find(|r| r.kind == crate::fit_store::FitProblem::KIND).unwrap().clone();
+        let run = all.iter().find(|r| r.kind == crate::fit_store::FitRun::KIND).unwrap().clone();
+        let cs = std::fs::read(run_folders(&store)[0].join("chain_starts.tsv")).unwrap();
+        (prob, run, cs)
+    };
+
+    // 1. Under uniform_unconstrained, differing only in start_scale -> same problem id, different run id, different chain_starts.tsv.
+    let (p_log, r_log, cs_log) = run_one(mk_fit(", starts = [0.1, 1.5], start_scale = \"log\"", "uniform_unconstrained"));
+    let (p_lin, r_lin, cs_lin) = run_one(mk_fit(", starts = [0.1, 1.5], start_scale = \"linear\"", "uniform_unconstrained"));
+    assert_eq!(p_log.run_id, p_lin.run_id, "start_scale must not change problem id");
+    assert_ne!(r_log.run_id, r_lin.run_id, "start_scale must change run id under uniform_unconstrained");
+    assert_ne!(cs_log, cs_lin, "start_scale must change chain_starts.tsv under uniform_unconstrained");
+
+    // 2. Under single, differing only in start_scale -> same run id and same stored files.
+    let (_, r_s_log, _) = run_one(mk_fit(", start = 0.4, start_scale = \"log\"", "single"));
+    let (_, r_s_lin, _) = run_one(mk_fit(", start = 0.4, start_scale = \"linear\"", "single"));
+    assert_eq!(r_s_log.run_id, r_s_lin.run_id, "start_scale must not change run id under single");
+    assert_eq!(r_s_log.files, r_s_lin.files, "start_scale must not change stored files under single");
+
+    // 3. Explicit kind-derived scale on bounds -> same run id and same stored files as omitting it.
+    let (_, r_b_imp, _) = run_one(mk_fit("", "uniform_unconstrained"));
+    let (_, r_b_exp, _) = run_one(mk_fit(", start_scale = \"log\"", "uniform_unconstrained"));
+    assert_eq!(r_b_imp.run_id, r_b_exp.run_id, "explicit kind-derived scale on bounds must match omitting it");
+    assert_eq!(r_b_imp.files, r_b_exp.files, "explicit kind-derived scale on bounds must produce identical stored files");
+}

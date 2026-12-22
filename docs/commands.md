@@ -23,9 +23,10 @@ performs a pure utility transform. A few commands delegate to the compiler.
 
 ### Write a design
 
-| Command      | Writes                                                                                                                                                                                                                                                                                         |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `design lhs` | A Latin-hypercube design over a `fit.toml`'s `[estimate]` parameters, as a TSV that `simulate --sweep-file` reads. A function of the model, the fit config, `--n` and `--seed`; nothing is written to the store. See [Sweeps and scenario grids](#sweeps-and-scenario-grids-simulate---sweep). |
+| Command      | Writes                                                                                                                                                                                                                                                                                                             |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `design lhs` | A Latin-hypercube design over a `fit.toml`'s `[estimate]` search boxes, as a TSV that `simulate --sweep-file` reads. A function of the model, the fit config, `--n` and `--seed`; nothing is written to the store. See [Sweeps and scenario grids](#sweeps-and-scenario-grids-simulate---sweep).                   |
+| `fit starts` | The exact chain-start table a `fit.toml` would draw at `--seed` (default 1), honouring `[method].starts`, `[estimate.<p>] starts`, and `start_scale`, without fitting, touching the run store, or reading unanchored data. Accepted directly by `simulate --sweep-file`, `pfilter --sweep-file`, and `from_table`. |
 
 ### Produce inference artifacts
 
@@ -39,17 +40,17 @@ performs a pure utility transform. A few commands delegate to the compiler.
 
 ### Read, display, compare
 
-| Command                                    | Does                                                                                                                                                                                                    |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `list`                                     | Browse cached runs as a table; fits one row per fit run.                                                                                                                                                |
-| `show`                                     | Full metadata for one cached run; `--format json` writes it as JSON.                                                                                                                                    |
-| `cat`                                      | Print a stored file of a result named by a handle or an output manifest (`camdl cat @m0 draws`); `--each` prints one TSV file of every result a manifest or label lists, each row after its attributes. |
-| `path`                                     | Print the path of a stored file of a result named by a handle or an output manifest; `--all` lists every file, `--each` one row per result with its run id and attributes.                              |
-| `compare`                                  | Paired comparison of stored scores (elpd, CRPS, WIS, PIT) across fits, one table per role and lead; computes and stores any score it needs. In-sample scores carry their optimism caveat.               |
-| `diff`                                     | What differs between two model files, declaration by declaration, with whether the two compile to the same model. Exit 0 identical, 1 different, 2 no report.                                           |
-| `fit {run,summary,diff,table,new,methods}` | Run a fit; inspect, summarize and aggregate fits; scaffold new `fit.toml`s.                                                                                                                             |
-| `eval`                                     | Evaluate forcings, parameters, lets and state-free series quantities on a time grid, without simulating.                                                                                                |
-| `lineage {realize,tree,sojourn,cohort}`    | Offline projections over an event log — transmission tree, dwell times, cohort incidence.                                                                                                               |
+| Command                                           | Does                                                                                                                                                                                                    |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list`                                            | Browse cached runs as a table; fits one row per fit run.                                                                                                                                                |
+| `show`                                            | Full metadata for one cached run; `--format json` writes it as JSON.                                                                                                                                    |
+| `cat`                                             | Print a stored file of a result named by a handle or an output manifest (`camdl cat @m0 draws`); `--each` prints one TSV file of every result a manifest or label lists, each row after its attributes. |
+| `path`                                            | Print the path of a stored file of a result named by a handle or an output manifest; `--all` lists every file, `--each` one row per result with its run id and attributes.                              |
+| `compare`                                         | Paired comparison of stored scores (elpd, CRPS, WIS, PIT) across fits, one table per role and lead; computes and stores any score it needs. In-sample scores carry their optimism caveat.               |
+| `diff`                                            | What differs between two model files, declaration by declaration, with whether the two compile to the same model. Exit 0 identical, 1 different, 2 no report.                                           |
+| `fit {run,starts,summary,diff,table,new,methods}` | Run a fit; materialize start tables; inspect, summarize and aggregate fits; scaffold new `fit.toml`s.                                                                                                   |
+| `eval`                                            | Evaluate forcings, parameters, lets and state-free series quantities on a time grid, without simulating.                                                                                                |
+| `lineage {realize,tree,sojourn,cohort}`           | Offline projections over an event log — transmission tree, dwell times, cohort incidence.                                                                                                               |
 
 **Listing fit runs.** `camdl list` prints fits in a `fits` table, one row per
 fit run: when it was created, its run id, its problem's id (`FIT_ID`), the label
@@ -265,6 +266,9 @@ starts = { from_posterior = "@coarse" } # one draw of @coarse's posterior per ch
 ```
 
 ```bash
+camdl fit starts fit.toml --seed 7 -o starts.tsv     # materialize chain starts (no fit, no store)
+camdl pfilter model.camdl --fit fit.toml --sweep-file starts.tsv --particles 1000  # start predictive check
+camdl fit run fit.toml --starts from_table=starts.tsv --seed 7  # fit from the screened start table
 camdl fit run fit.toml                              # the file's one [method]
 camdl fit run fit.toml --reparameterization MAP     # override [method] reparameterizations
 camdl fit run fit.toml --no-reparameterizations     # force canonical coordinates (mutex with above)

@@ -428,7 +428,11 @@ compile until it is placed. A run's identity is `FitRunIdentity`: a
 `ChainIdentity` (the problem, the method as a `MethodIdentity` with each
 estimated parameter's resolved step for IF2, PMMH and MH, the compile with the
 state Jacobian when `nl-lbfgs` runs on the ODE backend, the process seed, and
-the chain starts as a `StartSource` with the written `start` values), the
+the chain starts as a `StartSource` with the written `start` values, `starts`
+boxes, and resolved `start_scale` values for box-drawing rules — both readers of
+`[estimate.<p>]`, `fit_store::problem_estimate` and
+`fit_store::StartSource::of`, destructure `EstimateSpecV2` with every field
+named so a new key does not compile until each says whether it takes it), the
 length, and for a resume a dependency on the base run's carried chain files. A
 resumed run's `chain.key()` must equal its base's, and each chain's
 `resume_state.bin` records it. The run id hashes the kind, the ambient key (the

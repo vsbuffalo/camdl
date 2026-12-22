@@ -1444,7 +1444,12 @@ fn run_profile(
             .iter()
             .map(|s| (s.name.clone(), crate::fit::runner::resolve_prior(&s.name, &fit_estimate, &resolved.model).0))
             .collect();
-        let draw_specs = crate::fit::runner::build_start_draw_specs(layout.estimated(), &fit_estimate, &resolved.model)
+        let draw_specs = crate::fit::runner::build_start_draw_specs(
+            layout.estimated(),
+            &fit_estimate,
+            &resolved.model,
+            &resolved_starts.rule,
+        )
             .unwrap_or_else(|e| out.fail(format!("error: {e}")));
         let ctx = crate::fit::chain_starts::StartContext {
             layout: &layout,

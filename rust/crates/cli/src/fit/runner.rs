@@ -301,6 +301,37 @@ pub(crate) fn resolve_fit_parameters(
     Ok(FitParameters { model_declared, model_ir_json, resolved })
 }
 
+/// Resolved model, `ParameterLayout`, and unbound `CompiledModel` — the exact
+/// inputs [`draw_chain_starts_from_prepared`] needs.
+///
+/// Built without loading observation streams, except when the model or config
+/// declares an observation-anchored start (`obs_anchor::fit_resolves`), in
+/// which case `resolve_fit_parameters` resolves that anchor from `[data]`
+/// (the same exception `camdl design lhs` documents at `design.rs:108-110`).
+pub(crate) struct PreparedStartInputs {
+    pub model_declared: ir::Model,
+    pub model_ir_json: String,
+    pub resolved: crate::params_resolver::ResolvedParameters,
+    pub layout: ParameterLayout,
+    pub compiled: CompiledModel,
+}
+
+/// Resolve parameters, parameter layout, and the unbound `CompiledModel`
+/// without loading observation streams (except for observation-anchored
+/// models). Shared by [`FitRunConfig::build_with_reparams`] and
+/// `camdl fit starts` so both draw starts from identical inputs.
+pub(crate) fn prepare_start_inputs(
+    fit: &super::config_v2::Problem,
+) -> Result<PreparedStartInputs, String> {
+    let FitParameters { model_declared, model_ir_json, resolved } =
+        resolve_fit_parameters(fit)?;
+    let layout = build_fit_layout(&resolved.model, &resolved, &fit.estimate)?;
+    let compiled = CompiledModel::with_unbound(resolved.model.clone(), &layout.unbound_indices())
+        .map_err(|e| format!("compile error: {:?}", e))?
+        .with_eval_settings(fit.config.eval_settings());
+    Ok(PreparedStartInputs { model_declared, model_ir_json, resolved, layout, compiled })
+}
+
 impl FitRunConfig {
     /// Build from a problem. `algorithm` is the method that will run on it,
     /// for the checks that depend on it (a grid-only method refuses a period
@@ -353,16 +384,9 @@ impl FitRunConfig {
         cooling_target_iters: usize,
         seed: u64,
     ) -> Result<Self, String> {
-        let FitParameters { model_declared, model_ir_json, resolved } =
-            resolve_fit_parameters(fit)?;
+        let PreparedStartInputs { model_declared, model_ir_json, resolved, layout, compiled } =
+            prepare_start_inputs(fit)?;
         let model = resolved.model.clone();
-
-        // Build the parameter layout before compiling the runtime model so
-        // estimated parameters remain unbound during model construction.
-        let layout = build_fit_layout(&model, &resolved, &fit.estimate)?;
-        let compiled = CompiledModel::with_unbound(model.clone(), &layout.unbound_indices())
-            .map_err(|e| format!("compile error: {:?}", e))?
-            .with_eval_settings(fit.config.eval_settings());
         let if2_params: Vec<EstimatedParam> = layout.structural_estimated_params();
 
         // Load data — one or more observation streams (real-data only;
@@ -716,6 +740,54 @@ pub(crate) fn build_fit_layout(
     ParameterLayout::new(param_names, fixed, estimated, Vec::new()).map_err(|e| e.to_string())
 }
 
+/// Draw `n_chains` starts from resolved inputs (`layout`, `model`, `compiled`),
+/// shared by [`draw_chain_starts_for`] (`fit run`) and
+/// [`draw_chain_starts_from_prepared`] (`camdl fit starts`).
+fn draw_chain_starts_core(
+    layout: &ParameterLayout,
+    model: &ir::Model,
+    compiled: &CompiledModel,
+    estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
+    starts: &super::chain_starts::ResolvedStarts,
+    n_chains: usize,
+    seed: u64,
+) -> Result<super::chain_starts::DrawnStarts, String> {
+    let priors: Vec<(String, Prior)> = layout
+        .estimated()
+        .iter()
+        .map(|s| (s.name.clone(), resolve_prior(&s.name, estimate, model).0))
+        .collect();
+    let draw_specs = build_start_draw_specs(layout.estimated(), estimate, model, &starts.rule)?;
+    let ctx = super::chain_starts::StartContext {
+        layout,
+        draw_specs: &draw_specs,
+        priors: &priors,
+        check_model: Some(compiled),
+    };
+    super::chain_starts::draw_chain_starts(&ctx, starts, n_chains, seed)
+        .map_err(|e| format!("starts = {}: {}", starts.rule.spelled(), e))
+}
+
+/// Draw `n_chains` starts from [`PreparedStartInputs`] (used by
+/// `camdl fit starts`).
+pub(crate) fn draw_chain_starts_from_prepared(
+    prepared: &PreparedStartInputs,
+    estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
+    starts: &super::chain_starts::ResolvedStarts,
+    n_chains: usize,
+    seed: u64,
+) -> Result<super::chain_starts::DrawnStarts, String> {
+    draw_chain_starts_core(
+        &prepared.layout,
+        &prepared.resolved.model,
+        &prepared.compiled,
+        estimate,
+        starts,
+        n_chains,
+        seed,
+    )
+}
+
 /// Draw a method's chain starts for a built config: the one step every
 /// runner takes, so the rule, the prior each parameter is drawn from
 /// (fit-toml over model, through `resolve_prior` — the same precedence the
@@ -728,21 +800,15 @@ pub fn draw_chain_starts_for(
     n_chains: usize,
     seed: u64,
 ) -> Result<super::chain_starts::DrawnStarts, String> {
-    let priors: Vec<(String, Prior)> = config
-        .layout
-        .estimated()
-        .iter()
-        .map(|s| (s.name.clone(), resolve_prior(&s.name, estimate, &config.model).0))
-        .collect();
-    let draw_specs = build_start_draw_specs(config.layout.estimated(), estimate, &config.model)?;
-    let ctx = super::chain_starts::StartContext {
-        layout: &config.layout,
-        draw_specs: &draw_specs,
-        priors: &priors,
-        check_model: Some(&config.compiled),
-    };
-    super::chain_starts::draw_chain_starts(&ctx, starts, n_chains, seed)
-        .map_err(|e| format!("starts = {}: {}", starts.rule.spelled(), e))
+    draw_chain_starts_core(
+        &config.layout,
+        &config.model,
+        &config.compiled,
+        estimate,
+        starts,
+        n_chains,
+        seed,
+    )
 }
 
 /// Refuse every chain start exactly on a finite end of its domain, for the
@@ -842,7 +908,12 @@ pub fn redraw_chain_start_for(
         .iter()
         .map(|s| (s.name.clone(), resolve_prior(&s.name, estimate, &config.model).0))
         .collect();
-    let draw_specs = build_start_draw_specs(config.layout.estimated(), estimate, &config.model)?;
+    let draw_specs = build_start_draw_specs(
+        config.layout.estimated(),
+        estimate,
+        &config.model,
+        &starts.rule,
+    )?;
     let ctx = super::chain_starts::StartContext {
         layout: &config.layout,
         draw_specs: &draw_specs,
@@ -3890,13 +3961,18 @@ pub fn validate_prior_transform_compat(
     Ok(())
 }
 
-/// Validate optional per-parameter start boxes (`[estimate.<p>] starts = [lo, hi]`):
-/// each box must be finite with `lo < hi` and lie inside the parameter's
-/// resolved search bounds (gh#1452).
+/// Validate optional per-parameter start boxes (`[estimate.<p>] starts = [lo, hi]`)
+/// and draw scales (`[estimate.<p>] start_scale = "linear" | "log"`):
+/// 1. Whenever `starts = [s_lo, s_hi]` is set, `start_scale` must be given,
+///    `s_lo` and `s_hi` must be finite with `s_lo < s_hi`, and `(s_lo, s_hi)`
+///    must lie inside the parameter's resolved search bounds.
+/// 2. Whenever `start_scale = "log"` is given, the effective draw box
+///    (`starts` if present, else resolved `bounds`) must have `lo > 0.0`.
 pub fn validate_start_boxes(
     estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
     model: &ir::Model,
 ) -> Result<(), String> {
+    use super::config_v2::StartScale;
     let show = |x: f64| {
         if x.is_infinite() {
             if x > 0.0 { "∞".to_string() } else { "−∞".to_string() }
@@ -3905,57 +3981,126 @@ pub fn validate_start_boxes(
         }
     };
     for (name, spec) in estimate {
-        let Some((s_lo, s_hi)) = spec.starts else { continue };
-        if !s_lo.is_finite() || !s_hi.is_finite() || s_lo >= s_hi {
-            return Err(format!(
-                "parameter '{name}': [estimate.{name}] starts = [{s_lo}, {s_hi}] must be a finite \
-                 interval with lower < upper."
-            ));
+        if let Some((s_lo, s_hi)) = spec.starts {
+            if spec.start_scale.is_none() {
+                return Err(format!(
+                    "parameter '{name}': [estimate.{name}] starts = [{s_lo}, {s_hi}] requires \
+                     start_scale = \"linear\" or start_scale = \"log\"."
+                ));
+            }
+            if !s_lo.is_finite() || !s_hi.is_finite() || s_lo >= s_hi {
+                return Err(format!(
+                    "parameter '{name}': [estimate.{name}] starts = [{s_lo}, {s_hi}] must be a \
+                     finite interval with lower < upper."
+                ));
+            }
         }
         let Some(ir_param) = model.parameters.iter().find(|p| p.name == *name) else {
             continue;
         };
         let (b_lo, b_hi) = resolve_search_box(name, spec.bounds, ir_param)?;
-        if s_lo < b_lo || s_hi > b_hi {
-            return Err(format!(
-                "parameter '{name}': [estimate.{name}] starts = [{s_lo}, {s_hi}] reaches outside \
-                 resolved bounds [{}, {}]. Narrow `starts` to lie within [{}, {}], or widen \
-                 the bounds.",
-                show(b_lo),
-                show(b_hi),
-                show(b_lo),
-                show(b_hi),
-            ));
+        if let Some((s_lo, s_hi)) = spec.starts {
+            if s_lo < b_lo || s_hi > b_hi {
+                return Err(format!(
+                    "parameter '{name}': [estimate.{name}] starts = [{s_lo}, {s_hi}] reaches \
+                     outside resolved bounds [{}, {}]. Narrow `starts` to lie within [{}, {}], \
+                     or widen the bounds.",
+                    show(b_lo),
+                    show(b_hi),
+                    show(b_lo),
+                    show(b_hi),
+                ));
+            }
+        }
+        if spec.start_scale == Some(StartScale::Log) {
+            let (d_lo, d_hi) = spec.starts.unwrap_or((b_lo, b_hi));
+            if d_lo <= 0.0 || d_lo.is_nan() {
+                return Err(format!(
+                    "parameter '{name}': [estimate.{name}] start_scale = \"log\" requires a \
+                     strictly positive lower draw bound, but the draw box is [{}, {}]. \
+                     Use start_scale = \"linear\" or set a strictly positive lower bound.",
+                    show(d_lo),
+                    show(d_hi),
+                ));
+            }
         }
     }
     Ok(())
 }
 
-/// Build start-drawing [`EstimatedParam`] specs from the search-domain
-/// `base_specs` and `[estimate.<p>] starts = [lo, hi]` overrides. Parameters
-/// without `starts` keep their search-domain transform; parameters with
-/// `starts` receive a transform derived from their start box and declared kind
-/// (so positive parameters with `lo > 0` draw on the log scale under `lhs` and
-/// `uniform_unconstrained`), while the search itself keeps `base_specs`.
+/// Resolve the start-draw scale for one estimated parameter under `rule`.
+///
+/// - When `spec.start_scale` is written (mandatory when `spec.starts` is set),
+///   return it directly regardless of `ParamKind`.
+/// - Otherwise (drawing from `bounds` with no explicit `start_scale`):
+///   under `Spread::Uniform`, return `StartScale::Linear`; under all other
+///   box-drawing rules, return `StartScale::Log` iff the parameter's kind is
+///   positive and the resolved lower bound is strictly positive, else
+///   `StartScale::Linear`.
+pub fn resolve_start_scale(
+    spec: &super::config_v2::EstimateSpecV2,
+    ir_param: &ir::parameter::Parameter,
+    rule: &super::starts::ChainStarts,
+) -> Result<super::config_v2::StartScale, String> {
+    use super::config_v2::StartScale;
+    use super::starts::{ChainStarts, Spread};
+    if let Some(scale) = spec.start_scale {
+        return Ok(scale);
+    }
+    if matches!(rule, ChainStarts::Spread(Spread::Uniform)) {
+        return Ok(StartScale::Linear);
+    }
+    let (lo, hi) = resolve_search_box(&ir_param.name, spec.bounds, ir_param)?;
+    let kind = estimated_kind(ir_param)?;
+    let transform = derive_transform_with_bounds(kind, (lo, hi))
+        .map_err(|e| format!("estimate.{}: {e}", ir_param.name))?;
+    Ok(if transform.log_spaced() {
+        StartScale::Log
+    } else {
+        StartScale::Linear
+    })
+}
+
+/// Build start-drawing [`super::init::StartDrawSpec`] entries from the
+/// search-domain `base_specs`, `[estimate.<p>] starts` / `start_scale`, the
+/// model IR, and the active starts `rule`.
 pub fn build_start_draw_specs(
     base_specs: &[EstimatedSpec],
     estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
     model: &ir::Model,
-) -> Result<Vec<EstimatedSpec>, String> {
+    rule: &super::starts::ChainStarts,
+) -> Result<Vec<super::init::StartDrawSpec>, String> {
+    use super::config_v2::StartScale;
+    use super::init::StartDrawSpec;
     validate_start_boxes(estimate, model)?;
     let mut out = Vec::with_capacity(base_specs.len());
     for spec in base_specs {
-        if let Some((s_lo, s_hi)) = estimate.get(&spec.name).and_then(|e| e.starts) {
-            let ir_param = model
-                .parameters
-                .iter()
-                .find(|p| p.name == spec.name)
-                .ok_or_else(|| format!("parameter '{}' not in model", spec.name))?;
-            let transform = derive_transform_with_bounds(estimated_kind(ir_param)?, (s_lo, s_hi))
-                .map_err(|e| format!("estimate.{}.starts: {e}", spec.name))?;
-            out.push(EstimatedSpec { transform, ..spec.clone() });
+        let ir_param = model
+            .parameters
+            .iter()
+            .find(|p| p.name == spec.name)
+            .ok_or_else(|| format!("parameter '{}' not in model", spec.name))?;
+        if let Some(est) = estimate.get(&spec.name) {
+            let draw_bounds = est.starts.unwrap_or_else(|| spec.bounds());
+            let scale = resolve_start_scale(est, ir_param, rule)?;
+            out.push(StartDrawSpec {
+                name: spec.name.clone(),
+                draw_bounds,
+                scale,
+            });
         } else {
-            out.push(spec.clone());
+            let scale = if matches!(rule, super::starts::ChainStarts::Spread(super::starts::Spread::Uniform)) {
+                StartScale::Linear
+            } else if spec.transform.log_spaced() {
+                StartScale::Log
+            } else {
+                StartScale::Linear
+            };
+            out.push(StartDrawSpec {
+                name: spec.name.clone(),
+                draw_bounds: spec.bounds(),
+                scale,
+            });
         }
     }
     Ok(out)
@@ -4621,6 +4766,7 @@ mod tests {
                     PriorDist::Normal(NormalPrior { mean, sd }))),
                 start: None,
                 starts: None,
+                start_scale: None,
             });
             m
         };
@@ -4709,7 +4855,8 @@ mod tests {
             prior: Some(EstimatePriorSpec::UniformOverBounds {
                 uniform: UniformOverBoundsMarker {} }),
             start: None,
-            starts: None });
+            starts: None,
+            start_scale: None });
 
         let (prior, src) = resolve_prior("beta", &est, &model);
         match prior {
@@ -4754,7 +4901,7 @@ mod tests {
         let mut est: IndexMap<String, EstimateSpecV2> = IndexMap::new();
         est.insert("kappa".into(), EstimateSpecV2 {
             bounds: Some((1e-5, 1e-2)), prior: None,
-            start: None, starts: None });
+            start: None, starts: None, start_scale: None });
 
         // A rate (→ LogInterval) and a real (→ Interval) on the prior's own
         // box are both within its support.
@@ -4802,7 +4949,7 @@ mod tests {
                 bounds: Some((blo, bhi)), 
                 prior: Some(EstimatePriorSpec::Dist(PriorDist::TruncatedNormal(
                     TruncatedNormalPrior { mean: 0.7, sd: 0.2, lower: lo, upper: hi }))),
-                start: None, starts: None });
+                start: None, starts: None, start_scale: None });
             m
         };
 
@@ -5240,6 +5387,7 @@ dt = 1.0
                 PriorDist::Normal(NormalPrior { mean: 0.25, sd: 0.05 }))),
             start: None,
             starts: None,
+            start_scale: None,
         });
 
         let (p, src) = resolve_prior("beta", &estimate, &model);
@@ -5793,6 +5941,7 @@ dt = 1.0
                 ir::parameter::BetaPrior { alpha: 2.0, beta: 5.0 }))),
             start: Some(0.5),
             starts: None,
+            start_scale: None,
         };
         let mut estimate = indexmap::IndexMap::new();
         estimate.insert("rho".to_string(), beta_spec());
@@ -5836,7 +5985,7 @@ dt = 1.0
         let mut m = indexmap::IndexMap::new();
         m.insert(name.to_string(), super::super::config_v2::EstimateSpecV2 {
             bounds, prior: None,
-            start: Some(0.4), starts: None });
+            start: Some(0.4), starts: None, start_scale: None });
         m
     }
 
@@ -7365,15 +7514,15 @@ dt = 1.0
 
         // Full domains [0, inf) and [0, 1]: zero mass cut off -> no warnings.
         let mut wide = indexmap::IndexMap::new();
-        wide.insert("sigmaSE".into(), EstimateSpecV2 { bounds: None, prior: None, start: None, starts: None });
-        wide.insert("rho".into(), EstimateSpecV2 { bounds: None, prior: None, start: None, starts: None });
+        wide.insert("sigmaSE".into(), EstimateSpecV2 { bounds: None, prior: None, start: None, starts: None, start_scale: None });
+        wide.insert("rho".into(), EstimateSpecV2 { bounds: None, prior: None, start: None, starts: None, start_scale: None });
         assert!(prior_truncation_warnings(&wide, &model).is_empty());
 
         // Narrowed bounds cutting ~60% of sigmaSE below 0.044 and ~30% of rho above 0.66.
         let mut narrow = indexmap::IndexMap::new();
         narrow.insert(
             "sigmaSE".into(),
-            EstimateSpecV2 { bounds: Some((0.044, 0.18)), prior: None, start: None, starts: None },
+            EstimateSpecV2 { bounds: Some((0.044, 0.18)), prior: None, start: None, starts: None, start_scale: None },
         );
         narrow.insert(
             "rho".into(),
@@ -7382,6 +7531,7 @@ dt = 1.0
                 prior: Some(EstimatePriorSpec::Dist(PriorDist::Beta(BetaPrior { alpha: 12.0, beta: 8.0 }))),
                 start: None,
                 starts: None,
+                start_scale: None,
             },
         );
         let warns = prior_truncation_warnings(&narrow, &model);
@@ -7392,7 +7542,7 @@ dt = 1.0
 
     #[test]
     fn start_box_allows_unwalled_search_and_rejects_out_of_bounds_starts() {
-        use super::super::config_v2::EstimateSpecV2;
+        use super::super::config_v2::{EstimateSpecV2, StartScale};
         use ir::parameter::{ParamKind, ParamValue, Parameter, PriorSpec};
 
         let r0 = Parameter {
@@ -7416,10 +7566,25 @@ dt = 1.0
 
         // R0 has NO search wall ([0, inf)), only a finite start box [10, 189].
         let mut est = indexmap::IndexMap::new();
-        est.insert("R0".into(), EstimateSpecV2 { bounds: None, prior: None, start: None, starts: Some((10.0, 189.0)) });
+        est.insert(
+            "R0".into(),
+            EstimateSpecV2 {
+                bounds: None,
+                prior: None,
+                start: None,
+                starts: Some((10.0, 189.0)),
+                start_scale: Some(StartScale::Log),
+            },
+        );
         est.insert(
             "sigma".into(),
-            EstimateSpecV2 { bounds: Some((5.0, 2000.0)), prior: None, start: None, starts: Some((14.45, 205.0)) },
+            EstimateSpecV2 {
+                bounds: Some((5.0, 2000.0)),
+                prior: None,
+                start: None,
+                starts: Some((14.45, 205.0)),
+                start_scale: Some(StartScale::Log),
+            },
         );
         validate_start_boxes(&est, &model).expect("valid start boxes pass");
 
@@ -7437,11 +7602,12 @@ dt = 1.0
                 written_start: None,
             },
         ];
-        let draw_specs = build_start_draw_specs(&base_specs, &est, &model).expect("draw specs build");
+        let lhs_rule = super::super::starts::ChainStarts::Spread(super::super::starts::Spread::Lhs);
+        let draw_specs = build_start_draw_specs(&base_specs, &est, &model, &lhs_rule).expect("draw specs build");
         assert_eq!(base_specs[0].bounds(), (0.0, f64::INFINITY), "search transform stays unwalled");
-        assert_eq!(draw_specs[0].bounds(), (10.0, 189.0), "start-draw box uses [10, 189]");
-        assert!(draw_specs[0].transform.log_spaced(), "positive start box with lo > 0 is log-spaced");
-        assert_eq!(draw_specs[1].bounds(), (14.45, 205.0));
+        assert_eq!(draw_specs[0].draw_bounds, (10.0, 189.0), "start-draw box uses [10, 189]");
+        assert_eq!(draw_specs[0].scale, StartScale::Log, "explicit start_scale = log is preserved");
+        assert_eq!(draw_specs[1].draw_bounds, (14.45, 205.0));
 
         // Drawing 8 LHS starts succeeds even though R0 has infinite search bounds,
         // and every R0 start lands inside [10, 189].
@@ -7482,5 +7648,27 @@ dt = 1.0
         inv.get_mut("R0").unwrap().starts = Some((50.0, 10.0));
         let err = validate_start_boxes(&inv, &model).unwrap_err();
         assert!(err.contains("lower < upper"), "{err}");
+
+        // `starts` without `start_scale` is refused, naming parameter and both spellings.
+        let mut missing_scale = est.clone();
+        missing_scale.get_mut("R0").unwrap().start_scale = None;
+        let err = validate_start_boxes(&missing_scale, &model).unwrap_err();
+        assert!(
+            err.contains("R0") && err.contains("\"linear\"") && err.contains("\"log\""),
+            "expected missing start_scale error naming param and both spellings, got: {err}"
+        );
+
+        // `start_scale = "log"` with lower draw bound <= 0 is refused (both on `starts` and on `bounds`).
+        let mut zero_starts = est.clone();
+        zero_starts.get_mut("R0").unwrap().starts = Some((0.0, 100.0));
+        zero_starts.get_mut("R0").unwrap().start_scale = Some(StartScale::Log);
+        let err = validate_start_boxes(&zero_starts, &model).unwrap_err();
+        assert!(err.contains("R0") && err.contains("start_scale = \"log\""), "{err}");
+
+        let mut zero_bounds = est.clone();
+        zero_bounds.get_mut("R0").unwrap().starts = None;
+        zero_bounds.get_mut("R0").unwrap().start_scale = Some(StartScale::Log);
+        let err = validate_start_boxes(&zero_bounds, &model).unwrap_err();
+        assert!(err.contains("R0") && err.contains("start_scale = \"log\""), "{err}");
     }
 }

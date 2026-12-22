@@ -142,6 +142,9 @@ pub fn run_method(
     let drawn = crate::fit::runner::draw_chain_starts_for(
         &run_config, &fit.estimate, starts, effective_chains, seed,
     )?;
+    for note in super::chain_starts::check_params_redraw_notes(&drawn, "chain") {
+        out.say(format_args!("  {} {}", crate::out::paint::note_tag(), note));
+    }
     let chain_vecs = drawn
         .instantiate_all(&run_config.layout, &super::layout::GridPoint::empty())?;
     let chain_slices: Vec<&[f64]> = chain_vecs.iter().map(|v| v.as_slice()).collect();

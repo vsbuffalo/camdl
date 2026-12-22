@@ -536,6 +536,9 @@ pub fn run_method(
     // (`chain_starts::draw_chain_starts`).
     let drawn = super::runner::draw_chain_starts_for(&config, estimate, starts, n_chains, seed)
         .map_err(|e| format!("pgas: {e}"))?;
+    for note in super::chain_starts::check_params_redraw_notes(&drawn, "chain") {
+        out.say(format_args!("  {} {}", crate::out::paint::note_tag(), note));
+    }
     super::runner::refuse_starts_on_an_end(&config, &drawn).map_err(|e| format!("pgas: {e}"))?;
     let chain_vecs = drawn
         .instantiate_all(&config.layout, &super::layout::GridPoint::empty())

@@ -1,0 +1,29 @@
+[model]
+camdl = "model.camdl"
+
+[data.observations]
+cases = "obs.tsv"
+
+[estimate.beta]
+bounds      = [0.05, 5.0]
+starts      = [0.1, 1.5]
+start_scale = "log"
+
+[estimate.rho]
+bounds      = [0.05, 0.95]
+starts      = [0.15, 0.85]
+start_scale = "linear"
+
+[fixed]
+gamma = 0.2
+N0    = 1000
+I0    = 10
+
+[method]
+algorithm  = "if2"
+backend    = "chain_binomial"
+chains     = 4
+particles  = 30
+iterations = 2
+cooling    = 0.7
+starts     = "uniform_unconstrained"

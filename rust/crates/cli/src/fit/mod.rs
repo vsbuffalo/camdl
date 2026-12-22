@@ -484,6 +484,9 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             let drawn = runner::draw_chain_starts_for(
                 &run_config, &sweep_config.estimate, resolved_starts, *chains, seed,
             ).unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
+            for note in chain_starts::check_params_redraw_notes(&drawn, "chain") {
+                out.say(format_args!("  {} {}", crate::out::paint::note_tag(), note));
+            }
             runner::refuse_starts_on_an_end(&run_config, &drawn)
                 .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
             // gh#887: a spread start the filter cannot score is redrawn,

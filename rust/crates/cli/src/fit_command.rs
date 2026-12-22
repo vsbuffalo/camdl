@@ -456,7 +456,7 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
         }
     }
     let start_input = resolved_starts.source.as_ref().map(|s| s.input.clone()).unwrap_or(StartInput::None);
-    let starts_identity = StartSource::of(&method, &config.problem.estimate, start_input)
+    let starts_identity = StartSource::of(&method, &config.problem.estimate, &model, start_input)
         .unwrap_or_else(|e| out.fail(format!("error: {e}")));
     // Every active variable's step for this method, once: from the
     // method's table, selected reparameterizations, and each parameter's domain,
@@ -967,9 +967,20 @@ fn compute_run(out: &mut Out, rc: RunCompute<'_>) -> Result<(), String> {
     }
     let _refusal_deferred = forcing.defer_while_claimed();
 
-    // The declared `start` values the starts rule does not read.
+    // The declared `start`, `starts`, and `start_scale` values the starts rule
+    // does not read.
     let unused_starts: Vec<String> =
         crate::fit::chain_starts::unused_written_starts(&problem.estimate, starts);
+    let unused_box_priors: Vec<(String, sim::inference::pmmh::Prior)> = problem
+        .estimate
+        .keys()
+        .map(|name| (name.clone(), crate::fit::runner::resolve_prior(name, &problem.estimate, model).0))
+        .collect();
+    let unused_boxes = crate::fit::chain_starts::unused_start_boxes_and_scales(
+        &problem.estimate,
+        starts,
+        &unused_box_priors,
+    );
     let mut attempt = crate::fit::execution::Execution::begin();
     attempt.write(files.as_ref()).unwrap_or_else(|e| out.fail(format!("error: {e}")));
     let method_t0 = std::time::Instant::now();
@@ -1017,6 +1028,13 @@ fn compute_run(out: &mut Out, rc: RunCompute<'_>) -> Result<(), String> {
         out.check(crate::fit::report::Check::Starts {
             mode: record.starts_rule.tag().to_string(), params: unused_starts.clone(), note,
         });
+    }
+    if !unused_boxes.is_empty() {
+        let note = crate::fit::chain_starts::format_unused_start_boxes_note(
+            record.starts_rule,
+            &unused_boxes,
+        );
+        out.say(format_args!("  {} {}", crate::out::paint::note_tag(), note));
     }
 
     let ran = crate::fit::run_method(out, crate::fit::MethodContext {
@@ -1175,6 +1193,339 @@ fn compute_run(out: &mut Out, rc: RunCompute<'_>) -> Result<(), String> {
 /// The number of chains a run of `algorithm` has, as its files are numbered.
 fn chain_count(algorithm: &Algorithm) -> u32 {
     u32::try_from(algorithm.chains()).expect("a fit has fewer than 2^32 chains")
+}
+
+/// `camdl fit starts`: materialize a `fit.toml`'s chain starting points to a
+/// `point_id`-indexed TSV (stdout or `--output`) without writing to the run
+/// store or running a particle filter.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "camdl fit starts stores no artifact and reads the user-supplied fit.toml directly, matching `camdl design lhs`"
+)]
+pub fn cmd_fit_starts(a: &crate::args::FitStartsArgs, compile: crate::util::CompileSettings) {
+    use crate::fit::starts::{ChainStarts, Point, Spread};
+    let out = crate::out::Out::new(false);
+    let fit_path = a.config.to_string_lossy().into_owned();
+    let config_text = std::fs::read_to_string(&a.config).unwrap_or_else(|e| {
+        out.fail(format!("error: cannot read {fit_path}: {e}"));
+    });
+    let mut config = config_v2::FitConfig::parse_anchored_at(&config_text, &a.config, &a.config)
+        .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+
+    // Install forcing policy before compiling or checking params.
+    let forcing = crate::forcing_extrapolation::ForcingPolicy::new(
+        config.problem.config.allow_forcing_extrapolation,
+    );
+    let _forcing_route = forcing.install();
+
+    // Seed rules matching `fit run` (`fit/run_config.rs:474-482`).
+    if a.seed.is_some() && config.inference.fit_seeds.is_some() {
+        out.fail(format!(
+            "error: --seed sets the single seed of a fit, and {fit_path} declares \
+             `fit_seeds`, which replaces it, so the flag would change nothing. Drop \
+             --seed, or delete `fit_seeds` from the file."
+        ));
+    }
+    let seed: u64 = match &config.inference.fit_seeds {
+        None => a.seed.unwrap_or(1),
+        Some(list) if list.len() == 1 => list[0],
+        Some(list) if list.is_empty() => {
+            out.fail(format!("error: {fit_path}: `fit_seeds` is empty."));
+        }
+        Some(list) => {
+            out.fail(format!(
+                "error: `camdl fit starts` writes one table for one seed, and {fit_path} \
+                 declares {} seeds in `fit_seeds`. Remove `fit_seeds` and pass `--seed <N>`, \
+                 or run on a single-seed config.",
+                list.len(),
+            ));
+        }
+    };
+
+    if config.problem.estimate.is_empty() {
+        out.fail(format!(
+            "error: {fit_path}: the fit config estimates no parameter, so there is nothing \
+             to draw. Name the parameters to estimate in [estimate]."
+        ));
+    }
+
+    // Compile model without state-Jacobian (starts never differentiate) and
+    // without touching the run store.
+    let (compiled_ir, _ir_tmp) =
+        crate::util::resolve_ir_path(&config.problem.model.camdl, false, compile)
+            .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+    // Observation anchors read [data] only when the model or config declares
+    // one (`obs_anchor::fit_resolves`).
+    let compiled_ir =
+        crate::fit::resolve_anchors_into_temp_ir(Some(&out), &compiled_ir, &config.problem)
+            .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+    let (compiled_ir, _tables) =
+        crate::fit::bind_tables_into_temp_ir(Some(&out), &compiled_ir, &config.problem)
+            .unwrap_or_else(|e| out.fail(format!("error: {fit_path}: {e}")));
+    config.problem.compiled_ir = Some(compiled_ir.clone());
+
+    let (model, _) = crate::util::load_ir(&compiled_ir)
+        .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+    config
+        .problem
+        .expand_fixed_from_scenario(&model)
+        .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+
+    // Validate start boxes, scales, and prior/transform compatibility.
+    if let Err(e) = crate::fit::runner::validate_prior_transform_compat(&config.problem.estimate, &model) {
+        out.fail(format!("error: {e}"));
+    }
+    if let Err(e) = crate::fit::runner::validate_start_boxes(&config.problem.estimate, &model) {
+        out.fail(format!("error: {e}"));
+    }
+
+    // Resolve starts rule: `--starts` overrides `[method].starts`, then
+    // `--starts-chains` qualifies it, else default through `default_starts`.
+    let mut explicit_rule = a
+        .starts
+        .clone()
+        .or_else(|| config.inference.method.as_ref().and_then(|m| m.starts.clone()));
+    if let Some(subset) = &a.starts_chains {
+        explicit_rule = Some(
+            crate::fit::starts::apply_starts_chains(explicit_rule, subset, "fit starts")
+                .unwrap_or_else(|e| out.fail(format!("error: {e}"))),
+        );
+    }
+    let starts_resolution = match explicit_rule {
+        Some(rule) => config_v2::StartsResolution::Declared(rule),
+        None => {
+            let names: Vec<String> = config.problem.estimate.keys().cloned().collect();
+            config_v2::default_starts(&names, &config.problem.estimate, &model)
+        }
+    };
+    let starts_rule = starts_resolution.rule();
+    if a.allow_nonconverged_source {
+        if let Err(e) = crate::fit::chain_starts::refuse_inert_allow_nonconverged(&starts_rule, "fit starts") {
+            out.fail(format!("error: {e}"));
+        }
+    }
+
+    // Open an existing store read-only ONLY if one exists (never create a
+    // store directory). Needed only for sourced rules naming a stored handle.
+    let store_root = a
+        .store
+        .clone()
+        .or_else(|| config.problem.store.as_ref().map(std::path::PathBuf::from));
+    let fit_store = match &store_root {
+        Some(p) => crate::camdl_store::open_existing(p),
+        None => crate::camdl_store::open_existing(&crate::camdl_store::read_root()),
+    };
+    let resolved_starts = crate::fit::chain_starts::resolve_starts(
+        &starts_rule,
+        a.allow_nonconverged_source,
+        fit_store.as_ref(),
+    )
+    .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+
+    // Effective row count: 1 unique row for point rules; n_chains for spread
+    // rules (required via --chains if the file has no [method]).
+    let requested_chains = a
+        .chains
+        .or_else(|| config.inference.method.as_ref().map(|m| m.algorithm.chains()));
+    let is_nlopt = config.inference.method.as_ref().is_some_and(|m| {
+        matches!(
+            m.algorithm,
+            Algorithm::NlSbplx(_) | Algorithm::NlBobyqa(_) | Algorithm::NlLbfgs(_)
+        )
+    });
+    let (effective_rows, point_collapse_note) = if starts_rule.is_point() {
+        let note = match requested_chains {
+            Some(k) if k > 1 && !is_nlopt => Some(format!(
+                "starts = \"{}\" puts all {k} chains at one point; writing 1 unique row",
+                starts_rule.tag(),
+            )),
+            _ => None,
+        };
+        (1usize, note)
+    } else {
+        let n = requested_chains.unwrap_or_else(|| {
+            out.fail(format!(
+                "error: {fit_path} declares no [method] table and --chains was not given; \
+                 pass `--chains <N>` for spread rule `starts = {}`.",
+                starts_rule.spelled(),
+            ))
+        });
+        if n == 0 {
+            out.fail("error: --chains must be at least 1.");
+        }
+        (n, None)
+    };
+
+    // Shared parameter/layout/compiled seam with `fit run` (no observation load).
+    let prepared = crate::fit::runner::prepare_start_inputs(&config.problem)
+        .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+    let drawn = crate::fit::runner::draw_chain_starts_from_prepared(
+        &prepared,
+        &config.problem.estimate,
+        &resolved_starts,
+        effective_rows,
+        seed,
+    )
+    .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+
+    // Emit stderr metadata summary (never stdout).
+    out.say(format_args!("starts: {}", starts_resolution.describe()));
+    out.say(format_args!("seed: {seed} · rows: {}", drawn.starts.len()));
+    if let Some(note) = point_collapse_note {
+        out.say(format_args!("{} {note}", crate::out::paint::note_tag()));
+    }
+    let unused_starts =
+        crate::fit::chain_starts::unused_written_starts(&config.problem.estimate, &resolved_starts);
+    if !unused_starts.is_empty() {
+        let note = crate::fit::report::unused_starts_note(starts_rule.tag(), &unused_starts);
+        out.say(format_args!("{} {note}", crate::out::paint::note_tag()));
+    }
+    let priors: Vec<(String, sim::inference::pmmh::Prior)> = prepared
+        .layout
+        .estimated()
+        .iter()
+        .map(|s| {
+            (
+                s.name.clone(),
+                crate::fit::runner::resolve_prior(&s.name, &config.problem.estimate, &prepared.resolved.model).0,
+            )
+        })
+        .collect();
+    let unused_boxes = crate::fit::chain_starts::unused_start_boxes_and_scales(
+        &config.problem.estimate,
+        &resolved_starts,
+        &priors,
+    );
+    if !unused_boxes.is_empty() {
+        let note = crate::fit::chain_starts::format_unused_start_boxes_note(
+            &starts_rule,
+            &unused_boxes,
+        );
+        out.say(format_args!("{} {note}", crate::out::paint::note_tag()));
+    }
+    for note in crate::fit::chain_starts::check_params_redraw_notes(&drawn, "row") {
+        out.say(format_args!("{} {note}", crate::out::paint::note_tag()));
+    }
+    if matches!(starts_rule, ChainStarts::Spread(Spread::FromPosterior { .. })) {
+        let distinct: std::collections::HashSet<Vec<u64>> = drawn
+            .starts
+            .iter()
+            .map(|cs| {
+                prepared
+                    .layout
+                    .estimated()
+                    .iter()
+                    .map(|s| cs.values[&s.name].to_bits())
+                    .collect()
+            })
+            .collect();
+        if distinct.len() < drawn.starts.len() {
+            out.say(format_args!(
+                "{} from_posterior reused rows across chains; `--sweep-file` refuses duplicate rows.",
+                crate::out::paint::note_tag(),
+            ));
+        }
+    }
+
+    // Per-parameter draw source and scale lines on stderr.
+    let show_end = |x: f64| {
+        if x.is_infinite() {
+            if x > 0.0 { "∞".to_string() } else { "−∞".to_string() }
+        } else {
+            format!("{x}")
+        }
+    };
+    for spec in prepared.layout.estimated() {
+        let est = config.problem.estimate.get(&spec.name);
+        let ir_param = prepared
+            .resolved
+            .model
+            .parameters
+            .iter()
+            .find(|p| p.name == spec.name);
+        let prior = priors
+            .iter()
+            .find(|(n, _)| n == &spec.name)
+            .map(|(_, p)| p);
+        let has_sampleable_prior = prior
+            .map(|p| {
+                !matches!(p, sim::inference::pmmh::Prior::Fixed(sim::inference::prior::Density::Flat))
+                    && !p.is_hierarchical()
+            })
+            .unwrap_or(false);
+        let detail = match &starts_rule {
+            ChainStarts::Point(Point::Declared) => "written start".to_string(),
+            ChainStarts::Point(Point::FromMle { .. }) => "mle".to_string(),
+            ChainStarts::Point(Point::FromParams { .. }) => "params".to_string(),
+            ChainStarts::Spread(Spread::FromTable { .. }) => "table".to_string(),
+            ChainStarts::Spread(Spread::FromPosterior { .. }) => "posterior".to_string(),
+            ChainStarts::Spread(Spread::FromPrior) if has_sampleable_prior => {
+                let (lo, hi) = spec.bounds();
+                format!("prior (truncated to [{}, {}])", show_end(lo), show_end(hi))
+            }
+            ChainStarts::Spread(
+                Spread::Uniform | Spread::UniformUnconstrained | Spread::Lhs | Spread::FromPrior,
+            ) => {
+                let (box_src, (lo, hi)) = match est.and_then(|e| e.starts) {
+                    Some(b) => ("starts box", b),
+                    None => ("bounds box", spec.bounds()),
+                };
+                let scale_str = match (est, ir_param) {
+                    (Some(e), Some(p)) => {
+                        let scale = crate::fit::runner::resolve_start_scale(e, p, &starts_rule)
+                            .map(|s| s.as_str())
+                            .unwrap_or("linear");
+                        let origin = if e.start_scale.is_some() { "explicit" } else { "kind-derived" };
+                        format!("scale={scale} ({origin})")
+                    }
+                    _ => "scale=linear".to_string(),
+                };
+                format!("{box_src} [{}, {}] · {scale_str}", show_end(lo), show_end(hi))
+            }
+        };
+        out.say(format_args!("  {:16} {detail}", spec.name));
+    }
+
+    // Format TSV: `point_id\t<sorted params...>`, no `#` comments, Ryu round-trip.
+    let mut tsv = String::from(crate::sweep::POINT_ID_COLUMN);
+    for spec in prepared.layout.estimated() {
+        tsv.push('\t');
+        tsv.push_str(&spec.name);
+    }
+    tsv.push('\n');
+    for (point_id, cs) in drawn.starts.iter().enumerate() {
+        tsv.push_str(&point_id.to_string());
+        for spec in prepared.layout.estimated() {
+            tsv.push('\t');
+            tsv.push_str(&cs.values[&spec.name].to_string());
+        }
+        tsv.push('\n');
+    }
+
+    match &a.output {
+        None => out.data_raw(tsv),
+        Some(path) => {
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    if let Err(e) = std::fs::create_dir_all(parent) {
+                        out.fail(format!("error: cannot create directory for {}: {e}", path.display()));
+                    }
+                }
+            }
+            std::fs::write(path, tsv).unwrap_or_else(|e| {
+                out.fail(format!("error: cannot write {}: {e}", path.display()));
+            });
+            out.milestone(
+                "wrote",
+                format!(
+                    "{} · {} rows × {} parameters",
+                    path.display(),
+                    drawn.starts.len(),
+                    prepared.layout.estimated().len(),
+                ),
+            );
+        }
+    }
 }
 
 #[cfg(test)]

@@ -87,7 +87,11 @@ pub(crate) fn lhs_design(
              in its [estimate] entry (or `in [lo, hi]` in the model).",
             open.join(", ")));
     }
-    let drawn = crate::fit::init::build_lhs_chain_starts(estimated, n, seed);
+    let draw_specs: Vec<crate::fit::init::StartDrawSpec> = estimated
+        .iter()
+        .map(crate::fit::init::StartDrawSpec::from_estimated)
+        .collect();
+    let drawn = crate::fit::init::build_lhs_chain_starts(&draw_specs, n, seed);
     Ok(LhsDesign {
         params: estimated.iter().map(|p| p.name.clone()).collect(),
         points: drawn
@@ -317,7 +321,11 @@ mod tests {
         let read = crate::sweep::read_sweep_file(&path, &model_with(&["beta", "rho", "shift"]))
             .expect("read_sweep_file accepts the design");
 
-        let drawn = crate::fit::init::build_lhs_chain_starts(&est, n, seed);
+        let draw_specs: Vec<crate::fit::init::StartDrawSpec> = est
+            .iter()
+            .map(crate::fit::init::StartDrawSpec::from_estimated)
+            .collect();
+        let drawn = crate::fit::init::build_lhs_chain_starts(&draw_specs, n, seed);
         assert_eq!(read.points.len(), n);
         for (i, (point_id, point)) in read.points.iter().enumerate() {
             assert_eq!(*point_id, i, "point_id is the 0-based row");

@@ -319,6 +319,7 @@ mod tests {
             prior: prior.map(crate::fit::config_v2::EstimatePriorSpec::Dist),
             start: None,
             starts: None,
+            start_scale: None,
         }
     }
 

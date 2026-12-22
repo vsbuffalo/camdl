@@ -173,12 +173,25 @@ pub fn can_redraw(rule: &ChainStarts) -> bool {
     }
 }
 
+/// Does a rule key each parameter and chain independently via
+/// [`super::init::start_rng`]?
+pub(crate) fn is_keyed_rule(rule: &ChainStarts) -> bool {
+    matches!(
+        rule,
+        ChainStarts::Spread(
+            Spread::Uniform | Spread::UniformUnconstrained | Spread::FromPrior
+        )
+    )
+}
+
 /// A fresh, independent start for `chain_id` under the same rule: attempt
-/// `attempt` (1-based; 0 is the original draw) of the bounded retry. The
-/// rule is re-run at a seed derived from `(seed, attempt)` and this chain's
-/// slot is taken, so a redraw is a draw the rule could have made in the
-/// first place — an LHS redraw is a cell of a fresh design, a prior redraw
-/// is another prior draw.
+/// `attempt` (1-based; 0 is the original draw) of the bounded retry.
+///
+/// For keyed rules (`uniform`, `uniform_unconstrained`, `from_prior`), only
+/// `chain_id` is drawn at `(filter_attempt = attempt, check_attempt, off_end_attempt)`,
+/// so retrying one chain never touches or alters any other chain. For `lhs`
+/// and `from_posterior`, the rule is re-run at a seed derived from
+/// `(seed, attempt)` and this chain's slot is taken.
 pub fn redraw_chain_start(
     ctx: &StartContext<'_>,
     starts: &ResolvedStarts,
@@ -187,6 +200,9 @@ pub fn redraw_chain_start(
     seed: u64,
     attempt: usize,
 ) -> Result<ChainStart, InitError> {
+    if is_keyed_rule(&starts.rule) {
+        return redraw_keyed_chain_start(ctx, &starts.rule, chain_id, seed, attempt);
+    }
     let seed_k = seed ^ (attempt as u64).wrapping_mul(0xa24b_aed4_963e_e407);
     let fresh = draw_chain_starts(ctx, starts, n_chains, seed_k)?;
     let mut cs = fresh.starts.into_iter().nth(chain_id).ok_or(InitError::Unresolved {
@@ -587,15 +603,15 @@ pub fn refuse_sampler_as_mle_source(method: &str, handle: &str) -> Result<(), St
 /// What the draw needs beyond the rule: the parameter layout (fixed,
 /// estimated, and swept sets), the start-box drawing specs, the resolved
 /// priors (fit-toml over model), and optionally the compiled model for
-/// `check_params` validation when `layout.swept()` is empty (`fit run`).
+/// `check_params` validation when `layout.swept()` is empty (`fit run`,
+/// `fit starts`).
 pub struct StartContext<'a> {
     pub layout: &'a ParameterLayout,
-    /// Start-drawing specs: identical to `layout.estimated()` except any
-    /// parameter with `[estimate.<p>] starts = [lo, hi]` carries its start-box
-    /// transform. Used by box-spreading rules (`lhs`, `uniform`,
-    /// `uniform_unconstrained`) and `from_prior`'s uniform fallback for
-    /// parameters without a prior.
-    pub draw_specs: &'a [EstimatedSpec],
+    /// Start-drawing specs: each parameter's effective draw box (`starts` if
+    /// written, else resolved `bounds`) and effective [`StartScale`]. Used by
+    /// box-spreading rules (`lhs`, `uniform`, `uniform_unconstrained`) and
+    /// `from_prior`'s uniform fallback for parameters without a prior.
+    pub draw_specs: &'a [super::init::StartDrawSpec],
     pub priors: &'a [(String, Prior)],
     /// When `Some(compiled)` (and `layout.swept().is_empty()`), each chain's
     /// instantiated [`ChainVector`] is checked via `CompiledModel::check_params`
@@ -629,32 +645,331 @@ fn within_rounding_of_an_end(base_specs: &[EstimatedSpec], cs: &ChainStart) -> b
     })
 }
 
-/// Seed salt for the redraw of a drawn start that landed on a bound, distinct
-/// from [`redraw_chain_start`]'s so the two retries never share a draw.
+/// Draw one parameter value and, if it lands `within_rounding_of_an_end` of
+/// its search transform, redraw that single parameter up to
+/// [`MAX_START_ATTEMPTS`] times with `off_end_attempt = 1..=MAX_START_ATTEMPTS`.
+///
+/// Parameterized by `draw_at_attempt: impl FnMut(usize) -> f64` so retry tests
+/// can inject boundary draws (`u == 0.0`) directly without searching over seeds.
+pub(crate) fn draw_param_off_ends(
+    search_transform: &sim::inference::types::Transform,
+    mut draw_at_attempt: impl FnMut(usize) -> f64,
+) -> f64 {
+    let mut val = draw_at_attempt(0);
+    for off_end_attempt in 1..=MAX_START_ATTEMPTS {
+        if !search_transform.within_rounding_of_an_end(val) {
+            break;
+        }
+        val = draw_at_attempt(off_end_attempt);
+    }
+    val
+}
+
+/// Draw a full chain under `uniform` with a caller-supplied unit draw function
+/// `(param_name, off_end_attempt) -> u ∈ [0, 1)` and per-parameter off-end
+/// redraws. Production uses `start_rng`; retry tests pass an injected closure.
+#[cfg(test)]
+pub(crate) fn draw_uniform_chain_off_ends_with(
+    base_specs: &[EstimatedSpec],
+    draw_specs: &[super::init::StartDrawSpec],
+    mut unit_draw: impl FnMut(&str, usize) -> f64,
+) -> HashMap<String, f64> {
+    let draw_by_name: HashMap<&str, &super::init::StartDrawSpec> =
+        draw_specs.iter().map(|s| (s.name.as_str(), s)).collect();
+    let mut values = HashMap::with_capacity(base_specs.len());
+    for base in base_specs {
+        let spec = draw_by_name[base.name.as_str()];
+        let (lo, hi) = spec.draw_bounds;
+        let val = draw_param_off_ends(&base.transform, |off_end_attempt| {
+            let u = unit_draw(&spec.name, off_end_attempt);
+            super::init::map_unit_to_box(lo, hi, spec.scale, u)
+        });
+        values.insert(base.name.clone(), val);
+    }
+    values
+}
+
+/// Seed salt for the redraw of an unkeyed (`lhs`) drawn start that landed on a
+/// bound, distinct from [`redraw_chain_start`]'s so the two retries never
+/// share a draw.
 const OFF_THE_ENDS_SALT: u64 = 0x5851_f42d_4c95_7f2d;
 
-/// Seed salt for the redraw of a chain whose start failed
-/// `CompiledModel::check_params`, distinct from both [`OFF_THE_ENDS_SALT`] and
-/// [`redraw_chain_start`]'s salt.
+/// Seed salt for the redraw of an unkeyed (`lhs`, `from_posterior`) chain whose
+/// start failed `CompiledModel::check_params`, distinct from both
+/// [`OFF_THE_ENDS_SALT`] and [`redraw_chain_start`]'s salt.
 const CHECK_PARAMS_SALT: u64 = 0x9e37_79b9_7f4a_7c15;
+
+/// Validated prior/box lookup for `from_prior`, built once per draw call.
+struct PreparedFromPrior<'a> {
+    priors_by_name: HashMap<&'a str, &'a Prior>,
+    no_prior_names: Vec<String>,
+}
+
+fn prepare_from_prior<'a>(
+    base_specs: &'a [EstimatedSpec],
+    draw_specs: &'a [super::init::StartDrawSpec],
+    priors: &'a [(String, Prior)],
+) -> Result<PreparedFromPrior<'a>, InitError> {
+    let draw_by_name: HashMap<&str, &super::init::StartDrawSpec> =
+        draw_specs.iter().map(|s| (s.name.as_str(), s)).collect();
+    let mut no_prior_names = Vec::new();
+    let mut no_prior_no_bounds = Vec::new();
+    let mut priors_by_name: HashMap<&'a str, &'a Prior> = HashMap::new();
+    for spec in base_specs {
+        let name = spec.name.as_str();
+        let sampleable = priors
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, p)| p)
+            .filter(|p| !matches!(p, Prior::Fixed(Density::Flat)) && !p.is_hierarchical());
+        match sampleable {
+            Some(p) => {
+                priors_by_name.insert(name, p);
+            }
+            None => {
+                no_prior_names.push(spec.name.clone());
+                let draw_box = draw_by_name
+                    .get(name)
+                    .map(|s| s.draw_bounds)
+                    .unwrap_or_else(|| spec.bounds());
+                if !draw_box.0.is_finite() || !draw_box.1.is_finite() {
+                    no_prior_no_bounds.push(spec.name.clone());
+                }
+            }
+        }
+    }
+    if !no_prior_no_bounds.is_empty() {
+        return Err(InitError::NoPriorAndNoBounds {
+            params: no_prior_no_bounds,
+        });
+    }
+    Ok(PreparedFromPrior { priors_by_name, no_prior_names })
+}
+
+/// Draw one parameter for `from_prior` at `(seed, chain_id, filter_attempt,
+/// check_attempt, off_end_attempt)`.
+#[allow(clippy::too_many_arguments)]
+fn draw_from_prior_one_param(
+    base_spec: &EstimatedSpec,
+    draw_spec: Option<&super::init::StartDrawSpec>,
+    prior: Option<&Prior>,
+    seed: u64,
+    chain_id: usize,
+    filter_attempt: usize,
+    check_attempt: usize,
+    off_end_attempt: usize,
+    box_fallbacks: &mut Vec<String>,
+) -> f64 {
+    let name = base_spec.name.as_str();
+    let mut rng = super::init::start_rng(
+        "from_prior",
+        seed,
+        name,
+        chain_id,
+        filter_attempt,
+        check_attempt,
+        off_end_attempt,
+    );
+    if let Some(prior) = prior {
+        let (lo, hi) = base_spec.bounds();
+        let drawn = (0..MAX_PRIOR_BOX_REDRAWS)
+            .map(|_| sample_prior_natural(prior, &mut rng, None))
+            .find(|x| (lo..=hi).contains(x));
+        match drawn {
+            Some(x) => x,
+            None => {
+                if !box_fallbacks.contains(&base_spec.name) {
+                    box_fallbacks.push(base_spec.name.clone());
+                }
+                // Exhausted prior rejection falls back inside the parameter's
+                // search box without consulting `starts` / `start_scale`
+                // (those are ignored for parameters with a sampleable prior).
+                lo + rng.uniform() * (hi - lo)
+            }
+        }
+    } else if let Some(ds) = draw_spec {
+        let (lo, hi) = ds.draw_bounds;
+        super::init::map_unit_to_box(lo, hi, ds.scale, rng.uniform())
+    } else {
+        let (lo, hi) = base_spec.bounds();
+        lo + rng.uniform() * (hi - lo)
+    }
+}
+
+/// Draw one chain for a keyed rule (`uniform`, `uniform_unconstrained`, or
+/// `from_prior`) at `(filter_attempt, check_attempt)`, applying per-parameter
+/// off-end redraws when `apply_off_end_redraw` is true.
+#[allow(clippy::too_many_arguments)]
+fn draw_keyed_chain(
+    ctx: &StartContext<'_>,
+    rule: &ChainStarts,
+    prepared_prior: Option<&PreparedFromPrior<'_>>,
+    chain_id: usize,
+    seed: u64,
+    filter_attempt: usize,
+    check_attempt: usize,
+    apply_off_end_redraw: bool,
+    box_fallbacks: &mut Vec<String>,
+) -> Result<ChainStart, InitError> {
+    let base_specs = ctx.layout.estimated();
+    let draw_by_name: HashMap<&str, &super::init::StartDrawSpec> =
+        ctx.draw_specs.iter().map(|s| (s.name.as_str(), s)).collect();
+    let mut values = HashMap::with_capacity(base_specs.len());
+    let source = match rule {
+        ChainStarts::Spread(Spread::Uniform) => {
+            for base in base_specs {
+                let ds = draw_by_name.get(base.name.as_str()).copied().ok_or_else(|| {
+                    InitError::Unresolved { rule: rule.spelled() }
+                })?;
+                let val = if apply_off_end_redraw {
+                    draw_param_off_ends(&base.transform, |e| {
+                        super::init::draw_param_uniform(
+                            ds, seed, chain_id, filter_attempt, check_attempt, e,
+                        )
+                    })
+                } else {
+                    super::init::draw_param_uniform(
+                        ds, seed, chain_id, filter_attempt, check_attempt, 0,
+                    )
+                };
+                values.insert(base.name.clone(), val);
+            }
+            InitSource::UniformDraw { seed: derive_chain_seed(seed, chain_id) }
+        }
+        ChainStarts::Spread(Spread::UniformUnconstrained) => {
+            for base in base_specs {
+                let ds = draw_by_name.get(base.name.as_str()).copied().ok_or_else(|| {
+                    InitError::Unresolved { rule: rule.spelled() }
+                })?;
+                let val = if apply_off_end_redraw {
+                    draw_param_off_ends(&base.transform, |e| {
+                        super::init::draw_param_uniform_unconstrained(
+                            ds, seed, chain_id, filter_attempt, check_attempt, e,
+                        )
+                    })
+                } else {
+                    super::init::draw_param_uniform_unconstrained(
+                        ds, seed, chain_id, filter_attempt, check_attempt, 0,
+                    )
+                };
+                values.insert(base.name.clone(), val);
+            }
+            InitSource::UnconstrainedDraw { seed: derive_chain_seed(seed, chain_id) }
+        }
+        ChainStarts::Spread(Spread::FromPrior) => {
+            let prep = prepared_prior.expect("prepared_prior built for from_prior");
+            for base in base_specs {
+                let ds = draw_by_name.get(base.name.as_str()).copied();
+                let prior = prep.priors_by_name.get(base.name.as_str()).copied();
+                let val = if apply_off_end_redraw {
+                    draw_param_off_ends(&base.transform, |e| {
+                        draw_from_prior_one_param(
+                            base,
+                            ds,
+                            prior,
+                            seed,
+                            chain_id,
+                            filter_attempt,
+                            check_attempt,
+                            e,
+                            box_fallbacks,
+                        )
+                    })
+                } else {
+                    draw_from_prior_one_param(
+                        base,
+                        ds,
+                        prior,
+                        seed,
+                        chain_id,
+                        filter_attempt,
+                        check_attempt,
+                        0,
+                        box_fallbacks,
+                    )
+                };
+                values.insert(base.name.clone(), val);
+            }
+            InitSource::PriorDraw { seed: derive_chain_seed(seed, chain_id) }
+        }
+        _ => unreachable!("draw_keyed_chain called only for keyed rules"),
+    };
+    Ok(ChainStart { chain_id, values, source })
+}
+
+/// Redraw a single chain under a keyed rule at `filter_attempt >= 1`, including
+/// per-parameter off-end redraws and `check_params` validation.
+fn redraw_keyed_chain_start(
+    ctx: &StartContext<'_>,
+    rule: &ChainStarts,
+    chain_id: usize,
+    seed: u64,
+    filter_attempt: usize,
+) -> Result<ChainStart, InitError> {
+    if matches!(rule, ChainStarts::Spread(Spread::Uniform | Spread::UniformUnconstrained)) {
+        refuse_spread_without_finite_box(ctx.draw_specs)?;
+    }
+    let prepared_prior = if matches!(rule, ChainStarts::Spread(Spread::FromPrior)) {
+        Some(prepare_from_prior(ctx.layout.estimated(), ctx.draw_specs, ctx.priors)?)
+    } else {
+        None
+    };
+    let mut box_fallbacks = Vec::new();
+    let check_model = ctx.check_model.filter(|_| ctx.layout.swept().is_empty());
+    let empty_grid = GridPoint::empty();
+    let mut check_attempt = 0usize;
+    loop {
+        let cs = draw_keyed_chain(
+            ctx,
+            rule,
+            prepared_prior.as_ref(),
+            chain_id,
+            seed,
+            filter_attempt,
+            check_attempt,
+            true,
+            &mut box_fallbacks,
+        )?;
+        let Some(compiled) = check_model else {
+            return Ok(cs);
+        };
+        let vec = ctx
+            .layout
+            .instantiate(&cs, &empty_grid)
+            .map_err(|e| InitError::InvalidParams { chain_id, msg: e.to_string() })?;
+        match compiled.check_params(vec.as_slice()) {
+            Ok(()) => return Ok(cs),
+            Err(err) => {
+                if check_attempt + 1 >= MAX_START_ATTEMPTS {
+                    return Err(InitError::InvalidParams { chain_id, msg: err.to_string() });
+                }
+                check_attempt += 1;
+            }
+        }
+    }
+}
 
 /// Draw `n_chains` starts under `starts`.
 ///
 /// Every rule operates uniformly at any `n_chains >= 1` (no 1-chain base-point
-/// fallback). A drawn start that lands within rounding of a search bound is
-/// redrawn up to [`MAX_START_ATTEMPTS`] times. When `ctx.check_model` is `Some`
-/// (and `ctx.layout.swept()` is empty), each chain's instantiated
-/// [`ChainVector`] is also checked with `CompiledModel::check_params`; under a
-/// redrawable rule, failing draws are recorded in `DrawnStarts::rejected` and
-/// redrawn up to [`MAX_START_ATTEMPTS`] times, while under a non-redrawable
-/// rule (`single`, `from_table`, `from_mle`, `from_params`) a failure is
-/// refused immediately.
+/// fallback). For keyed rules (`uniform_unconstrained`, `uniform`, `from_prior`),
+/// each parameter of each chain draws from its own keyed stream and any
+/// off-end redraw moves only that single parameter; `check_params` retries
+/// redraw only the failing chain at `check_attempt = 1..MAX_START_ATTEMPTS`.
+/// For unkeyed rules (`lhs`, `from_posterior`), off-end and `check_params`
+/// retries use the derived-seed whole-design path. Non-redrawable rules
+/// (`single`, `from_table`, `from_mle`, `from_params`) never redraw off ends
+/// and refuse `check_params` failures immediately.
 pub fn draw_chain_starts(
     ctx: &StartContext<'_>,
     starts: &ResolvedStarts,
     n_chains: usize,
     seed: u64,
 ) -> Result<DrawnStarts, InitError> {
+    if is_keyed_rule(&starts.rule) {
+        return draw_keyed_chain_starts(ctx, &starts.rule, n_chains, seed);
+    }
+
     let mut drawn = draw_chain_starts_once(ctx, starts, n_chains, seed)?;
     let base_specs = ctx.layout.estimated();
 
@@ -726,7 +1041,110 @@ pub fn draw_chain_starts(
     Ok(drawn)
 }
 
-/// One draw of `n_chains` starts under `starts`, as the rule gives them.
+/// Draw `n_chains` starts for a keyed rule (`uniform`, `uniform_unconstrained`,
+/// `from_prior`) with per-parameter off-end redraws and single-chain
+/// `check_params` retries.
+fn draw_keyed_chain_starts(
+    ctx: &StartContext<'_>,
+    rule: &ChainStarts,
+    n_chains: usize,
+    seed: u64,
+) -> Result<DrawnStarts, InitError> {
+    if n_chains == 0 {
+        return Ok(DrawnStarts::fresh(Vec::new(), rule.clone()));
+    }
+    if matches!(rule, ChainStarts::Spread(Spread::Uniform | Spread::UniformUnconstrained)) {
+        refuse_spread_without_finite_box(ctx.draw_specs)?;
+    }
+    let prepared_prior = if matches!(rule, ChainStarts::Spread(Spread::FromPrior)) {
+        let prep = prepare_from_prior(ctx.layout.estimated(), ctx.draw_specs, ctx.priors)?;
+        if !prep.no_prior_names.is_empty() {
+            crate::out::detached().say(format_args!(
+                "{w} starts = \"from_prior\": no sampleable prior for \
+                 {}; drawing those parameter(s) uniformly within their bounds instead. \
+                 Declare a `~ <dist>` prior in the model or a `prior = {{ ... }}` in \
+                 [estimate] to draw them from one.",
+                prep.no_prior_names.join(", "),
+                w = crate::out::paint::warning_tag(),
+            ));
+        }
+        Some(prep)
+    } else {
+        None
+    };
+
+    let check_model = ctx.check_model.filter(|_| ctx.layout.swept().is_empty());
+    let empty_grid = GridPoint::empty();
+    let mut box_fallbacks: Vec<String> = Vec::new();
+    let mut chain_starts: Vec<ChainStart> = Vec::with_capacity(n_chains);
+    let mut rejected: Vec<RejectedStart> = Vec::new();
+
+    for chain_id in 0..n_chains {
+        let mut check_attempt = 0usize;
+        let accepted = loop {
+            let cs = draw_keyed_chain(
+                ctx,
+                rule,
+                prepared_prior.as_ref(),
+                chain_id,
+                seed,
+                0,
+                check_attempt,
+                true,
+                &mut box_fallbacks,
+            )?;
+            let Some(compiled) = check_model else {
+                break cs;
+            };
+            let vec = ctx
+                .layout
+                .instantiate(&cs, &empty_grid)
+                .map_err(|e| InitError::InvalidParams { chain_id, msg: e.to_string() })?;
+            match compiled.check_params(vec.as_slice()) {
+                Ok(()) => break cs,
+                Err(err) => {
+                    let reason = err.to_string();
+                    if check_attempt + 1 >= MAX_START_ATTEMPTS {
+                        return Err(InitError::InvalidParams { chain_id, msg: reason });
+                    }
+                    rejected.push(RejectedStart {
+                        chain_id,
+                        attempt: check_attempt,
+                        values: cs.values,
+                        reason,
+                        ess: None,
+                    });
+                    check_attempt += 1;
+                }
+            }
+        };
+        chain_starts.push(accepted);
+    }
+
+    if !box_fallbacks.is_empty() {
+        crate::out::detached().say(format_args!(
+            "{w} starts = \"from_prior\": {} draws from the prior \
+             of {} all fell outside the search bounds; drew uniformly within the bounds \
+             instead. The prior puts almost no mass inside the bounds — check that they \
+             agree.",
+            MAX_PRIOR_BOX_REDRAWS,
+            box_fallbacks.join(", "),
+            w = crate::out::paint::warning_tag(),
+        ));
+    }
+
+    rejected.sort_by_key(|r| (r.chain_id, r.attempt));
+    Ok(DrawnStarts {
+        starts: chain_starts,
+        rule: rule.clone(),
+        rejected,
+        refused: Vec::new(),
+        skipped: Vec::new(),
+    })
+}
+
+/// One draw of `n_chains` starts under `starts`, without off-end or
+/// `check_params` redraws (attempt `(0, 0, 0)` for keyed rules).
 fn draw_chain_starts_once(
     ctx: &StartContext<'_>,
     starts: &ResolvedStarts,
@@ -777,7 +1195,23 @@ fn draw_chain_starts_once(
             )
         }
         ChainStarts::Spread(Spread::FromPrior) => {
-            draw_from_prior(base_specs, ctx.draw_specs, ctx.priors, n_chains, seed)?
+            let prep = prepare_from_prior(base_specs, ctx.draw_specs, ctx.priors)?;
+            let mut box_fallbacks = Vec::new();
+            let mut starts = Vec::with_capacity(n_chains);
+            for chain_id in 0..n_chains {
+                starts.push(draw_keyed_chain(
+                    ctx,
+                    &rule,
+                    Some(&prep),
+                    chain_id,
+                    seed,
+                    0,
+                    0,
+                    false,
+                    &mut box_fallbacks,
+                )?);
+            }
+            starts
         }
         ChainStarts::Spread(Spread::FromPosterior { chains, .. }) => {
             let source = source()?;
@@ -802,12 +1236,12 @@ fn draw_chain_starts_once(
 /// search box with an infinite end, whatever its transform (an unbounded
 /// `real` or `instant` on `(−∞, ∞)`, or a positive kind on `[0, ∞)`).
 fn refuse_spread_without_finite_box(
-    draw_specs: &[EstimatedSpec],
+    draw_specs: &[super::init::StartDrawSpec],
 ) -> Result<(), InitError> {
     let params: Vec<String> = draw_specs
         .iter()
-        .filter(|s| !(s.bounds().0.is_finite() && s.bounds().1.is_finite()))
-        .map(|s| format!("`{}` [{}, {}]", s.name, s.bounds().0, s.bounds().1))
+        .filter(|s| !(s.draw_bounds.0.is_finite() && s.draw_bounds.1.is_finite()))
+        .map(|s| format!("`{}` [{}, {}]", s.name, s.draw_bounds.0, s.draw_bounds.1))
         .collect();
     if params.is_empty() {
         Ok(())
@@ -859,140 +1293,9 @@ fn draw_single(base_specs: &[EstimatedSpec], n_chains: usize) -> Result<Vec<Chai
 
 // ─── Sourced rules ───────────────────────────────────────────────────────────
 
-/// `from_prior`: per-chain draw from each parameter's resolved prior,
-/// restricted to the search box the parameter's transform keeps it in.
-/// Parameters whose prior cannot be drawn from — flat, or hierarchical
-/// (its hyperparameters have no values at chain-init time) — fall back to a
-/// bounds-uniform draw with a startup warning, and are refused when they
-/// have no finite bounds either.
-///
-/// The sampler's target is the prior truncated to that box, so a start drawn
-/// outside it is not a draw from the target: under the scaled logit it is
-/// clamped to the edge of the box, where the chain starts stuck. A draw that
-/// lands outside is redrawn (up to [`MAX_PRIOR_BOX_REDRAWS`] times; a draw
-/// that lands inside first time consumes one draw from the stream), and a
-/// prior with almost no mass in the box falls back to a uniform draw within
-/// it, with a warning.
-fn draw_from_prior(
-    base_specs: &[EstimatedSpec],
-    draw_specs: &[EstimatedSpec],
-    priors: &[(String, Prior)],
-    n_chains: usize,
-    seed: u64,
-) -> Result<Vec<ChainStart>, InitError> {
-    let kept = kept_boxes(base_specs);
-    let fallback_boxes = kept_boxes(draw_specs);
-    // The box a fall-back uniform draw uses: the parameter's start box
-    // (`[estimate.<p>] starts`) if set, else its search box.
-    let box_for = |name: &str| -> Option<(f64, f64)> {
-        fallback_boxes
-            .get(name)
-            .or_else(|| kept.get(name))
-            .copied()
-    };
-    let mut no_prior_names: Vec<String> = Vec::new();
-    let mut no_prior_no_bounds: Vec<String> = Vec::new();
-    let mut priors_by_name: HashMap<String, Prior> = HashMap::new();
-    for spec in base_specs {
-        let name = &spec.name;
-        let sampleable = priors
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, p)| p)
-            .filter(|p| !matches!(p, Prior::Fixed(Density::Flat)) && !p.is_hierarchical());
-        match sampleable {
-            Some(p) => {
-                priors_by_name.insert(name.clone(), p.clone());
-            }
-            None => {
-                no_prior_names.push(name.clone());
-                if box_for(name)
-                    .map(|(lo, hi)| !lo.is_finite() || !hi.is_finite())
-                    .unwrap_or(true)
-                {
-                    no_prior_no_bounds.push(name.clone());
-                }
-            }
-        }
-    }
-    if !no_prior_no_bounds.is_empty() {
-        return Err(InitError::NoPriorAndNoBounds {
-            params: no_prior_no_bounds,
-        });
-    }
-    if !no_prior_names.is_empty() {
-        crate::out::detached().say(format_args!(
-            "{w} starts = \"from_prior\": no sampleable prior for \
-             {}; drawing those parameter(s) uniformly within their bounds instead. \
-             Declare a `~ <dist>` prior in the model or a `prior = {{ ... }}` in \
-             [estimate] to draw them from one.",
-            no_prior_names.join(", "),
-            w = crate::out::paint::warning_tag(),
-        ));
-    }
-    let mut box_fallbacks: Vec<String> = Vec::new();
-    let mut starts: Vec<ChainStart> = Vec::with_capacity(n_chains);
-    for chain_id in 0..n_chains {
-        let chain_seed = derive_chain_seed(seed, chain_id);
-        let mut rng = StatefulRng::new(chain_seed);
-        let mut values = HashMap::with_capacity(base_specs.len());
-        for spec in base_specs {
-            let name = &spec.name;
-            let val = if let Some(prior) = priors_by_name.get(name) {
-                match kept.get(name.as_str()) {
-                    None => sample_prior_natural(prior, &mut rng, None),
-                    Some(&(lo, hi)) => {
-                        let drawn = (0..MAX_PRIOR_BOX_REDRAWS)
-                            .map(|_| sample_prior_natural(prior, &mut rng, None))
-                            .find(|x| (lo..=hi).contains(x));
-                        match drawn {
-                            Some(x) => x,
-                            None => {
-                                if !box_fallbacks.contains(name) {
-                                    box_fallbacks.push(name.clone());
-                                }
-                                lo + rng.uniform() * (hi - lo)
-                            }
-                        }
-                    }
-                }
-            } else if let Some((lo, hi)) = box_for(name) {
-                lo + rng.uniform() * (hi - lo)
-            } else {
-                unreachable!("NoPriorAndNoBounds checked above")
-            };
-            values.insert(name.clone(), val);
-        }
-        starts.push(ChainStart {
-            chain_id,
-            values,
-            source: InitSource::PriorDraw { seed: chain_seed },
-        });
-    }
-    if !box_fallbacks.is_empty() {
-        crate::out::detached().say(format_args!(
-            "{w} starts = \"from_prior\": {} draws from the prior \
-             of {} all fell outside the search bounds; drew uniformly within the bounds \
-             instead. The prior puts almost no mass inside the bounds — check that they \
-             agree.",
-            MAX_PRIOR_BOX_REDRAWS,
-            box_fallbacks.join(", "),
-            w = crate::out::paint::warning_tag(),
-        ));
-    }
-    Ok(starts)
-}
-
 /// How many prior draws `from_prior` tries for one parameter before falling
 /// back to a uniform draw within the search box.
 const MAX_PRIOR_BOX_REDRAWS: usize = 10_000;
-
-/// The domain each estimated parameter's transform keeps it in. Every
-/// domain is kept, so every parameter is present; an unbounded `real` has
-/// the whole line.
-fn kept_boxes(base_specs: &[EstimatedSpec]) -> HashMap<&str, (f64, f64)> {
-    base_specs.iter().map(|s| (s.name.as_str(), s.bounds())).collect()
-}
 
 /// One natural-scale draw from `prior`, built from [`StatefulRng`]'s uniform
 /// and normal draws ([`sample_gamma_shape_rate`] for the gamma and beta
@@ -1487,6 +1790,122 @@ pub fn unused_written_starts(
     }
 }
 
+/// A parameter whose `[estimate.<p>] starts` and/or `start_scale` is ignored
+/// by the active starts rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnusedStartBox {
+    pub name: String,
+    pub has_starts: bool,
+    pub has_start_scale: bool,
+}
+
+/// Which `[estimate.<p>]` entries declare `starts` or `start_scale` that
+/// `starts.rule` ignores:
+/// - `uniform_unconstrained`, `uniform`, `lhs`: none (every parameter draws
+///   from its box).
+/// - `from_prior`: every parameter with a sampleable prior that wrote `starts`
+///   or `start_scale` (parameters without a sampleable prior fall back to the
+///   box and read both).
+/// - `single`, `from_mle`, `from_params`, `from_table`, `from_posterior`:
+///   every parameter that wrote `starts` or `start_scale`.
+pub fn unused_start_boxes_and_scales(
+    estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
+    starts: &ResolvedStarts,
+    priors: &[(String, Prior)],
+) -> Vec<UnusedStartBox> {
+    let mut out = Vec::new();
+    match &starts.rule {
+        ChainStarts::Spread(Spread::Uniform | Spread::UniformUnconstrained | Spread::Lhs) => {}
+        ChainStarts::Spread(Spread::FromPrior) => {
+            for (name, spec) in estimate {
+                if spec.starts.is_none() && spec.start_scale.is_none() {
+                    continue;
+                }
+                let has_sampleable_prior = priors
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, p)| !matches!(p, Prior::Fixed(Density::Flat)) && !p.is_hierarchical())
+                    .unwrap_or(false);
+                if has_sampleable_prior {
+                    out.push(UnusedStartBox {
+                        name: name.clone(),
+                        has_starts: spec.starts.is_some(),
+                        has_start_scale: spec.start_scale.is_some(),
+                    });
+                }
+            }
+        }
+        ChainStarts::Point(Point::Declared | Point::FromMle { .. } | Point::FromParams { .. })
+        | ChainStarts::Spread(Spread::FromTable { .. } | Spread::FromPosterior { .. }) => {
+            for (name, spec) in estimate {
+                if spec.starts.is_none() && spec.start_scale.is_none() {
+                    continue;
+                }
+                out.push(UnusedStartBox {
+                    name: name.clone(),
+                    has_starts: spec.starts.is_some(),
+                    has_start_scale: spec.start_scale.is_some(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Format the startup note when `starts` and/or `start_scale` is ignored by
+/// the active starts rule.
+pub fn format_unused_start_boxes_note(rule: &ChainStarts, unused: &[UnusedStartBox]) -> String {
+    let items: Vec<String> = unused
+        .iter()
+        .map(|u| match (u.has_starts, u.has_start_scale) {
+            (true, true) => format!("{} (`starts`, `start_scale`)", u.name),
+            (true, false) => format!("{} (`starts`)", u.name),
+            (false, true) => format!("{} (`start_scale`)", u.name),
+            (false, false) => u.name.clone(),
+        })
+        .collect();
+    if matches!(rule, ChainStarts::Spread(Spread::FromPrior)) {
+        format!(
+            "starts = {}: ignores `starts`/`start_scale` on parameter(s) with a sampleable prior: {}.",
+            rule.spelled(),
+            items.join(", "),
+        )
+    } else {
+        format!(
+            "starts = {}: does not draw from a box, so `starts`/`start_scale` is ignored for: {}.",
+            rule.spelled(),
+            items.join(", "),
+        )
+    }
+}
+
+/// Notes naming every chain/row whose first draw `check_params` refused and
+/// that was redrawn whole (`label` is `"row"` in `camdl fit starts` and
+/// `"chain"` in `camdl fit run`).
+pub fn check_params_redraw_notes(drawn: &DrawnStarts, label: &str) -> Vec<String> {
+    let mut seen: HashSet<usize> = HashSet::new();
+    let mut notes = Vec::new();
+    for r in &drawn.rejected {
+        // Only the initial (attempt == 0) check_params rejection before filter retries.
+        if r.attempt != 0 || r.ess.is_some() || !seen.insert(r.chain_id) {
+            continue;
+        }
+        let mut pairs: Vec<(&String, &f64)> = r.values.iter().collect();
+        pairs.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let vals = pairs
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        notes.push(format!(
+            "{label} {} was redrawn whole: check_params refused its first draw [{vals}] ({}); \
+             its values do not align with a table drawn for another config",
+            r.chain_id, r.reason,
+        ));
+    }
+    notes
+}
+
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
 /// A posterior draws TSV's header and rows, for the chain-subset gate
@@ -1772,15 +2191,23 @@ mod tests {
         TestFixture { layout, priors }
     }
 
+    fn draw_specs_of(specs: &[EstimatedSpec]) -> Vec<super::super::init::StartDrawSpec> {
+        specs
+            .iter()
+            .map(super::super::init::StartDrawSpec::from_estimated)
+            .collect()
+    }
+
     fn draw(
         fx: &TestFixture,
         starts: &ResolvedStarts,
         n_chains: usize,
         seed: u64,
     ) -> Result<DrawnStarts, InitError> {
+        let ds = draw_specs_of(fx.layout.estimated());
         let ctx = StartContext {
             layout: &fx.layout,
-            draw_specs: fx.layout.estimated(),
+            draw_specs: &ds,
             priors: &fx.priors,
             check_model: None,
         };
@@ -2026,9 +2453,10 @@ mod tests {
             ],
             &["beta", "gamma"],
         );
+        let ds = draw_specs_of(fx.layout.estimated());
         let ctx = StartContext {
             layout: &fx.layout,
-            draw_specs: fx.layout.estimated(),
+            draw_specs: &ds,
             priors: &fx.priors,
             check_model: None,
         };
@@ -2319,9 +2747,10 @@ mod tests {
             "beta".to_string(),
             Prior::Fixed(Density::Uniform { lower: 0.4, upper: 0.5 }),
         )];
+        let ds = draw_specs_of(fx.layout.estimated());
         let ctx = StartContext {
             layout: &fx.layout,
-            draw_specs: fx.layout.estimated(),
+            draw_specs: &ds,
             priors: &priors,
             check_model: None,
         };
@@ -2346,13 +2775,14 @@ mod tests {
             &["beta"],
         );
         let base_specs = fx.layout.estimated();
+        let ds = draw_specs_of(base_specs);
         let priors = vec![(
             "beta".to_string(),
             Prior::Fixed(Density::Beta { alpha: 0.05, beta: 1.0 }),
         )];
         let ctx = StartContext {
             layout: &fx.layout,
-            draw_specs: base_specs,
+            draw_specs: &ds,
             priors: &priors,
             check_model: None,
         };
@@ -2382,9 +2812,10 @@ mod tests {
             vec![mk_param("beta", 0.0, None, Some((0.0, 1.0)))],
             &["beta"],
         );
+        let ds = draw_specs_of(fx.layout.estimated());
         let ctx = StartContext {
             layout: &fx.layout,
-            draw_specs: fx.layout.estimated(),
+            draw_specs: &ds,
             priors: &fx.priors,
             check_model: None,
         };
@@ -2422,9 +2853,10 @@ mod tests {
     #[test]
     fn a_box_spreading_rule_refuses_an_unbounded_real_parameter() {
         let fx = unbounded_real();
+        let ds = draw_specs_of(fx.layout.estimated());
         let ctx = StartContext {
             layout: &fx.layout,
-            draw_specs: fx.layout.estimated(),
+            draw_specs: &ds,
             priors: &fx.priors,
             check_model: None,
         };
@@ -2446,9 +2878,10 @@ mod tests {
     fn a_box_spreading_rule_refuses_an_unbounded_rate_parameter() {
         let fx = unbounded(ir::parameter::ParamKind::Rate);
         assert!(matches!(fx.layout.estimated()[0].transform, Transform::LowerBounded { .. }));
+        let ds = draw_specs_of(fx.layout.estimated());
         let ctx = StartContext {
             layout: &fx.layout,
-            draw_specs: fx.layout.estimated(),
+            draw_specs: &ds,
             priors: &fx.priors,
             check_model: None,
         };
@@ -2465,9 +2898,10 @@ mod tests {
     #[test]
     fn from_prior_starts_an_unbounded_real_parameter_below_zero() {
         let fx = unbounded_real();
+        let ds = draw_specs_of(fx.layout.estimated());
         let ctx = StartContext {
             layout: &fx.layout,
-            draw_specs: fx.layout.estimated(),
+            draw_specs: &ds,
             priors: &fx.priors,
             check_model: None,
         };
@@ -2714,7 +3148,7 @@ mod tests {
             vec![mk_param("beta", 0.3, None, Some((0.0, 1.0)))],
             &["beta"],
         );
-        let specs = fx.layout.estimated();
+        let specs = draw_specs_of(fx.layout.estimated());
         // Each drawing spread rule at n_chains = 1 calls its sampler directly
         // rather than collapsing to one point.
         let uniform = draw(&fx, &ResolvedStarts::bare(ChainStarts::Spread(Spread::Uniform)), 1, 7).unwrap();
@@ -2722,7 +3156,7 @@ mod tests {
         assert!(matches!(uniform.starts[0].source, InitSource::UniformDraw { .. }));
         assert_eq!(
             uniform.starts[0].values["beta"],
-            super::super::init::build_uniform_chain_starts(specs, 1, 7)[0]["beta"],
+            super::super::init::build_uniform_chain_starts(&specs, 1, 7)[0]["beta"],
         );
 
         let lhs = draw(&fx, &ResolvedStarts::bare(ChainStarts::Spread(Spread::Lhs)), 1, 7).unwrap();
@@ -2730,7 +3164,7 @@ mod tests {
         assert!(matches!(lhs.starts[0].source, InitSource::LhsCell { .. }));
         assert_eq!(
             lhs.starts[0].values["beta"],
-            super::super::init::build_lhs_chain_starts(specs, 1, 7)[0]["beta"],
+            super::super::init::build_lhs_chain_starts(&specs, 1, 7)[0]["beta"],
         );
 
         let uu = draw(&fx, &ResolvedStarts::bare(ChainStarts::uniform_unconstrained()), 1, 7).unwrap();
@@ -2738,7 +3172,7 @@ mod tests {
         assert!(matches!(uu.starts[0].source, InitSource::UnconstrainedDraw { .. }));
         assert_eq!(
             uu.starts[0].values["beta"],
-            super::super::init::build_uniform_unconstrained_chain_starts(specs, 1, 7)[0]["beta"],
+            super::super::init::build_uniform_unconstrained_chain_starts(&specs, 1, 7)[0]["beta"],
         );
     }
 
@@ -2753,6 +3187,374 @@ mod tests {
         }));
         let err = draw(&resolved, &starts, 2, 0).unwrap_err();
         assert!(matches!(err, InitError::Unresolved { .. }), "{err}");
+    }
+
+    // ─── Reproducible chain starts: invariants 2a–2e, retries, unused notes ───
+
+    #[test]
+    fn keyed_rules_satisfy_2a_parameter_set_and_order_invariance() {
+        use super::super::config_v2::StartScale;
+        use super::super::init::StartDrawSpec;
+
+        let mk_ctx = |names: &[&str]| {
+            let mut params = Vec::new();
+            for &n in names {
+                let prior = if n == "alpha" {
+                    Some(ir::parameter::PriorDist::Uniform(ir::parameter::UniformPrior {
+                        lower: 0.1,
+                        upper: 0.9,
+                    }))
+                } else {
+                    None
+                };
+                params.push(mk_param(n, 0.5, prior, Some((0.05, 5.0))));
+            }
+            mk_resolved(params, names)
+        };
+        let ds_for = |names: &[&str]| -> Vec<StartDrawSpec> {
+            names
+                .iter()
+                .map(|&n| StartDrawSpec {
+                    name: n.into(),
+                    draw_bounds: if n == "alpha" { (0.1, 0.9) } else { (0.1, 2.0) },
+                    scale: if n == "alpha" { StartScale::Linear } else { StartScale::Log },
+                })
+                .collect()
+        };
+
+        let fx1 = mk_ctx(&["alpha", "beta", "gamma"]);
+        let fx2 = mk_ctx(&["gamma", "alpha"]);
+        let fx3 = mk_ctx(&["delta", "alpha", "gamma", "beta"]);
+        let ds1 = ds_for(&["alpha", "beta", "gamma"]);
+        let ds2 = ds_for(&["gamma", "alpha"]);
+        let ds3 = ds_for(&["delta", "alpha", "gamma", "beta"]);
+
+        for rule in [
+            ChainStarts::uniform_unconstrained(),
+            ChainStarts::Spread(Spread::Uniform),
+            ChainStarts::from_prior(),
+        ] {
+            let rs = ResolvedStarts::bare(rule.clone());
+            let d1 = draw_chain_starts(
+                &StartContext { layout: &fx1.layout, draw_specs: &ds1, priors: &fx1.priors, check_model: None },
+                &rs, 4, 7,
+            ).unwrap();
+            let d2 = draw_chain_starts(
+                &StartContext { layout: &fx2.layout, draw_specs: &ds2, priors: &fx2.priors, check_model: None },
+                &rs, 4, 7,
+            ).unwrap();
+            let d3 = draw_chain_starts(
+                &StartContext { layout: &fx3.layout, draw_specs: &ds3, priors: &fx3.priors, check_model: None },
+                &rs, 4, 7,
+            ).unwrap();
+            for c in 0..4 {
+                assert_eq!(d1.starts[c].values["alpha"].to_bits(), d2.starts[c].values["alpha"].to_bits(), "{rule} alpha c={c}");
+                assert_eq!(d1.starts[c].values["gamma"].to_bits(), d2.starts[c].values["gamma"].to_bits(), "{rule} gamma c={c}");
+                assert_eq!(d1.starts[c].values["alpha"].to_bits(), d3.starts[c].values["alpha"].to_bits(), "{rule} alpha c={c}");
+                assert_eq!(d1.starts[c].values["gamma"].to_bits(), d3.starts[c].values["gamma"].to_bits(), "{rule} gamma c={c}");
+            }
+        }
+    }
+
+    #[test]
+    fn keyed_rules_satisfy_2b_bounds_invariance_with_fixed_starts() {
+        use super::super::config_v2::StartScale;
+        use super::super::init::StartDrawSpec;
+
+        let mk_fx = |r0_bounds: (f64, f64)| {
+            let p_r0 = mk_param("R0_term", 20.0, None, Some(r0_bounds));
+            // Sibling with beta(0.05, 1) that triggers per-parameter off-end redraws under from_prior.
+            let p_sib = mk_param(
+                "sib",
+                0.5,
+                Some(ir::parameter::PriorDist::Beta(ir::parameter::BetaPrior { alpha: 0.05, beta: 1.0 })),
+                Some((0.0, 1.0)),
+            );
+            mk_resolved(vec![p_r0, p_sib], &["R0_term", "sib"])
+        };
+        let fx_wide = mk_fx((1.0, 500.0));
+        let fx_narrow = mk_fx((5.0, 200.0));
+        let ds = vec![
+            StartDrawSpec { name: "R0_term".into(), draw_bounds: (7.1, 82.0), scale: StartScale::Log },
+            StartDrawSpec { name: "sib".into(), draw_bounds: (0.05, 0.95), scale: StartScale::Linear },
+        ];
+
+        for rule in [
+            ChainStarts::uniform_unconstrained(),
+            ChainStarts::Spread(Spread::Uniform),
+            ChainStarts::from_prior(),
+        ] {
+            let rs = ResolvedStarts::bare(rule.clone());
+            let d1 = draw_chain_starts(
+                &StartContext { layout: &fx_wide.layout, draw_specs: &ds, priors: &fx_wide.priors, check_model: None },
+                &rs, 16, 7,
+            ).unwrap();
+            let d2 = draw_chain_starts(
+                &StartContext { layout: &fx_narrow.layout, draw_specs: &ds, priors: &fx_narrow.priors, check_model: None },
+                &rs, 16, 7,
+            ).unwrap();
+            for c in 0..16 {
+                assert_eq!(
+                    d1.starts[c].values["R0_term"].to_bits(),
+                    d2.starts[c].values["R0_term"].to_bits(),
+                    "{rule} chain {c}: changing bounds moved R0_term despite fixed starts",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn keyed_rules_satisfy_2d_chain_count_and_2e_kind_and_model_position() {
+        use super::super::config_v2::{EstimateSpecV2, StartScale};
+        use ir::parameter::{ParamKind, ParamValue, Parameter, PriorSpec};
+
+        let make_model = |params: Vec<Parameter>| ir::Model {
+            constants: vec![],
+            derived_compartments: vec![],
+            reparameterizations: vec![],
+            ic_grad: Default::default(),
+            name: "t".into(),
+            version: "0.3".into(),
+            time_unit: "days".into(),
+            description: None,
+            origin: None,
+            origin_rata_die: None,
+            compartments: vec![],
+            transitions: vec![],
+            noise_processes: vec![],
+            ode_equations: vec![],
+            time_functions: vec![],
+            tables: vec![],
+            interventions: vec![],
+            observations: vec![],
+            bindings: vec![],
+            per_eval_bindings: vec![],
+            parameters: params,
+            initial_conditions: ir::model::InitialConditions::default(),
+            output: ir::model::OutputConfig {
+                times: ir::model::OutputSchedule::AtTimes(vec![]),
+                trajectory: true,
+                observations: false,
+            },
+            simulation: ir::model::SimulationConfig {
+                t_start: 0.0,
+                t_end: 1.0,
+                dt: None,
+                rng_seed: None,
+                integrator: Default::default(),
+                t_end_anchor: None,
+                t_start_anchor: None,
+            },
+            presets: vec![],
+            model_structure: None,
+            balance: None,
+            identity_tracked_compartments: vec![],
+            quantities: vec![],
+            contrasts: vec![],
+            lets: Vec::new(),
+        };
+
+        // Model A: `p` is `probability` at position 0.
+        let model_a = make_model(vec![Parameter {
+            name: "p".into(),
+            value: ParamValue::Estimated { init: None, bounds: Some((0.01, 0.99)), prior: PriorSpec::Flat },
+            param_kind: Some(ParamKind::Probability),
+            param_dim: None,
+        }]);
+        // Model B: `p` is `rate in [0.001, 10]` at position 2 (after two fixed params).
+        let model_b = make_model(vec![
+            Parameter {
+                name: "x1".into(),
+                value: ParamValue::Fixed { value: 1.0 },
+                param_kind: Some(ParamKind::Positive),
+                param_dim: None,
+            },
+            Parameter {
+                name: "x2".into(),
+                value: ParamValue::Fixed { value: 2.0 },
+                param_kind: Some(ParamKind::Positive),
+                param_dim: None,
+            },
+            Parameter {
+                name: "p".into(),
+                value: ParamValue::Estimated { init: None, bounds: Some((0.001, 10.0)), prior: PriorSpec::Flat },
+                param_kind: Some(ParamKind::Rate),
+                param_dim: None,
+            },
+        ]);
+
+        for scale in [StartScale::Linear, StartScale::Log] {
+            let mut est = indexmap::IndexMap::new();
+            est.insert(
+                "p".into(),
+                EstimateSpecV2 {
+                    bounds: None,
+                    prior: None,
+                    start: None,
+                    starts: Some((0.1, 0.5)),
+                    start_scale: Some(scale),
+                },
+            );
+            let spec_a = EstimatedSpec {
+                name: "p".into(),
+                index: 0,
+                transform: Transform::Interval { lo: 0.01, hi: 0.99 },
+                written_start: None,
+            };
+            let spec_b = EstimatedSpec {
+                name: "p".into(),
+                index: 2,
+                transform: Transform::LogInterval { lo: 0.001, hi: 10.0 },
+                written_start: None,
+            };
+            let layout_a = ParameterLayout::new(vec!["p".into()], vec![], vec![spec_a], vec![]).unwrap();
+            let layout_b = ParameterLayout::new(
+                vec!["x1".into(), "x2".into(), "p".into()],
+                vec![(0, 1.0), (1, 2.0)],
+                vec![spec_b],
+                vec![],
+            )
+            .unwrap();
+            for rule in [ChainStarts::uniform_unconstrained(), ChainStarts::Spread(Spread::Uniform)] {
+                let ds_a = crate::fit::runner::build_start_draw_specs(layout_a.estimated(), &est, &model_a, &rule).unwrap();
+                let ds_b = crate::fit::runner::build_start_draw_specs(layout_b.estimated(), &est, &model_b, &rule).unwrap();
+                let rs = ResolvedStarts::bare(rule.clone());
+                let da_12 = draw_chain_starts(
+                    &StartContext { layout: &layout_a, draw_specs: &ds_a, priors: &[], check_model: None },
+                    &rs, 12, 7,
+                ).unwrap();
+                let db_4 = draw_chain_starts(
+                    &StartContext { layout: &layout_b, draw_specs: &ds_b, priors: &[], check_model: None },
+                    &rs, 4, 7,
+                ).unwrap();
+                let da_1 = draw_chain_starts(
+                    &StartContext { layout: &layout_a, draw_specs: &ds_a, priors: &[], check_model: None },
+                    &rs, 1, 7,
+                ).unwrap();
+                assert_eq!(da_1.starts[0].values["p"].to_bits(), da_12.starts[0].values["p"].to_bits());
+                for c in 0..4 {
+                    assert_eq!(
+                        da_12.starts[c].values["p"].to_bits(),
+                        db_4.starts[c].values["p"].to_bits(),
+                        "2e + position + 2d failed for {rule} scale={scale:?} chain={c}",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn off_end_redraw_moves_only_the_boundary_parameter_and_caps_at_max_attempts() {
+        use super::super::config_v2::StartScale;
+        use super::super::init::StartDrawSpec;
+
+        let base = vec![
+            EstimatedSpec {
+                name: "alpha".into(),
+                index: 0,
+                transform: Transform::Interval { lo: 0.0, hi: 1.0 },
+                written_start: None,
+            },
+            EstimatedSpec {
+                name: "beta".into(),
+                index: 1,
+                transform: Transform::Interval { lo: 0.0, hi: 1.0 },
+                written_start: None,
+            },
+        ];
+        let ds = vec![
+            StartDrawSpec { name: "alpha".into(), draw_bounds: (0.0, 1.0), scale: StartScale::Linear },
+            StartDrawSpec { name: "beta".into(), draw_bounds: (0.0, 1.0), scale: StartScale::Linear },
+        ];
+
+        // Inject u == 0.0 on alpha at attempt 0 (on the bound!), interior 0.37 at attempt 1;
+        // beta draws 0.61 at attempt 0 and must never advance to attempt 1.
+        let mut beta_attempts = Vec::new();
+        let vals = draw_uniform_chain_off_ends_with(&base, &ds, |name, attempt| {
+            if name == "alpha" {
+                if attempt == 0 { 0.0 } else { 0.37 }
+            } else {
+                beta_attempts.push(attempt);
+                if attempt == 0 { 0.61 } else { 0.99 }
+            }
+        });
+        assert_eq!(vals["alpha"].to_bits(), 0.37_f64.to_bits());
+        assert_eq!(vals["beta"].to_bits(), 0.61_f64.to_bits());
+        assert_eq!(beta_attempts, vec![0], "sibling parameter must stay at attempt 0");
+
+        // When every injected draw is on the bound, loop stops after MAX_START_ATTEMPTS.
+        let mut calls = 0usize;
+        let stuck = draw_param_off_ends(&base[0].transform, |_| {
+            calls += 1;
+            0.0
+        });
+        assert_eq!(stuck, 0.0);
+        assert_eq!(calls, MAX_START_ATTEMPTS + 1, "attempt 0 plus MAX_START_ATTEMPTS retries");
+    }
+
+    #[test]
+    fn unused_start_boxes_and_scales_covers_from_prior_and_non_box_rules() {
+        use super::super::config_v2::{EstimateSpecV2, StartScale};
+        let mut est = indexmap::IndexMap::new();
+        est.insert(
+            "with_prior".into(),
+            EstimateSpecV2 {
+                bounds: Some((0.01, 1.0)),
+                prior: None,
+                start: None,
+                starts: Some((0.1, 0.5)),
+                start_scale: Some(StartScale::Linear),
+            },
+        );
+        est.insert(
+            "no_prior".into(),
+            EstimateSpecV2 {
+                bounds: Some((0.01, 1.0)),
+                prior: None,
+                start: None,
+                starts: Some((0.1, 0.5)),
+                start_scale: Some(StartScale::Log),
+            },
+        );
+        let priors = vec![
+            (
+                "with_prior".into(),
+                Prior::Fixed(Density::Uniform { lower: 0.01, upper: 1.0 }),
+            ),
+            ("no_prior".into(), Prior::Fixed(Density::Flat)),
+        ];
+
+        // Box rules use both -> none unused.
+        for rule in [
+            ChainStarts::uniform_unconstrained(),
+            ChainStarts::Spread(Spread::Uniform),
+            ChainStarts::Spread(Spread::Lhs),
+        ] {
+            let rs = ResolvedStarts::bare(rule);
+            assert!(unused_start_boxes_and_scales(&est, &rs, &priors).is_empty());
+        }
+
+        // from_prior ignores `with_prior` and uses `no_prior`.
+        let fp = ResolvedStarts::bare(ChainStarts::from_prior());
+        let unused_fp = unused_start_boxes_and_scales(&est, &fp, &priors);
+        assert_eq!(unused_fp.len(), 1);
+        assert_eq!(unused_fp[0].name, "with_prior");
+
+        // Point rules and from_table / from_posterior ignore both.
+        for rule in [
+            ChainStarts::Point(Point::Declared),
+            ChainStarts::Point(Point::FromMle { source: super::super::starts::Handle("@m".into()) }),
+            ChainStarts::Point(Point::FromParams { path: PathBuf::from("p.toml") }),
+            ChainStarts::Spread(Spread::FromTable { path: PathBuf::from("t.tsv") }),
+            ChainStarts::Spread(Spread::FromPosterior {
+                source: super::super::starts::Handle("@p".into()),
+                chains: None,
+            }),
+        ] {
+            let rs = ResolvedStarts::bare(rule);
+            let unused = unused_start_boxes_and_scales(&est, &rs, &priors);
+            assert_eq!(unused.len(), 2);
+        }
     }
 
     // ─── chain_starts.tsv source labels (gh#871) ─────────────────────

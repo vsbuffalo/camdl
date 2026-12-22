@@ -1,6 +1,6 @@
 # Reproducible chain starts: explicit draw scales, keyed RNG, and `camdl fit starts`
 
-Date: 2026-12-21. Status: Draft.
+Date: 2026-12-21. Status: Implemented.
 
 Area: fit and profile chain starts, start identity, CLI. Depends on
 `2026-12-21-no-invented-starts.md`, and builds on per-parameter start boxes

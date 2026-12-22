@@ -1438,6 +1438,63 @@ pub struct FitSummaryArgs {
     pub explain: bool,
 }
 
+/// Materialize a fit.toml's chain starting points to a TSV without fitting.
+#[derive(Args)]
+#[command(after_help = colored_help!("\
+Examples:
+  # Write start points for fit.toml at seed 7
+  camdl fit starts fit.toml --seed 7 -o starts.tsv
+
+  # Screen starts before fitting
+  camdl simulate model.camdl --fit fit.toml --sweep-file starts.tsv -o sim.tsv
+  camdl pfilter  model.camdl --fit fit.toml --sweep-file starts.tsv --particles 1000
+
+  # Run from the materialized table (no preflight redraws across factorial cells)
+  camdl fit run fit.toml --starts from_table=starts.tsv --seed 7
+
+OUTPUT
+
+  A TSV: a `point_id` column (0-based), then one column per estimated
+  parameter in name order, with no comment lines. Spread rules emit one row per
+  chain; point rules (`single`, `from_mle`, `from_params`) emit one unique row.
+  Nothing is written to the run store, and observation data is not read unless
+  the model declares an observation anchor (`simulate { from = first_obs }`).
+  Metadata (rule, seed, per-parameter draw box and scale, unused-key notes, and
+  any `check_params` redraws) is printed on stderr.
+"))]
+pub struct FitStartsArgs {
+    /// Path to fit.toml config file
+    pub config: PathBuf,
+
+    /// Fit RNG seed (default: 1; refused when fit.toml declares `fit_seeds`)
+    #[arg(long)]
+    pub seed: Option<u64>,
+
+    /// Write the start table TSV to this file (default: stdout)
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+
+    /// Override [method].chains (required if fit.toml has no [method] under a spread rule)
+    #[arg(long)]
+    pub chains: Option<usize>,
+
+    /// Override [method].starts rule
+    #[arg(long, value_name = "SPEC")]
+    pub starts: Option<crate::fit::starts::ChainStarts>,
+
+    /// Restrict a `from_posterior` rule to these source chains (`0,1,2`)
+    #[arg(long, value_name = "IDS", value_parser = crate::fit::starts::parse_starts_chains)]
+    pub starts_chains: Option<crate::chain_selection::ChainSelection>,
+
+    /// Run store root (only read when the resolved starts rule names a stored-fit handle)
+    #[arg(long, value_name = "DIR")]
+    pub store: Option<PathBuf>,
+
+    /// Lift the source convergence gate when reading a stored-fit handle (`from_posterior`/`from_mle`)
+    #[arg(long)]
+    pub allow_nonconverged_source: bool,
+}
+
 #[derive(Args, Clone, store::Inputs)]
 #[command(after_help = colored_help!("\
 Examples:

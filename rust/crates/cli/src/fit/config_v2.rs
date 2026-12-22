@@ -622,6 +622,29 @@ fn parse_seed_range(s: &str) -> Option<Vec<u64>> {
 
 // ─── Estimate ───────────────────────────────────────────────────────────────
 
+/// Scale on which box-drawing start rules (`uniform_unconstrained`, `uniform`,
+/// `lhs`, and `from_prior`'s no-prior fallback) map a unit-interval draw `u`
+/// onto `[lo, hi]`. Hashed into a run's identity as this type
+/// (`fit_store::StartSource::scales`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, store::Identity)]
+#[identity(tag = "fit_start_scale", version = 1)]
+#[serde(rename_all = "snake_case")]
+pub enum StartScale {
+    /// `θ = lo + u * (hi - lo)`.
+    Linear,
+    /// `θ = lo * (hi / lo).powf(u)`. Requires `lo > 0.0`.
+    Log,
+}
+
+impl StartScale {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StartScale::Linear => "linear",
+            StartScale::Log => "log",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EstimateSpecV2 {
@@ -655,11 +678,19 @@ pub struct EstimateSpecV2 {
     /// `uniform_unconstrained`, and `from_prior`'s no-prior fallback) draw
     /// chain starts inside `starts` while the search transform, walls, and
     /// prior truncation stay on `bounds` (the model domain when `bounds` is
-    /// omitted). Must be finite with `lo < hi` and lie inside the resolved
-    /// `bounds`. Belongs to the run (`fit_store::StartSource`), not the
-    /// problem.
+    /// omitted). Must be finite with `lo < hi`, lie inside the resolved
+    /// `bounds`, and be paired with `start_scale = "linear"` or `"log"`.
+    /// Belongs to the run (`fit_store::StartSource`), not the problem.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starts: Option<(f64, f64)>,
+
+    /// Draw scale for start-point generation. Required whenever `starts` is
+    /// set (so the start distribution is fully stated in `fit.toml` and never
+    /// depends on the model's `ParamKind`). When `starts` is omitted and draws
+    /// come from `bounds`, `start_scale` is optional and overrides the
+    /// kind-derived scale when written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_scale: Option<StartScale>,
 }
 
 /// One `[method.perturbation]` entry: IF2's random-walk SD for one estimated
@@ -6986,6 +7017,7 @@ cooling = 0.9
                 prior: None,
                 start: None,
                 starts: None,
+                start_scale: None,
             });
         }
         m

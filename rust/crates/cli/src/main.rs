@@ -406,6 +406,8 @@ See `camdl fit <subcommand> --help` for full options."))]
 pub(crate) enum FitCmd {
     /// Run the `[method]` a fit.toml declares on its problem
     Run(args::FitRunArgs),
+    /// Materialize a fit.toml's chain starting points to a TSV without fitting
+    Starts(args::FitStartsArgs),
     /// Interpret one fit: the convergence verdict, the estimates, and the
     /// per-parameter and per-chain diagnostics behind them
     Summary(args::FitSummaryArgs),
@@ -590,6 +592,7 @@ fn main() {
             progress: cli.global.progress,
             no_progress: cli.global.no_progress,
         }),
+        Command::Fit(FitCmd::Starts(a)) => fit_command::cmd_fit_starts(&a, compile),
         Command::Fit(FitCmd::Summary(a))=> fit::cmd_fit_summary(&a, compile),
         Command::Fit(FitCmd::Diff(a))   => fit::cmd_fit_diff(&a, compile),
         Command::Fit(FitCmd::Table(a))  => fit::cmd_fit_table(&a),

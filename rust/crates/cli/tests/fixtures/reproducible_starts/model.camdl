@@ -1,0 +1,39 @@
+time_unit = 'days
+
+compartments { S, I, R }
+
+parameters {
+    beta  : rate        in [0.05, 5.0]
+    gamma : rate        in [0.01, 2.0]
+    rho   : probability in [0.05, 0.95]
+    N0    : count       in [100, 100000]
+    I0    : count       in [1, 1000]
+}
+
+let N = S + I + R
+
+init {
+    S = N0 - I0
+    I = I0
+}
+
+transitions {
+    infection : S --> I @ beta * S * I / N
+    recovery  : I --> R @ gamma * I
+}
+
+observations {
+    cases {
+        columns       { time : time, cases : count }
+        covers        = closing_at(time, 7 'days)
+        projected     = incidence(infection)
+        emit_schedule = every 7 'days
+        cases ~ poisson(rate = rho * projected)
+    }
+}
+
+simulate {
+    from = 0 'days
+    to   = 35 'days
+    dt   = 1 'days
+}

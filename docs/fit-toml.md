@@ -195,12 +195,13 @@ stored fit records the model with its start, so `camdl predict` and
 
 **`[estimate]`** — the parameters to infer. Each value is an inline table:
 
-| key                 | meaning                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `bounds = [lo, hi]` | search range (hard wall; also truncates priors on Bayesian fits — `fit run` warns when resolved bounds cut off >5% of a fixed prior's mass). _Optional_ — defaults to the model's `parameters { p : rate in [lo,hi] }` domain; a `fit.toml` `bounds` may only **narrow** it, never loosen.                                                                                                                               |
-| `starts = [lo, hi]` | per-parameter starting box for spread rules (`lhs`, `uniform`, `uniform_unconstrained`, and `from_prior`'s no-prior fallback), separate from `bounds`. _Optional_ — defaults to `bounds`; must be finite with `lo < hi` and lie inside resolved `bounds`. Lets you draw starts in a finite box on an unbounded parameter (e.g. `R0 = { starts = [10, 189] }`) without walling the search or triggering `ParamNearBound`. |
-| `start = X`         | optional written starting value. Read by `starts = "single"` (required for every estimated parameter) and by `from_mle` / `from_params` for parameters the source omits; ignored by spread rules and by complete `from_mle` / `from_params` sources. Also sets θ₀ when converting natural-scale step equivalents. See "Where a chain starts" below.                                                                      |
-| `prior = { … }`     | prior distribution. **Required** for a `pgas`/`pmmh`/`mh` method. It also picks the default chain starts under every method, `if2` included: `from_prior` when every estimated parameter has one. See "Priors" below.                                                                                                                                                                                                    |
+| key                             | meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bounds = [lo, hi]`             | search range (hard wall; also truncates priors on Bayesian fits — `fit run` warns when resolved bounds cut off >5% of a fixed prior's mass). _Optional_ — defaults to the model's `parameters { p : rate in [lo,hi] }` domain; a `fit.toml` `bounds` may only **narrow** it, never loosen.                                                                                                                                                                                                         |
+| `starts = [lo, hi]`             | per-parameter starting box for spread rules (`lhs`, `uniform`, `uniform_unconstrained`, and `from_prior`'s no-prior fallback), separate from `bounds`. _Optional_ — defaults to `bounds`; must be finite with `lo < hi`, lie inside resolved `bounds`, and be paired with `start_scale = "linear"` or `"log"`. Lets you draw starts in a finite box on an unbounded parameter (e.g. `R0 = { starts = [10, 189], start_scale = "log" }`) without walling the search or triggering `ParamNearBound`. |
+| `start_scale = "linear"\|"log"` | draw scale on which box-drawing start rules map a unit draw `u` onto `[lo, hi]` (`linear`: `lo + u*(hi - lo)`, `log`: `lo * (hi/lo)^u`, requiring `lo > 0`). **Required** whenever `starts = [lo, hi]` is written so the draw scale never depends on the model's parameter kind. _Optional_ when drawing from `bounds`, where omitting it keeps the kind-derived scale (`log` for positive kinds with `lo > 0` under `uniform_unconstrained` and `lhs`, `linear` otherwise).                       |
+| `start = X`                     | optional written starting value. Read by `starts = "single"` (required for every estimated parameter) and by `from_mle` / `from_params` for parameters the source omits; ignored by spread rules and by complete `from_mle` / `from_params` sources. Also sets θ₀ when converting natural-scale step equivalents. See "Where a chain starts" below.                                                                                                                                                |
+| `prior = { … }`                 | prior distribution. **Required** for a `pgas`/`pmmh`/`mh` method. It also picks the default chain starts under every method, `if2` included: `from_prior` when every estimated parameter has one. See "Priors" below.                                                                                                                                                                                                                                                                              |
 
 A parameter's step is not an `[estimate]` key: it is a setting of the method
 that takes it, `[method.perturbation]` under `if2` and `[method.proposal]` under
@@ -693,6 +694,69 @@ with `attempt`, `status` (`accepted`, `rejected`, or `refused`), the filter's
 `ess` at refusal and the `reason` — and the header line counts the redraws
 (`retried=K`). A point rule has nothing to redraw and gets its one try.
 
+**Reproducible keyed draws (`uniform_unconstrained`, `uniform`, `from_prior`).**
+Under these three rules, each parameter of each chain draws from its own SHA-256
+→ ChaCha8 stream keyed solely by
+`(rule, seed, param_name, chain_id, filter_attempt, check_attempt, off_end_attempt)`.
+As a result, for every chain whose first draw passes `check_params`:
+
+- **Parameter-set and order invariance:** adding, removing, or reordering
+  estimated parameters leaves every other parameter's starts bit-for-bit
+  identical.
+- **Bounds invariance:** changing `[estimate.<p>] bounds` changes no start when
+  `starts` and `start_scale` are unchanged and the drawn values stay inside
+  `bounds` (and any off-end redraw moves only the single parameter that landed
+  within rounding of its bound).
+- **Range invariance:** changing one parameter's `starts` range changes only
+  that parameter, keeping each chain's underlying unit draw `u` unchanged.
+- **Chain-count prefix invariance:** chains `0..n-1` are bit-for-bit identical
+  in a fit with `m > n` chains, for all `n >= 1`.
+- **Kind and domain invariance:** two models that share `[estimate.<p>] starts`
+  and `start_scale` receive bit-for-bit identical starts for `<p>` even when the
+  models declare `<p>` with different parameter kinds (`probability` vs.
+  `positive`) or positions.
+
+`lhs` is **not** covered by these guarantees: its Latin-hypercube sampler keeps
+its single sequential stream (shared bit-for-bit with `camdl design lhs`), so
+adding or removing an estimated parameter or changing `chains` shifts its
+points. Use `uniform_unconstrained`, `uniform`, or `from_prior` when aligned
+starts across configs are required.
+
+Non-box rules (`single`, `from_mle`, `from_params`, `from_table`,
+`from_posterior`, and `from_prior` for parameters with a sampleable prior)
+ignore `[estimate.<p>] starts` and `start_scale` and print a startup note when
+either key is written. If `check_params` refuses a chain's first draw (for
+example a non-positive Fourier forcing period), that chain is redrawn whole and
+both `camdl fit starts` and `camdl fit run` print a note naming the row/chain
+and reason so you know it no longer aligns with another config.
+
+**Materializing starts and factorial experiments (`camdl fit starts`).** Even
+with keyed draws, running a bare spread rule
+(`starts = "uniform_unconstrained"`) across factorial cells does not guarantee
+cross-cell alignment if one cell's particle filter refuses a start and redraws
+that chain while another cell scores it. For guaranteed cross-cell alignment
+(and for start predictive checks before any fit runs), materialize each cell's
+start table, screen it, and fit from `from_table`:
+
+```bash
+camdl fit starts cell_a.toml --seed 7 -o starts_a.tsv
+camdl fit starts cell_b.toml --seed 7 -o starts_b.tsv
+
+camdl simulate model_a.camdl --params fixed_a.toml --sweep-file starts_a.tsv
+camdl pfilter  model_a.camdl --fit cell_a.toml --sweep-file starts_a.tsv --particles 1000
+
+camdl fit run cell_a.toml --starts from_table=starts_a.tsv --seed 7
+camdl fit run cell_b.toml --starts from_table=starts_b.tsv --seed 7
+```
+
+Shared columns agree bit-for-bit between `starts_a.tsv` and `starts_b.tsv` on a
+given machine and build (each cell gets its own table when estimated parameter
+sets differ, since `from_table` refuses a missing column). Note that `f64::powf`
+(log scale) and `f64::exp` (`uniform_unconstrained` sigmoid) have
+platform-dependent last-bit precision in Rust's standard library; a workflow
+that generates starts on one machine and fits on another passes the materialized
+table via `from_table`, where the file is the record.
+
 > **Unknown keys are rejected.** A misplaced or misspelled key is a hard error
 > naming the offending key — `fit.toml` is parsed strictly. A top-level `dt` (it
 > belongs in `[config]`) or `particle` (it is `particles`, under `[method]`)
@@ -961,12 +1025,13 @@ The model file is the source of truth for what _can_ be estimated; the
   finite endpoints only (`bounds = [0, inf]` is refused with a message pointing
   here). A `real` or `instant` on `(−∞, ∞)` has no default step (there is no
   scale to take one from); under `if2`, `pmmh` and `mh` write its step in the
-  method's table ("Step sizes"). At two or more chains the `uniform`, `lhs` and
-  `uniform_unconstrained` starts refuse an unbounded parameter unless you give
-  it a finite start box (`[estimate.<p>] starts = [lo, hi]`, which does not wall
-  the search); `from_prior` draws it from its prior, `from_table` /
-  `from_posterior` read its start from a table, and `single` starts every chain
-  at its declared `start`.
+  method's table ("Step sizes"). At every chain count (`chains >= 1`) the
+  `uniform`, `lhs` and `uniform_unconstrained` starts refuse an unbounded
+  parameter unless you give it a finite start box
+  (`[estimate.<p>] starts = [lo, hi]` with `start_scale = "linear"` or `"log"`,
+  which does not wall the search); `from_prior` draws it from its prior,
+  `from_table` / `from_posterior` read its start from a table, and `single`
+  starts every chain at its declared `start`.
 - **Hierarchical parameters** (`a ~ normal(mu, 1)`) may not have bounds that cut
   into their prior's support under `pmmh` or `mh`: the prior is not renormalised
   to the bounds, and for a hierarchical parameter the missing constant depends

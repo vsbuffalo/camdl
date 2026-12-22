@@ -257,7 +257,7 @@ pub(crate) enum StartInput {
 /// Where a run's chains start: the rule, what it reads, and the starts
 /// `[estimate]` writes.
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "fit_starts", version = 4)]
+#[identity(tag = "fit_starts", version = 5)]
 pub(crate) struct StartSource {
     /// The rule's identity value (`ChainStarts::identity_value`), as
     /// canonical JSON.
@@ -273,6 +273,12 @@ pub(crate) struct StartSource {
     /// spread rules without walling the search. Changes only where a run
     /// begins, so two runs that differ only in it share a problem.
     pub boxes: BTreeMap<String, (Finite, Finite)>,
+    /// Resolved start-draw scale for every estimated parameter whose start is
+    /// drawn from a box under the active rule (`uniform_unconstrained`,
+    /// `uniform`, `lhs`, and `from_prior` parameters without a sampleable
+    /// prior). Computed via [`crate::fit::runner::resolve_start_scale`], so
+    /// spelling a `bounds` default explicitly keys identically to omitting it.
+    pub scales: BTreeMap<String, crate::fit::config_v2::StartScale>,
 }
 
 /// Everything about a run except how long it is. A resume must match this
@@ -327,28 +333,63 @@ impl Primary for FitRun {
 impl StartSource {
     /// The rule `method` starts its chains under, reading `input`, around
     /// the starts `estimate` writes. A NaN or infinite value in the method
-    /// or a start is refused.
+    /// or a start is refused, as is an invalid `starts` box or `start_scale`.
     pub fn of(
         method: &Method,
         estimate: &IndexMap<String, EstimateSpecV2>,
+        model: &ir::Model,
         input: StartInput,
     ) -> Result<StartSource, String> {
+        use crate::fit::starts::{ChainStarts, Spread};
         crate::canonical_json::ensure_finite(method)?;
-        let rule = method.starts()?.identity_value();
-        let written = estimate
-            .iter()
-            .filter_map(|(name, spec)| spec.start.map(|s| (name, s)))
-            .map(|(name, s)| Ok((name.clone(), finite(s, &format!("[estimate.{name}] start"))?)))
-            .collect::<Result<BTreeMap<_, _>, String>>()?;
-        let boxes = estimate
-            .iter()
-            .filter_map(|(name, spec)| spec.starts.map(|b| (name, b)))
-            .map(|(name, (lo, hi))| {
+        let starts_rule = method.starts()?;
+        let rule = starts_rule.identity_value();
+        crate::fit::runner::validate_start_boxes(estimate, model)?;
+
+        let mut written = BTreeMap::new();
+        let mut boxes = BTreeMap::new();
+        let mut scales = BTreeMap::new();
+
+        for (name, spec) in estimate {
+            // Destructure every field of EstimateSpecV2 (matching
+            // `problem_estimate`) so adding a new field fails to compile in
+            // both places until each says whether it takes it.
+            let EstimateSpecV2 { bounds: _, prior: _, start, starts, start_scale: _ } = spec;
+            if let Some(s) = *start {
+                written.insert(name.clone(), finite(s, &format!("[estimate.{name}] start"))?);
+            }
+            if let Some((lo, hi)) = *starts {
                 let what = format!("[estimate.{name}] starts");
-                Ok((name.clone(), (finite(lo, &what)?, finite(hi, &what)?)))
-            })
-            .collect::<Result<BTreeMap<_, _>, String>>()?;
-        Ok(StartSource { rule: canonical_json(&rule)?, input, written, boxes })
+                boxes.insert(name.clone(), (finite(lo, &what)?, finite(hi, &what)?));
+            }
+            let draws_from_box = match &starts_rule {
+                ChainStarts::Spread(
+                    Spread::Uniform | Spread::UniformUnconstrained | Spread::Lhs,
+                ) => true,
+                ChainStarts::Spread(Spread::FromPrior) => {
+                    let (prior, _) = crate::fit::runner::resolve_prior(name, estimate, model);
+                    matches!(prior, sim::inference::pmmh::Prior::Fixed(sim::inference::prior::Density::Flat))
+                        || prior.is_hierarchical()
+                }
+                ChainStarts::Point(_)
+                | ChainStarts::Spread(Spread::FromTable { .. } | Spread::FromPosterior { .. }) => {
+                    false
+                }
+            };
+            if draws_from_box {
+                if let Some(ir_param) = model.parameters.iter().find(|p| p.name == *name) {
+                    let draw_box = match *starts {
+                        Some(b) => b,
+                        None => crate::fit::runner::resolve_search_box(name, spec.bounds, ir_param)?,
+                    };
+                    if draw_box.0.is_finite() && draw_box.1.is_finite() {
+                        let scale = crate::fit::runner::resolve_start_scale(spec, ir_param, starts_rule)?;
+                        scales.insert(name.clone(), scale);
+                    }
+                }
+            }
+        }
+        Ok(StartSource { rule: canonical_json(&rule)?, input, written, boxes, scales })
     }
 }
 
@@ -876,7 +917,7 @@ pub(crate) fn resolve_problem(
 pub(crate) fn problem_estimate(estimate: &IndexMap<String, EstimateSpecV2>) -> Result<Estimate, String> {
     let mut problem = Vec::new();
     for (name, spec) in estimate {
-        let EstimateSpecV2 { bounds, prior, start: _, starts: _ } = spec;
+        let EstimateSpecV2 { bounds, prior, start: _, starts: _, start_scale: _ } = spec;
         let what = |key: &str| format!("[estimate.{name}] {key}");
         let bounds = match bounds {
             Some((lo, hi)) => Some((finite(*lo, &what("bounds"))?, finite(*hi, &what("bounds"))?)),
@@ -1233,7 +1274,8 @@ pub(crate) fn problem_files(problem: &ResolvedProblem) -> Vec<crate::result_file
     v
 }
 
-/// One estimated parameter's start and/or start box, as `method.toml` writes it.
+/// One estimated parameter's start, start box, and resolved draw scale, as
+/// `method.toml` writes it.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StartEntry {
@@ -1241,6 +1283,8 @@ struct StartEntry {
     start: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     starts: Option<(f64, f64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start_scale: Option<config_v2::StartScale>,
 }
 
 /// What `method.toml` holds.
@@ -1327,6 +1371,9 @@ fn method_toml(method: &Method, chain: &ChainIdentity) -> Result<String, String>
     }
     for (name, (lo, hi)) in &chain.starts.boxes {
         estimate.entry(name.clone()).or_default().starts = Some((lo.get(), hi.get()));
+    }
+    for (name, scale) in &chain.starts.scales {
+        estimate.entry(name.clone()).or_default().start_scale = Some(*scale);
     }
     let doc = MethodToml { method: method.clone(), estimate };
     let text = toml::to_string(&doc).map_err(|e| format!("cannot write method.toml: {e}"))?;
@@ -1549,9 +1596,10 @@ pub(crate) fn read_fit(store: &Store, handle: &Handle) -> Result<StoredFit, Stri
                 .estimate
                 .get_mut(&name)
                 .ok_or_else(|| format!("{METHOD_FILE}: `{name}` is not estimated in the run's problem"))?;
-            let StartEntry { start, starts } = p;
+            let StartEntry { start, starts, start_scale } = p;
             spec.start = start;
             spec.starts = starts;
+            spec.start_scale = start_scale;
         }
         config.inference.method = Some(method);
         config.inference.predict = predict_defaults(r)?;

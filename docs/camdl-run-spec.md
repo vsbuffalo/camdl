@@ -5314,12 +5314,13 @@ scored.
 Each entry is `[estimate.<param>]` (or an inline table under `[estimate]`).
 `EstimateSpecV2` (`config_v2.rs`):
 
-| key      | type         | default                     | meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| -------- | ------------ | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bounds` | `[lo, hi]`   | the model's `in [lo, hi]`   | Search box. May only **narrow** the model's declared range; loosening is an error.                                                                                                                                                                                                                                                                                                                                                                                |
-| `starts` | `[lo, hi]`   | `bounds`                    | Finite box `[lo, hi]` (`lo < hi`, inside the resolved `bounds`) from which box-spreading start rules (`lhs`, `uniform`, `uniform_unconstrained`, and `from_prior`'s no-prior fallback) draw initial values. Does not wall the search or truncate the prior, and belongs to the run's start identity rather than the scientific problem.                                                                                                                           |
-| `start`  | float        | none                        | Optional written starting value. Read by `starts = "single"` (required for every estimated parameter) and by `from_mle` / `from_params` for any estimated parameter the source omits; ignored by every spread rule (`from_prior`, `uniform_unconstrained`, `lhs`, `uniform`, `from_posterior`, `from_table`) and by complete `from_mle` / `from_params` sources. When given, also sets θ₀ where natural-scale steps are converted (else the finite box midpoint). |
-| `prior`  | inline table | the model's `~` declaration | See the wire format below. Required in some form for `pgas`/`pmmh`/`mh`.                                                                                                                                                                                                                                                                                                                                                                                          |
+| key           | type              | default                                          | meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------- | ----------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bounds`      | `[lo, hi]`        | the model's `in [lo, hi]`                        | Search box. May only **narrow** the model's declared range; loosening is an error.                                                                                                                                                                                                                                                                                                                                                                                |
+| `starts`      | `[lo, hi]`        | `bounds`                                         | Finite box `[lo, hi]` (`lo < hi`, inside the resolved `bounds`) from which box-spreading start rules (`lhs`, `uniform`, `uniform_unconstrained`, and `from_prior`'s no-prior fallback) draw initial values. Requires `start_scale = "linear"` or `"log"`. Does not wall the search or truncate the prior, and belongs to the run's start identity rather than the scientific problem.                                                                             |
+| `start_scale` | `"linear"\|"log"` | required with `starts`; kind-derived on `bounds` | Scale on which box-drawing start rules map `u ∈ [0, 1)` onto `[lo, hi]` (`linear`: `lo + u*(hi - lo)`, `log`: `lo * (hi/lo)^u`, requiring `lo > 0`). Mandatory whenever `starts` is written so draw scale never depends on `ParamKind`; optional override when drawing from `bounds`. Belongs to `StartSource::scales` (`fit_starts` v5) for box-drawing rules only.                                                                                              |
+| `start`       | float             | none                                             | Optional written starting value. Read by `starts = "single"` (required for every estimated parameter) and by `from_mle` / `from_params` for any estimated parameter the source omits; ignored by every spread rule (`from_prior`, `uniform_unconstrained`, `lhs`, `uniform`, `from_posterior`, `from_table`) and by complete `from_mle` / `from_params` sources. When given, also sets θ₀ where natural-scale steps are converted (else the finite box midpoint). |
+| `prior`       | inline table      | the model's `~` declaration                      | See the wire format below. Required in some form for `pgas`/`pmmh`/`mh`.                                                                                                                                                                                                                                                                                                                                                                                          |
 
 An entry with no fields at all (`beta = {}`) is legal: it means "estimate this,
 take the bounds and the prior from the model." A step is not an `[estimate]`
@@ -5650,16 +5651,42 @@ consumed: a `from_mle` or `from_posterior` source whose verdict is not converged
 is refused, naming the verdict, unless `--allow-nonconverged-source` is passed
 (§7.3).
 
-`starts` is identity-bearing: the resolved rule is in the run's identity, and a
-sourced rule's consumed file (the source run's `fit_state.toml` or `draws.tsv`,
-a params TOML) is a dependency of the run on that file, so two runs differing
-only in `starts` are two results and a regenerated source re-keys its consumer.
-A sourced rule enters the identity by its kind (`from_mle`, `from_posterior`,
-`from_table`, `from_params`) and its source, not by its handle as typed:
-`@scout`, the scout's folder and a prefix of its `run_id` name one source and
-key one run. A `--starts` file named directly is stored in the run as
-`inputs/starts.<ext>` and keyed by its bytes. The handle as typed is kept,
-unhashed, in the run's `run_inputs.json` (`starts_source`).
+`starts` is identity-bearing (`StartSource`, `fit_starts` v5): the resolved
+rule, any sourced input, written `start` values, `starts` boxes, and resolved
+`start_scale` values (`scales`, populated only for parameters drawn from a box
+under the active rule, so spelling a `bounds` default explicitly hashes
+identically to omitting it and changing `start_scale` under a non-box rule does
+not re-key) enter the run's identity. A sourced rule's consumed file (the source
+run's `fit_state.toml` or `draws.tsv`, a params TOML) is a dependency of the run
+on that file, so two runs differing only in `starts` are two results and a
+regenerated source re-keys its consumer. A sourced rule enters the identity by
+its kind (`from_mle`, `from_posterior`, `from_table`, `from_params`) and its
+source, not by its handle as typed: `@scout`, the scout's folder and a prefix of
+its `run_id` name one source and key one run. A `--starts` file named directly
+is stored in the run as `inputs/starts.<ext>` and keyed by its bytes. The handle
+as typed is kept, unhashed, in the run's `run_inputs.json` (`starts_source`).
+
+**Keyed RNG (`uniform_unconstrained`, `uniform`, `from_prior`) and
+`camdl fit starts`.** Each parameter of each chain draws from a SHA-256 →
+ChaCha8 stream (`domain = "camdl:chain_start:v1"`) keyed by
+`(rule_tag, seed, param_name, chain_id, filter_attempt, check_attempt, off_end_attempt)`,
+decoupling each parameter from the parameter set, order, `bounds` (when `starts`
+and `start_scale` are fixed), chain count (`n >= 1`), and model `ParamKind`.
+Off-end redraws move only the single parameter that landed within rounding of a
+search bound; `check_params` and filter retries redraw only the failing chain
+(`camdl fit starts` and `camdl fit run` print a note naming any chain/row
+redrawn whole after `check_params` refused its first draw). `lhs` keeps its
+single sequential stream shared bit-for-bit with `camdl design lhs`. Non-box
+rules (and `from_prior` on parameters with a sampleable prior) ignore `starts`
+and `start_scale` and print an unused-key startup note.
+
+`camdl fit starts <FIT_TOML> [--seed N] [-o|--output PATH] [--chains N] [--starts RULE] [--starts-chains IDS] [--store DIR] [--allow-nonconverged-source]`
+materializes the exact start table through the same `PreparedStartInputs` seam
+as `fit run` without creating a run store or loading unanchored observation
+data, writing a `point_id`-indexed TSV (`1` unique row for point rules,
+`n_chains` rows for spread rules) and printing rule/seed/scale metadata on
+stderr. Its seed rules match `fit run` (default 1; `--seed` with `fit_seeds`
+refused; multi-seed `fit_seeds` refused).
 
 **A refused spread start is redrawn** (gh#887). A spread rule is a lottery over
 one draw, so a start the filter cannot score is one unlucky draw rather than a

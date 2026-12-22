@@ -178,7 +178,7 @@ fn run_identity(model: &ir::Model, problem: &Stored<FitProblem>, config: &FitCon
         method: settings,
         jacobian_model: None,
         seed: ProcessSeed { seed: 1 },
-        starts: StartSource::of(method, &config.problem.estimate, StartInput::None).unwrap(),
+        starts: StartSource::of(method, &config.problem.estimate, model, StartInput::None).unwrap(),
     };
     (FitRunIdentity { chain, length, resumed_from: None }, attributes)
 }
@@ -804,8 +804,8 @@ fn a_start_keys_the_run_and_not_the_problem() {
 fn a_start_box_keys_the_run_and_not_the_problem() {
     let fx = fixture();
     let o = open();
-    let a = fx.config(&fit_toml_with("file = \"wide.tsv\"", "starts = [0.2, 0.8]", "beta = 0.05"));
-    let b = fx.config(&fit_toml_with("file = \"wide.tsv\"", "starts = [0.3, 0.7]", "beta = 0.05"));
+    let a = fx.config(&fit_toml_with("file = \"wide.tsv\"", "starts = [0.2, 0.8], start_scale = \"log\"", "beta = 0.05"));
+    let b = fx.config(&fit_toml_with("file = \"wide.tsv\"", "starts = [0.3, 0.7], start_scale = \"log\"", "beta = 0.05"));
     let (pa, pb) = (resolved(&fx, &o, &a), resolved(&fx, &o, &b));
     assert_eq!(pa.identity.key(), pb.identity.key(), "a start box is not the problem's");
     let problem = store_problem(&o, &pa);
@@ -848,7 +848,7 @@ fn from_table_keys_by_file_bytes_and_differs_from_from_posterior() {
         let rule = method.starts.clone().unwrap();
         let rs = crate::fit::chain_starts::resolve_starts(&rule, false, None).unwrap();
         let input = rs.source.unwrap().input;
-        let starts = StartSource::of(method, &cfg.problem.estimate, input).unwrap();
+        let starts = StartSource::of(method, &cfg.problem.estimate, &fx.model, input).unwrap();
         let steps = crate::fit::steps::resolve_for(method, &cfg.problem, &fx.model).unwrap();
         let (settings, length) = MethodIdentity::of(method, &steps, &fx.model.reparameterizations).unwrap();
         FitRunIdentity {
@@ -868,6 +868,69 @@ fn from_table_keys_by_file_bytes_and_differs_from_from_posterior() {
     assert_eq!(ka, kb, "identical start-table bytes at two paths share one run key");
     assert_ne!(ka, kc, "editing a row in starts.tsv re-keys the run");
     assert_ne!(ka, kp, "from_table and from_posterior on the same TSV have distinct run keys");
+}
+
+#[test]
+fn start_source_v5_hashes_resolved_scales_for_box_rules_only() {
+    use crate::fit::config_v2::StartScale;
+    use store::ContentAddressed;
+    let fx = fixture();
+    let cfg_with = |est_beta: &str, starts_line: &str| {
+        let toml = fit_toml_with("file = \"wide.tsv\"", est_beta, "beta = 0.05")
+            .replace("starts = \"from_prior\"", starts_line);
+        fx.config(&toml)
+    };
+    let source_of = |cfg: &FitConfig| {
+        let method = cfg.inference.method.as_ref().unwrap();
+        StartSource::of(method, &cfg.problem.estimate, &fx.model, StartInput::None).unwrap()
+    };
+
+    // Under uniform_unconstrained on `beta` (rate in [0.1, 0.9] from fit_toml_with), kind-derived scale is Log.
+    let implicit = source_of(&cfg_with("start = 0.4", "starts = \"uniform_unconstrained\""));
+    let explicit_log = source_of(&cfg_with(
+        "start = 0.4, start_scale = \"log\"",
+        "starts = \"uniform_unconstrained\"",
+    ));
+    let explicit_lin = source_of(&cfg_with(
+        "start = 0.4, start_scale = \"linear\"",
+        "starts = \"uniform_unconstrained\"",
+    ));
+    assert_eq!(implicit.scales.get("beta"), Some(&StartScale::Log));
+    assert_eq!(
+        implicit.content_hash(),
+        explicit_log.content_hash(),
+        "writing the kind-derived scale explicitly on bounds must hash identically to omitting it",
+    );
+    assert_ne!(
+        implicit.content_hash(),
+        explicit_lin.content_hash(),
+        "changing start_scale under a box-drawing rule must re-key",
+    );
+
+    // Under `single` (and other non-box rules), `scales` is empty and changing `start_scale` does not re-key.
+    let single_lin = source_of(&cfg_with(
+        "start = 0.4, start_scale = \"linear\"",
+        "starts = \"single\"",
+    ));
+    let single_log = source_of(&cfg_with(
+        "start = 0.4, start_scale = \"log\"",
+        "starts = \"single\"",
+    ));
+    assert!(single_lin.scales.is_empty());
+    assert_eq!(single_lin.content_hash(), single_log.content_hash());
+
+    // Under `from_prior`, a parameter WITH a sampleable prior is omitted from `scales`,
+    // while a parameter with `prior = { flat = {} }` draws from the box and enters `scales`.
+    let fp_with_prior = source_of(&cfg_with(
+        "prior = { log_normal = { mu = -1.0, sigma = 0.3 } }",
+        "starts = \"from_prior\"",
+    ));
+    assert!(!fp_with_prior.scales.contains_key("beta"));
+    let fp_flat = source_of(&cfg_with(
+        "prior = { flat = {} }",
+        "starts = \"from_prior\"",
+    ));
+    assert_eq!(fp_flat.scales.get("beta"), Some(&StartScale::Log));
 }
 
 /// A run stored before the steps moved to `[method]` wrote `rw_sd` and
@@ -953,7 +1016,8 @@ fn a_non_finite_method_setting_is_refused() {
         let method: Method = toml::from_str(&text).unwrap();
         let steps = crate::fit::steps::ResolvedSteps::If2 { params: Default::default(), simplex: Vec::new(), unused: Vec::new() };
         assert!(MethodIdentity::of(&method, &steps, &[]).is_err(), "cooling = {cooling}");
-        assert!(StartSource::of(&method, &Default::default(), StartInput::None).is_err(), "cooling = {cooling}");
+        let fx = fixture();
+        assert!(StartSource::of(&method, &Default::default(), &fx.model, StartInput::None).is_err(), "cooling = {cooling}");
     }
 }
 

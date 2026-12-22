@@ -334,6 +334,9 @@ fn run_method_with_noise_pairs(
     // pre-run check evaluates.
     let drawn = super::runner::draw_chain_starts_for(&config, estimate, starts, n_chains, seed)
         .map_err(|e| format!("{method_name}: {e}"))?;
+    for note in super::chain_starts::check_params_redraw_notes(&drawn, "chain") {
+        out.say(format_args!("  {} {}", crate::out::paint::note_tag(), note));
+    }
     super::runner::refuse_starts_on_an_end(&config, &drawn).map_err(|e| format!("{method_name}: {e}"))?;
     let chain_vecs = drawn.instantiate_all(&config.layout, &super::layout::GridPoint::empty())
         .map_err(|e| format!("{method_name}: {e}"))?;
