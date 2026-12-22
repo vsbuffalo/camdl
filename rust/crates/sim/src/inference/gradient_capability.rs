@@ -561,6 +561,27 @@ fn preflight_scheduled_effects(
         }
     }
 
+    // Refuse any enabled intervention whose fire time reads an estimated
+    // parameter before placing fire times via `EffectPlan::build`. This keeps
+    // `EffectPlan::build` from reading an unbound estimated slot and refuses
+    // estimated fire times regardless of bounds or parameter values.
+    let wanted = |i: usize| estimated.contains(m.parameters[i].name.as_str());
+    for (iv_idx, iv) in m.interventions.iter().enumerate() {
+        if let Some(exprs) = model.resolved.intervention_at_time_exprs[iv_idx].as_deref() {
+            if let Some(p) = exprs.iter().find_map(|e| model.first_param_read(e, &wanted)) {
+                return Err(SimError::Validation(format!(
+                    "ODE gradient (nl-lbfgs): estimated parameter `{}` sets the fire time of \
+                     {} `{}`. A θ-dependent event time adds a boundary term \
+                     −(ẋ⁺ − ẋ⁻)·∂t_e/∂θ to the sensitivity that the fixed-grid integration \
+                     does not compute, so the gradient would be silently wrong (gh#275 §1g). \
+                     Fix `{}`, or {}",
+                    m.parameters[p].name, noun(iv), iv.name, m.parameters[p].name,
+                    alt.to_string().replacen("Use", "use", 1)
+                )));
+            }
+        }
+    }
+
     let plan = crate::effect_plan::EffectPlan::build(
         model,
         params,
@@ -576,21 +597,6 @@ fn preflight_scheduled_effects(
 
     for iv_idx in firing {
         let iv = &m.interventions[iv_idx];
-        // A fire time that reads an estimated parameter.
-        if let Some(exprs) = model.resolved.intervention_at_time_exprs[iv_idx].as_deref() {
-            let wanted = |i: usize| estimated.contains(m.parameters[i].name.as_str());
-            if let Some(p) = exprs.iter().find_map(|e| model.first_param_read(e, &wanted)) {
-                return Err(SimError::Validation(format!(
-                    "ODE gradient (nl-lbfgs): estimated parameter `{}` sets the fire time of \
-                     {} `{}`. A θ-dependent event time adds a boundary term \
-                     −(ẋ⁺ − ẋ⁻)·∂t_e/∂θ to the sensitivity that the fixed-grid integration \
-                     does not compute, so the gradient would be silently wrong (gh#275 §1g). \
-                     Fix `{}`, or {}",
-                    m.parameters[p].name, noun(iv), iv.name, m.parameters[p].name,
-                    alt.to_string().replacen("Use", "use", 1)
-                )));
-            }
-        }
         for (action_idx, action) in iv.actions.iter().enumerate() {
             let (verb, amount, grad) = match action {
                 Action::Add(a) => ("add", &a.count, &a.count_grad),

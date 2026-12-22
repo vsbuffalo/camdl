@@ -92,9 +92,6 @@ pub fn run_method(
         /* cooling */ 1.0,
         /* cooling_target_iters */ 1,
         seed,
-        // The base point carries `[estimate].start`; the `starts` rule
-        // decides per chain what is drawn around it.
-        /* random_starts */ false,
     )?;
     if !method.reparameterizations.is_empty() {
         out.say(format_args!(
@@ -110,17 +107,20 @@ pub fn run_method(
     check_model_capabilities(crate::run_meta::InferenceBackend::Ode, &run_config.compiled)?;
 
     let bounds: Vec<(f64, f64)> = run_config
-        .estimated_params
+        .layout
+        .estimated()
         .iter()
         .map(|p| p.bounds())
         .collect();
     let est_indices: Vec<usize> = run_config
-        .estimated_params
+        .layout
+        .estimated()
         .iter()
         .map(|p| p.index)
         .collect();
     let est_names: Vec<String> = run_config
-        .estimated_params
+        .layout
+        .estimated()
         .iter()
         .map(|p| p.name.clone())
         .collect();
@@ -142,8 +142,10 @@ pub fn run_method(
     let drawn = crate::fit::runner::draw_chain_starts_for(
         &run_config, &fit.estimate, starts, effective_chains, seed,
     )?;
-    let chain_starts: Vec<Vec<f64>> =
-        drawn.to_param_vecs(&run_config.estimated_params, &run_config.base_params);
+    let chain_vecs = drawn
+        .instantiate_all(&run_config.layout, &super::layout::GridPoint::empty())?;
+    let chain_slices: Vec<&[f64]> = chain_vecs.iter().map(|v| v.as_slice()).collect();
+    let reparam_validation = run_config.parameter_plan.validate_starts(&chain_slices)?;
     let n_chains = effective_chains;
 
     let arc_config = Arc::new(run_config);
@@ -189,7 +191,7 @@ pub fn run_method(
                 dt,
                 &bounds_ref,
                 &est_indices_ref,
-                &chain_starts[chain_idx],
+                chain_vecs[chain_idx].as_slice(),
                 plan_opt,
                 heartbeat,
             );
@@ -302,15 +304,15 @@ pub fn run_method(
     // coarse dt can create a fake basin that synthetic recovery at the same dt
     // shares and cannot detect.
     // Reuses the obs_model / obs_times / dt already built for the chain evals.
-    let mut winner_full = arc_config.base_params.clone();
-    for (slot, &idx) in est_indices.iter().enumerate() {
-        winner_full[idx] = winner.params[slot];
-    }
+    let winner_full = arc_config
+        .layout
+        .vector_with_estimated(&winner.params)
+        .map_err(|e| format!("{method_name}: {e}"))?;
     let dt_check_result = dt_check::run_richardson_ladder_ode(
         arc_config.compiled.as_ref(),
         obs_model.as_ref(),
         &obs_times,
-        &winner_full,
+        winner_full.as_slice(),
         dt,
         dt_check_cfg,
     )
@@ -384,10 +386,10 @@ pub fn run_method(
     // a [provenance] block. `camdl fit summary` walks this file to render
     // per-cell MLE rows.
     let mut all_params = std::collections::BTreeMap::new();
-    for (i, name) in arc_config.param_names.iter().enumerate() {
-        all_params.insert(name.clone(), arc_config.base_params[i]);
+    for (name, val) in arc_config.layout.fixed_named() {
+        all_params.insert(name.to_string(), val);
     }
-    // Overlay the optimized estimated-param values on top of base_params.
+    // Overlay the optimized estimated-param values.
     for (slot, name) in est_names.iter().enumerate() {
         all_params.insert(name.clone(), winner.params[slot]);
     }
@@ -414,7 +416,7 @@ pub fn run_method(
         out.say(format_args!("warning: writing mle_params.toml failed: {e}"));
     }
 
-    Ok(arc_config.parameter_plan.validation_stats().to_vec())
+    Ok(reparam_validation)
 }
 
 fn extract_nlopt_config(

@@ -149,22 +149,6 @@ pub enum ValueSource {
     /// A single-point `--starts` rule's values (tier 1.5), naming where they
     /// came from.
     Starts(StartsOrigin),
-    /// The start fall-back for an `[estimate]` parameter the model gives no
-    /// value, seeded before resolution so the parameter has one: its
-    /// `[estimate].start` (`drawn: false`), or a draw within its bounds when
-    /// the entry gives no start (`drawn: true`). A reference point, not any
-    /// chain's start: the starts rule draws those (`init_provenance`).
-    /// Attributed after resolution by
-    /// [`ResolvedParameters::attribute_seeded_starts`].
-    EstimateStart { drawn: bool },
-    /// Structural placeholder for an unbounded `[estimate]` parameter that has
-    /// no declared `start`, no finite `starts`/`bounds` box, and no sampleable
-    /// prior. Keeps parameter resolution and compilation well-formed so a
-    /// sourced starts rule (`from_table`, `from_posterior`, `from_mle`,
-    /// `from_params`) can supply every chain's start; rules that read the base
-    /// point (`single`, `uniform`, or 1-chain spreads) refuse any parameter
-    /// still sourced here rather than starting at the placeholder.
-    EstimatePlaceholder,
 }
 
 /// Where a single-point `--starts` rule's values came from.
@@ -202,9 +186,6 @@ impl ValueSource {
             ValueSource::FixedCli        => "fixed_cli",
             ValueSource::Starts(StartsOrigin::Params { .. }) => "starts_from_params",
             ValueSource::Starts(StartsOrigin::Mle { .. })    => "starts_from_mle",
-            ValueSource::EstimateStart { drawn: false } => "estimate_start",
-            ValueSource::EstimateStart { drawn: true }  => "estimate_start_drawn",
-            ValueSource::EstimatePlaceholder            => "estimate_placeholder",
         }
     }
 }
@@ -293,18 +274,42 @@ pub fn severity(o: &Override, ctx: &ResolveContext) -> Severity {
     }
 }
 
+/// Whether parameter resolution bound a concrete numeric value to a parameter
+/// or left it unbound (estimated or swept, to be realised per chain by the
+/// starts rule or per grid point by `profile`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResolvedValue {
+    Bound { value: f64, source: ValueSource },
+    Unbound,
+}
+
 #[derive(Debug, Clone)]
 pub struct ResolvedParameter {
-    pub name:   String,
-    pub value:  f64,
-    pub source: ValueSource,
-    pub role:   ParameterRole,
+    pub name:    String,
+    pub binding: ResolvedValue,
+    pub role:    ParameterRole,
     /// Every replacement of this parameter's value across the tiers, in tier
-    /// order ([`Override`]). Empty when no tier displaced another's value.
-    /// Recorded in `run.json`'s `parameters_provenance` and reported on
-    /// stderr by [`notices`], so an override is auditable after stderr is
-    /// gone.
+    /// order ([`Override`]). Empty when no tier displaced another's value (and
+    /// always empty for [`ResolvedValue::Unbound`]).
     pub overrides: Vec<Override>,
+}
+
+impl ResolvedParameter {
+    /// The resolved value when bound, or `None` when unbound (estimated or swept).
+    pub fn bound_value(&self) -> Option<f64> {
+        match &self.binding {
+            ResolvedValue::Bound { value, .. } => Some(*value),
+            ResolvedValue::Unbound => None,
+        }
+    }
+
+    /// The resolved value source when bound, or `None` when unbound.
+    pub fn bound_source(&self) -> Option<&ValueSource> {
+        match &self.binding {
+            ResolvedValue::Bound { source, .. } => Some(source),
+            ResolvedValue::Unbound => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -315,23 +320,6 @@ pub struct ResolvedParameters {
     /// Names `[estimate]` lists that `--fixed`/`--fixed-file` pinned.
     pub pinned_over_estimate: Vec<PinnedOverEstimate>,
     pub context:      ResolveContext,
-}
-
-impl ResolvedParameters {
-    /// Attribute the values a caller seeded into the model before resolution
-    /// (`seeded`: name → [`ValueSource::EstimateStart`]) to that source. The
-    /// resolver reads a seeded value as the model's own and records it as
-    /// `model_default`; only a parameter still sourced there is relabelled,
-    /// so a tier that replaced the seed keeps its own attribution.
-    pub fn attribute_seeded_starts(&mut self, seeded: &HashMap<String, ValueSource>) {
-        for rp in &mut self.params {
-            if rp.source == ValueSource::ModelDefault {
-                if let Some(src) = seeded.get(&rp.name) {
-                    rp.source = src.clone();
-                }
-            }
-        }
-    }
 }
 
 /// A parameter the fit config lists in `[estimate]` that `--fixed` /
@@ -2162,7 +2150,39 @@ pub fn resolve_parameters_with_starts<'a>(
     // Pinned by `parameter_bounds_validation::multiple_oob_params_*`.
     let mut params: Vec<ResolvedParameter> = Vec::with_capacity(model.parameters.len());
     let mut violations: Vec<ResolveError> = Vec::new();
-    for p in &model.parameters {
+    for p in &mut model.parameters {
+        let is_estimated = estimate_set.contains(&p.name);
+        let is_swept = inputs.swept.contains(&p.name);
+        if is_estimated || is_swept {
+            // Estimated and swept parameters are unbound during parameter
+            // resolution: clear any `.camdl` default (keeping declared bounds
+            // and prior on `ParamValue::Estimated`) and record `Unbound`.
+            p.value = match &p.value {
+                ir::parameter::ParamValue::Estimated { bounds, prior, .. } => {
+                    ir::parameter::ParamValue::Estimated {
+                        init: None,
+                        bounds: *bounds,
+                        prior: prior.clone(),
+                    }
+                }
+                ir::parameter::ParamValue::Fixed { .. } | ir::parameter::ParamValue::Required => {
+                    ir::parameter::ParamValue::Required
+                }
+            };
+            layers.overrides.remove(&p.name);
+            let role = if is_estimated {
+                ParameterRole::Estimated
+            } else {
+                ParameterRole::Fixed { reason: FixReason::NotInEstimate }
+            };
+            params.push(ResolvedParameter {
+                name: p.name.clone(),
+                binding: ResolvedValue::Unbound,
+                role,
+                overrides: Vec::new(),
+            });
+            continue;
+        }
         let Some(value) = p.value.resolved_value() else {
             return Err(ResolveError::UnsetRequired { name: p.name.clone(), flags: FlagStyle::Fixed });
         };
@@ -2214,9 +2234,7 @@ pub fn resolve_parameters_with_starts<'a>(
         let source = layers.source.get(&p.name)
             .and_then(|s| s.clone())
             .unwrap_or(ValueSource::ModelDefault);
-        let role = if estimate_set.contains(&p.name) {
-            ParameterRole::Estimated
-        } else if let Some(by) = kicked.get(&p.name) {
+        let role = if let Some(by) = kicked.get(&p.name) {
             ParameterRole::Fixed {
                 reason: FixReason::KickedFromEstimate { by: by.clone() },
             }
@@ -2226,8 +2244,7 @@ pub fn resolve_parameters_with_starts<'a>(
 
         params.push(ResolvedParameter {
             name: p.name.clone(),
-            value,
-            source,
+            binding: ResolvedValue::Bound { value, source },
             role,
             overrides: layers.overrides.remove(&p.name).unwrap_or_default(),
         });
@@ -2375,11 +2392,6 @@ fn origin_phrase(src: &ValueSource, ctx: &ResolveContext) -> String {
             format!("--starts from_params={}", path.display()),
         ValueSource::Starts(StartsOrigin::Mle { fit }) =>
             format!("--starts from_mle={fit}, a fit's estimate"),
-        ValueSource::EstimateStart { drawn: false } => "[estimate].start".to_string(),
-        ValueSource::EstimateStart { drawn: true } =>
-            "a start drawn within the [estimate] bounds".to_string(),
-        ValueSource::EstimatePlaceholder =>
-            "an unseeded placeholder (supplied by the starts rule)".to_string(),
     }
 }
 
@@ -2577,10 +2589,16 @@ fn emit_notices_of(out: &crate::out::Out, resolved: &[PartsRef<'_>]) {
                         "override chain broken for `{}`: {:?}", p.name, p.overrides);
                 }
                 if let Some(last) = p.overrides.last() {
-                    debug_assert!(last.by.0 == p.source
-                        && last.by.1.to_bits() == p.value.to_bits(),
-                        "last override of `{}` is not its final value: {:?} vs ({:?}, {})",
-                        p.name, last.by, p.source, p.value);
+                    if let ResolvedValue::Bound { value, source } = &p.binding {
+                        debug_assert!(last.by.0 == *source
+                            && last.by.1.to_bits() == value.to_bits(),
+                            "last override of `{}` is not its final value: {:?} vs ({:?}, {})",
+                            p.name, last.by, source, value);
+                    } else {
+                        debug_assert!(false,
+                            "unbound parameter `{}` must not carry value overrides: {:?}",
+                            p.name, p.overrides);
+                    }
                 }
             }
         }
@@ -2824,8 +2842,8 @@ mod tests {
             .expect("resolution should succeed");
         assert_eq!(resolved.params.len(), 1);
         assert_eq!(resolved.params[0].name, "beta");
-        assert_eq!(resolved.params[0].value, 0.5);
-        assert_eq!(resolved.params[0].source, ValueSource::ModelDefault);
+        assert_eq!(resolved.params[0].bound_value(), Some(0.5));
+        assert_eq!(resolved.params[0].bound_source(), Some(&ValueSource::ModelDefault));
         assert!(matches!(resolved.params[0].role,
             ParameterRole::Fixed { reason: FixReason::NotInEstimate }));
     }
@@ -2868,9 +2886,9 @@ mod tests {
         let mut inputs = empty_inputs(&model, &fcli, &ffiles, &ftf, &fte);
         inputs.scenario = Some("baseline");
         let resolved = resolve_parameters(inputs).expect("ok");
-        assert_eq!(resolved.params[0].value, 0.9);
-        assert!(matches!(&resolved.params[0].source,
-            ValueSource::Scenario(name) if name == "baseline"));
+        assert_eq!(resolved.params[0].bound_value(), Some(0.9));
+        assert!(matches!(resolved.params[0].bound_source(),
+            Some(ValueSource::Scenario(name)) if name == "baseline"));
     }
 
     #[test]
@@ -3095,8 +3113,8 @@ mod tests {
         let fte = IndexSet::new();
         let resolved = resolve_parameters(empty_inputs(&model, &fcli, &ffiles, &ftf, &fte))
             .expect("ok");
-        assert_eq!(resolved.params[0].value, 0.7);
-        assert_eq!(resolved.params[0].source, ValueSource::FitTomlFixed);
+        assert_eq!(resolved.params[0].bound_value(), Some(0.7));
+        assert_eq!(resolved.params[0].bound_source(), Some(&ValueSource::FitTomlFixed));
     }
 
     #[test]
@@ -3138,8 +3156,8 @@ mod tests {
         let mut inputs = empty_inputs(&model, &fcli, &ffiles, &ftf, &fte);
         inputs.scenario = Some("baseline");
         let resolved = resolve_parameters(inputs).expect("ok");
-        assert_eq!(resolved.params[0].value, 1.1);
-        assert_eq!(resolved.params[0].source, ValueSource::FixedCli);
+        assert_eq!(resolved.params[0].bound_value(), Some(1.1));
+        assert_eq!(resolved.params[0].bound_source(), Some(&ValueSource::FixedCli));
     }
 
     #[test]
@@ -3267,9 +3285,9 @@ mod tests {
         inputs.scenario = Some("preset");
         let resolved = resolve_parameters(inputs).expect("ok");
         // Scenario value wins, not the fit-toml fixed value.
-        assert_eq!(resolved.params[0].value, 0.9);
-        assert!(matches!(&resolved.params[0].source,
-            ValueSource::Scenario(name) if name == "preset"));
+        assert_eq!(resolved.params[0].bound_value(), Some(0.9));
+        assert!(matches!(resolved.params[0].bound_source(),
+            Some(ValueSource::Scenario(name)) if name == "preset"));
     }
 
     #[test]
@@ -3298,8 +3316,8 @@ mod tests {
         inputs.scenario = Some("preset");
         let resolved = resolve_parameters(inputs).expect("ok");
         // --fixed CLI wins over scenario.
-        assert_eq!(resolved.params[0].value, 1.5);
-        assert_eq!(resolved.params[0].source, ValueSource::FixedCli);
+        assert_eq!(resolved.params[0].bound_value(), Some(1.5));
+        assert_eq!(resolved.params[0].bound_source(), Some(&ValueSource::FixedCli));
     }
 
     #[test]
@@ -3330,9 +3348,9 @@ mod tests {
         inputs.scenario = Some("doubled");
         let resolved = resolve_parameters(inputs).expect("ok");
         // 0.7 (fit_toml_fixed) × 2.0 (scale) = 1.4
-        assert!((resolved.params[0].value - 1.4).abs() < 1e-12,
-            "scenario scale must multiply tier-2/3 value; got {}",
-            resolved.params[0].value);
+        assert!((resolved.params[0].bound_value().unwrap() - 1.4).abs() < 1e-12,
+            "scenario scale must multiply tier-2/3 value; got {:?}",
+            resolved.params[0].bound_value());
     }
 
     // ── Draw/sweep tier: below scenario, above fixed-file (run spec §1.3) ──
@@ -3366,11 +3384,11 @@ mod tests {
         inputs.point_overrides = &point;
         let resolved = resolve_parameters(inputs).expect("ok");
         // Scenario value wins over the draw/sweep point.
-        assert_eq!(resolved.params[0].value, 0.9,
-            "scenario `set` must beat a draw/sweep point (spec §1.3); got {}",
-            resolved.params[0].value);
-        assert!(matches!(&resolved.params[0].source,
-            ValueSource::Scenario(name) if name == "preset"));
+        assert_eq!(resolved.params[0].bound_value(), Some(0.9),
+            "scenario `set` must beat a draw/sweep point (spec §1.3); got {:?}",
+            resolved.params[0].bound_value());
+        assert!(matches!(resolved.params[0].bound_source(),
+            Some(ValueSource::Scenario(name)) if name == "preset"));
     }
 
     #[test]
@@ -3402,11 +3420,11 @@ mod tests {
         inputs.point_overrides = &point;
         let resolved = resolve_parameters(inputs).expect("ok");
         // 0.2 (draw) × 2.0 (scenario scale) = 0.4; scenario is the winner.
-        assert!((resolved.params[0].value - 0.4).abs() < 1e-12,
-            "scenario `scale` must multiply the draw/sweep value (0.2 × 2.0 = 0.4); got {}",
-            resolved.params[0].value);
-        assert!(matches!(&resolved.params[0].source,
-            ValueSource::Scenario(name) if name == "doubled"));
+        assert!((resolved.params[0].bound_value().unwrap() - 0.4).abs() < 1e-12,
+            "scenario `scale` must multiply the draw/sweep value (0.2 × 2.0 = 0.4); got {:?}",
+            resolved.params[0].bound_value());
+        assert!(matches!(resolved.params[0].bound_source(),
+            Some(ValueSource::Scenario(name)) if name == "doubled"));
     }
 
     #[test]
@@ -3424,8 +3442,8 @@ mod tests {
         let mut inputs = empty_inputs(&model, &fcli, &ffiles, &ftf, &fte);
         inputs.point_overrides = &point;
         let resolved = resolve_parameters(inputs).expect("ok");
-        assert_eq!(resolved.params[0].value, 0.33);
-        assert_eq!(resolved.params[0].source, ValueSource::SweepPoint);
+        assert_eq!(resolved.params[0].bound_value(), Some(0.33));
+        assert_eq!(resolved.params[0].bound_source(), Some(&ValueSource::SweepPoint));
     }
 
     #[test]
@@ -3441,8 +3459,8 @@ mod tests {
         let mut inputs = empty_inputs(&model, &fcli, &ffiles, &ftf, &fte);
         inputs.point_overrides = &point;
         let resolved = resolve_parameters(inputs).expect("ok");
-        assert_eq!(resolved.params[0].value, 1.5);
-        assert_eq!(resolved.params[0].source, ValueSource::FixedCli);
+        assert_eq!(resolved.params[0].bound_value(), Some(1.5));
+        assert_eq!(resolved.params[0].bound_source(), Some(&ValueSource::FixedCli));
     }
 
     #[test]
@@ -3587,10 +3605,10 @@ mod tests {
         let resolved = resolve_parameters(inputs).expect("ok");
         let by_name: HashMap<&str, &ResolvedParameter> =
             resolved.params.iter().map(|p| (p.name.as_str(), p)).collect();
-        assert_eq!(by_name["a"].source, ValueSource::ModelDefault);
-        assert!(matches!(&by_name["b"].source, ValueSource::Scenario(_)));
-        assert_eq!(by_name["c"].source, ValueSource::FitTomlFixed);
-        assert_eq!(by_name["d"].source, ValueSource::FixedCli);
+        assert_eq!(by_name["a"].bound_source(), Some(&ValueSource::ModelDefault));
+        assert!(matches!(by_name["b"].bound_source(), Some(ValueSource::Scenario(_))));
+        assert_eq!(by_name["c"].bound_source(), Some(&ValueSource::FitTomlFixed));
+        assert_eq!(by_name["d"].bound_source(), Some(&ValueSource::FixedCli));
     }
 
     // ── Override reporting ──────────────────────────────────────────────
@@ -3656,7 +3674,7 @@ n_particles = 10
         inputs.scenario = Some("lockdown");
         let resolved = resolve_parameters(inputs).expect("ok");
 
-        assert_eq!(resolved.params[0].value, 3.0);
+        assert_eq!(resolved.params[0].bound_value(), Some(3.0));
         assert_eq!(resolved.params[0].overrides, vec![Override {
             name: "I0".into(),
             replaced: (ValueSource::FixedFile { path: file.clone() }, 5.0),
@@ -3676,7 +3694,7 @@ n_particles = 10
         let (fcli, ftf, fte) = (vec![], IndexMap::new(), IndexSet::new());
         let resolved = resolve_parameters(empty_inputs(&model, &fcli, &ffiles, &ftf, &fte))
             .expect("ok");
-        assert_eq!(resolved.params[0].value, 0.4);
+        assert_eq!(resolved.params[0].bound_value(), Some(0.4));
         assert_eq!(rendered(&[&resolved]), vec![format!(
             "info: params file {} replaced beta = 0.2 (from {}) with 0.4",
             b.display(), a.display())]);
@@ -3694,8 +3712,8 @@ n_particles = 10
         inputs.scenario = Some("worst_case");
         let resolved = resolve_parameters(inputs).expect("ok");
 
-        assert_eq!(resolved.params[0].value, 0.5);
-        assert_eq!(resolved.params[0].source, ValueSource::FixedCli);
+        assert_eq!(resolved.params[0].bound_value(), Some(0.5));
+        assert_eq!(resolved.params[0].bound_source(), Some(&ValueSource::FixedCli));
         assert_eq!(resolved.params[0].overrides, vec![Override {
             name: "beta".into(),
             replaced: (ValueSource::Scenario("worst_case".into()), 0.3),
@@ -3734,8 +3752,8 @@ n_particles = 10
         let mut inputs = empty_inputs(&model, &fcli, &ffiles, &ftf, &fte);
         inputs.scenario = Some("worst_case");
         let resolved = resolve_parameters(inputs).expect("ok");
-        assert_eq!(resolved.params[0].value, 0.3);
-        assert_eq!(resolved.params[0].source, ValueSource::FixedCli);
+        assert_eq!(resolved.params[0].bound_value(), Some(0.3));
+        assert_eq!(resolved.params[0].bound_source(), Some(&ValueSource::FixedCli));
         assert!(resolved.params[0].overrides.is_empty());
         assert!(rendered(&[&resolved]).is_empty());
     }
@@ -3748,7 +3766,7 @@ n_particles = 10
         let mut inputs = empty_inputs(&model, &fcli, &ffiles, &ftf, &fte);
         inputs.scenario = Some("worst_case");
         let resolved = resolve_parameters(inputs).expect("ok");
-        assert_eq!(resolved.params[0].value, 0.3);
+        assert_eq!(resolved.params[0].bound_value(), Some(0.3));
         assert!(resolved.params[0].overrides.is_empty());
         assert!(rendered(&[&resolved]).is_empty());
     }
@@ -3765,7 +3783,7 @@ n_particles = 10
         let mut inputs = empty_inputs(&model, &fcli, &ffiles, &ftf, &fte);
         inputs.scenario = Some("half");
         let resolved = resolve_parameters(inputs).expect("ok");
-        assert_eq!(resolved.params[0].value, 0.2);
+        assert_eq!(resolved.params[0].bound_value(), Some(0.2));
         assert_eq!(resolved.params[0].overrides, vec![Override {
             name: "beta".into(),
             replaced: (ValueSource::FixedFile { path: file }, 0.8),
@@ -4151,8 +4169,8 @@ n_particles = 10
                 let beta = &r.params[0];
 
                 // The higher tier wins.
-                assert_eq!(beta.value, hi_val, "{cell}: value");
-                assert_eq!(beta.source, hi_src, "{cell}: source");
+                assert_eq!(beta.bound_value(), Some(hi_val), "{cell}: value");
+                assert_eq!(beta.bound_source(), Some(&hi_src), "{cell}: source");
 
                 // One replacement, naming both values and both sources.
                 assert_eq!(beta.overrides, vec![Override {
@@ -4214,8 +4232,8 @@ n_particles = 10
                 let hi_src = st.push(hi, hi_in);
                 assert_eq!((lo_val, hi_val), (0.3, 0.3), "{cell}: fixture");
                 let r = st.resolve();
-                assert_eq!(r.params[0].value, 0.3, "{cell}");
-                assert_eq!(r.params[0].source, hi_src, "{cell}: the later tier is still the source");
+                assert_eq!(r.params[0].bound_value(), Some(0.3), "{cell}");
+                assert_eq!(r.params[0].bound_source(), Some(&hi_src), "{cell}: the later tier is still the source");
                 assert!(r.params[0].overrides.is_empty(), "{cell}: {:?}", r.params[0].overrides);
                 assert!(rendered(&[&r]).is_empty(), "{cell}: {:?}", rendered(&[&r]));
                 let rec = serde_json::to_value(
@@ -4232,8 +4250,8 @@ n_particles = 10
             let (v, want) = contribute(tier, 0.3, 2.0, 0.1);
             let src = st.push(tier, v);
             let r = st.resolve();
-            assert_eq!(r.params[0].value, want, "{tier:?}");
-            assert_eq!(r.params[0].source, src, "{tier:?}");
+            assert_eq!(r.params[0].bound_value(), Some(want), "{tier:?}");
+            assert_eq!(r.params[0].bound_source(), Some(&src), "{tier:?}");
             assert!(r.params[0].overrides.is_empty(), "{tier:?}: {:?}", r.params[0].overrides);
             assert!(rendered(&[&r]).is_empty(), "{tier:?}");
         }
@@ -4253,7 +4271,7 @@ n_particles = 10
         let cli = st.push(Tier::Cli, 0.9);
         let r = st.resolve();
         let beta = &r.params[0];
-        assert_eq!((beta.value, &beta.source), (0.9, &cli));
+        assert_eq!((beta.bound_value(), beta.bound_source()), (Some(0.9), Some(&cli)));
         let chain: Vec<(ValueSource, f64, ValueSource, f64)> = beta.overrides.iter()
             .map(|o| (o.replaced.0.clone(), o.replaced.1, o.by.0.clone(), o.by.1))
             .collect();
@@ -4291,12 +4309,12 @@ n_particles = 10
             inputs, Some(StartsValues { origin: &origin, values: &values })).expect("resolves");
         let by: HashMap<&str, &ResolvedParameter> =
             r.params.iter().map(|p| (p.name.as_str(), p)).collect();
-        assert_eq!((by["beta"].value, &by["beta"].source),
-            (0.5, &ValueSource::Starts(origin.clone())));
+        assert_eq!((by["beta"].bound_value(), by["beta"].bound_source()),
+            (Some(0.5), Some(&ValueSource::Starts(origin.clone()))));
         // The file's value beats the model default, and replacing the default
         // is not an override.
-        assert_eq!((by["gamma"].value, &by["gamma"].source),
-            (0.2, &ValueSource::Starts(origin)));
+        assert_eq!((by["gamma"].bound_value(), by["gamma"].bound_source()),
+            (Some(0.2), Some(&ValueSource::Starts(origin))));
         assert!(by["gamma"].overrides.is_empty());
         assert!(rendered(&[&r]).is_empty());
     }

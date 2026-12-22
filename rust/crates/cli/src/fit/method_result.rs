@@ -1030,7 +1030,7 @@ impl PmmhRun {
             BTreeMap::new()
         };
         let state = FitState::load_for_inspection(&method_dir.to_string_lossy()).ok().map(|s| s.said());
-        let pf_noise = state.as_ref().and_then(|s| s.pf_noise);
+        let pf_noise = state.as_ref().and_then(|s| s.pf_noise.clone());
         let map_chain = state.as_ref().map(|s| s.best_chain);
         let cost = execution.and_then(|e| e.cost);
 

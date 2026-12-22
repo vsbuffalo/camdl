@@ -433,13 +433,16 @@ gamma = 0.05
         "expected NoFiniteBox refusal (not 'has no value'), got:\n{stderr}"
     );
 
-    // 4. Bare `{}` + starts = "single" -> NoBaseStart (never silently runs at placeholder).
+    // 4. Bare `{}` + starts = "single" -> refused naming missing written starts.
     let (out, _) = run_cfg("bare_single", "beta = {}\ngamma = {}", "starts = \"single\"");
     assert!(!out.status.success(), "bare {{}} + single should refuse");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !stderr.contains("has no value") && stderr.contains("no base start"),
-        "expected NoBaseStart refusal, got:\n{stderr}"
+        !stderr.contains("has no value")
+            && stderr.contains("written starts")
+            && stderr.contains("beta")
+            && stderr.contains("gamma"),
+        "expected MissingWrittenStart refusal, got:\n{stderr}"
     );
 
     // 5. bounds = [0.0, inf] -> refused with message saying to omit `bounds`.

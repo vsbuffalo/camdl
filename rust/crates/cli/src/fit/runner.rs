@@ -22,7 +22,6 @@ use sim::{
         prior::Density,
         diagnostic::{DiagnosticCollector, DiagnosticKind},
     },
-    rng::StatefulRng,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -133,9 +132,11 @@ pub(crate) fn truncate_stream_times(
     }
 }
 
-/// Everything a fit method needs to run on one problem: the compiled model,
-/// the parameter values and estimated parameters, the observation streams
-/// cut to their training rows, and the filter settings.
+use super::layout::{ChainVector, EstimatedSpec, GridPoint, ParameterLayout};
+
+/// Everything a fit method needs to run on one problem: the compiled model
+/// (with estimated parameters unbound), the parameter layout, the observation
+/// streams cut to their training rows, and the filter settings.
 pub struct FitRunConfig {
     pub compiled: Arc<CompiledModel>,
     pub model: ir::Model,
@@ -145,20 +146,11 @@ pub struct FitRunConfig {
     /// block on startup.
     pub model_declared: ir::Model,
     pub model_ir_json: String,
-    pub base_params: Vec<f64>,
-    /// Estimated parameter names whose `base_params` slot holds only a
-    /// structural placeholder (unbounded parameter with no `start`, no finite
-    /// `starts`/`bounds`, and no sampleable prior). Sourced rules like
-    /// `from_table` / `from_posterior` overwrite these slots; base-reading
-    /// rules (`single`, 1-chain spreads) refuse them rather than running at
-    /// the placeholder.
-    pub unseeded_base_params: std::collections::HashSet<String>,
-    /// Names of all parameters, parallel to `base_params`. Built from
-    /// `model.parameters` at setup time. Used by the PMMH / PGAS
-    /// hierarchical-prior env to resolve `Expr::Param(name)` references
-    /// against current values.
-    pub param_names: Vec<String>,
-    pub estimated_params: Vec<EstimatedParam>,
+    /// Model parameters partitioned into fixed (with bound values), estimated
+    /// (with transforms and optional written starts), and swept (empty in
+    /// `fit run`). `ParameterLayout::instantiate` is the sole constructor of a
+    /// complete chain parameter vector.
+    pub layout: ParameterLayout,
     /// Parameter plan mapping active sampler/optimizer coordinates to canonical
     /// model parameters (scalar-only when no reparameterizations are selected).
     pub parameter_plan: ParameterPlan,
@@ -245,103 +237,11 @@ pub(crate) struct FitParameters {
     pub resolved: crate::params_resolver::ResolvedParameters,
 }
 
-/// Give every `[estimate]` parameter that has no value yet one, so the
-/// resolver does not refuse it as unset: its `start`, else a draw within its
-/// bounds, else (no finite box) a draw from its proper prior. One function
-/// for every command that reads a fit config's `[estimate]` (`fit run`,
-/// `profile --fit`), so a bare `beta = {}` entry means the
-/// same everywhere (run-spec §1.4). The draw is keyed by `(seed, name)`.
-///
-/// `no_prior_draw` names parameters that must not fall back to a prior draw
-/// (a profile's swept parameters: the caller seeds those from the sweep).
-/// Returns where each seeded value came from, for
-/// [`crate::params_resolver::ResolvedParameters::attribute_seeded_starts`].
-pub(crate) fn seed_estimate_starts(
-    model: &mut ir::Model,
-    estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
-    seed: u64,
-    no_prior_draw: &std::collections::HashSet<String>,
-) -> HashMap<String, crate::params_resolver::ValueSource> {
-    let mut seeded: HashMap<String, crate::params_resolver::ValueSource> = HashMap::new();
-    let start_priors: HashMap<String, Prior> = estimate.keys()
-        .map(|n| (n.clone(), resolve_prior(n, estimate, model).0))
-        .collect();
-    for (name, spec) in estimate {
-        if let Some(p) = model.parameters.iter_mut().find(|p| p.name == *name) {
-            if p.value.resolved_value().is_none() {
-                let bounds = spec.starts.or(spec.bounds).or_else(|| resolved_bounds(p));
-                // A parameter with no kind gets no seeded start; resolution
-                // refuses it below ([`estimated_kind`]).
-                let kind = p.param_kind;
-                let value = spec.start.or_else(|| bounds.zip(kind).map(|((lo, hi), kind)| {
-                    let log_scale = derive_transform_with_bounds(kind, (lo, hi))
-                        .is_ok_and(|t| t.log_spaced());
-                    super::init::draw_start_in_bounds(lo, hi, log_scale, seed, name)
-                })).or_else(|| {
-                    // No start and no finite box (an unbounded `real` or
-                    // `instant`, searched over (−∞, ∞)): a draw from the
-                    // parameter's proper prior, keyed by (seed, name) as the
-                    // box draw is. With no proper prior either, the resolver
-                    // below refuses the parameter as having no value.
-                    if no_prior_draw.contains(name) { return None; }
-                    let prior = &start_priors[name];
-                    if matches!(prior, Prior::Fixed(Density::Flat) | Prior::Hierarchical(_)) {
-                        return None;
-                    }
-                    use std::hash::{Hash, Hasher};
-                    let mut h = std::collections::hash_map::DefaultHasher::new();
-                    seed.hash(&mut h);
-                    name.hash(&mut h);
-                    let mut rng = sim::rng::StatefulRng::new(h.finish());
-                    Some(super::chain_starts::sample_prior_natural(prior, &mut rng, None))
-                });
-                if let Some(v) = value {
-                    // Fill the optimiser start without collapsing to a Fixed
-                    // constant: the parameter stays estimated (bounds and
-                    // prior intact), the resolver accepts it as set, and
-                    // `default_params` gets the start.
-                    p.value = p.value.with_value(v);
-                    seeded.insert(name.clone(), crate::params_resolver::ValueSource::EstimateStart {
-                        drawn: spec.start.is_none(),
-                    });
-                } else if kind.is_some() {
-                    // Unbounded parameter with no declared `start`, no finite
-                    // `starts`/`bounds` box, and no sampleable prior (e.g.
-                    // `beta : rate` with `beta = {}` in fit.toml). Seed a
-                    // strictly-interior placeholder so parameter resolution and
-                    // model compilation succeed; `draw_chain_starts` then either
-                    // overwrites it from a sourced rule (`from_table`,
-                    // `from_posterior`, `from_mle`, `from_params`) or refuses
-                    // rules that need a box / base point with the exact
-                    // start-rule diagnostic instead of "has no value".
-                    if let Ok((lo, hi)) = resolve_search_box(name, spec.bounds, p) {
-                        let placeholder = match (lo.is_finite(), hi.is_finite()) {
-                            (true, false)  => lo + 1.0,
-                            (false, true)  => hi - 1.0,
-                            (false, false) => 0.0,
-                            (true, true)   => 0.5 * (lo + hi),
-                        };
-                        p.value = p.value.with_value(placeholder);
-                        seeded.insert(
-                            name.clone(),
-                            crate::params_resolver::ValueSource::EstimatePlaceholder,
-                        );
-                    }
-                }
-            }
-        }
-    }
-    seeded
-}
-
-/// Load `fit`'s model and resolve its parameter values ([`FitParameters`]).
+/// Load `fit`'s model and resolve its fixed/estimated parameter partition
+/// ([`FitParameters`]) without inventing values for estimated parameters.
 /// Pure of reporting: the caller emits the resolution's notices.
-///
-/// `seed` draws the start of an estimated parameter that has neither a value
-/// nor an `[estimate].start`.
 pub(crate) fn resolve_fit_parameters(
     fit: &super::config_v2::Problem,
-    seed: u64,
 ) -> Result<FitParameters, String> {
     // Load the model: the IR `cmd_fit_run_v2` compiled once up front, under
     // its compile settings (`Problem::compiled_model`), so a swept or
@@ -349,16 +249,6 @@ pub(crate) fn resolve_fit_parameters(
     // identity path is always `model.camdl`, not this.
     let model_path = fit.compiled_model()?;
     let (mut model_pre, model_ir_json) = crate::util::load_ir(model_path)?;
-    // Resolve the model's observation anchors from this fit's bound data,
-    // before anything compiles. Not optional: `ode_grad.rs` takes the
-    // integration window from `simulation.t_end`, so an unresolved horizon
-    // would integrate nothing.
-    //
-    // `run_fit` normally resolves once up front and repoints `compiled_ir`
-    // at the substituted IR, so this is a no-op there. It is needed because a
-    // `FitRunConfig` can also be built by entry points that do not go
-    // through `run_fit`. The same function on the same window gives the same
-    // result, so resolving again is idempotent.
     if crate::obs_anchor::fit_resolves(&model_pre, fit) {
         let moved = crate::obs_anchor::resolve_for_fit(&mut model_pre, fit).map_err(|e| {
             format!("resolving this model's start and observation anchors from [data]: {e}")
@@ -368,15 +258,8 @@ pub(crate) fn resolve_fit_parameters(
     if let Some(expected) = fit.compiled_digest {
         crate::camdl_store::require_stored_model(&model_pre, expected, "fit", model_path)?;
     }
-    // Keep a copy of the unfiltered model so the startup diagnostic
-    // can show what was declared vs what's active. Cheap clone — the
-    // intervention list is small.
     let model_declared = model_pre.clone();
 
-    // Toggleable interventions default off; events (always_active) stay on
-    // unless explicitly disabled. If neither a scenario nor enable/disable is
-    // set in fit.toml, interventions are cleared. The parameter resolver
-    // below applies this.
     if fit.scenario.is_some()
         && (!fit.enable.is_empty() || !fit.disable.is_empty())
     {
@@ -384,35 +267,14 @@ pub(crate) fn resolve_fit_parameters(
             with `enable`/`disable`. Use one approach.".into());
     }
 
-    // Resolve [fixed] up front (file load + inline overlay, or a scenario
-    // lookup via `from_scenario`), producing the map the resolver takes as
-    // `fit_toml_fixed`.
     let mut fixed_cfg = fit.fixed.clone();
     fixed_cfg.expand_from_scenario(&model_pre, &fit.estimate)?;
     let fixed_resolved: indexmap::IndexMap<String, f64> =
         fixed_cfg.resolve_with_model(&model_pre)?;
 
-    // Seed starts before the resolver, so that a parameter with no model
-    // value but an [estimate] entry carries a starting value past the
-    // resolver's `UnsetRequired` check. The values are seeded into
-    // `model_pre`; the resolver still merges every source.
-    // `seed_estimate_starts` gives the order of fall-backs.
-    let seeded = seed_estimate_starts(
-        &mut model_pre, &fit.estimate, seed, &std::collections::HashSet::new());
-
-    // A fit has no CLI-level --fixed: the [fixed] block becomes
-    // `fit_toml_fixed` and the [estimate] keys become `fit_toml_estimate`.
-    // The resolver applies the source order, the intervention filter,
-    // bounds and finite-value checks.
     let fit_toml_estimate: indexmap::IndexSet<String> =
         fit.estimate.keys().cloned().collect();
     let no_external = crate::external_inputs::ExternalBindings::none();
-    // A fit's window is the observation times, so a scenario's own
-    // `simulate { to }` is refused here rather than dropped silently.
-    // Honouring it would be wrong on this path: the ODE gradient config
-    // reads `simulation.t_end`
-    // (`sim/src/inference/ode_grad.rs`), so a shortened scenario horizon
-    // would truncate integration before the last scored observation.
     crate::util::refuse_scenario_horizon(
         &model_pre, fit.scenario.as_deref(), "fit run",
         "a fit scores at the observation times, so its window comes from \
@@ -436,8 +298,6 @@ pub(crate) fn resolve_fit_parameters(
             external: &no_external,
         },
     ).map_err(|e| e.to_string())?;
-    let mut resolved = resolved;
-    resolved.attribute_seeded_starts(&seeded);
     Ok(FitParameters { model_declared, model_ir_json, resolved })
 }
 
@@ -463,7 +323,6 @@ impl FitRunConfig {
         cooling: f64,
         cooling_target_iters: usize,
         seed: u64,
-        random_starts: bool,
     ) -> Result<Self, String> {
         Self::build_with_reparams(
             fit,
@@ -477,7 +336,6 @@ impl FitRunConfig {
             cooling,
             cooling_target_iters,
             seed,
-            random_starts,
         )
     }
 
@@ -494,42 +352,18 @@ impl FitRunConfig {
         cooling: f64,
         cooling_target_iters: usize,
         seed: u64,
-        random_starts: bool,
     ) -> Result<Self, String> {
-        // The model and its parameter values, through the one seam
-        // `fit run`'s sidecar also reads ([`resolve_fit_parameters`]). The
-        // notices are reported there, once per fit segment, not here — `build`
-        // runs once per cell, and a cell's resolution is the segment's.
         let FitParameters { model_declared, model_ir_json, resolved } =
-            resolve_fit_parameters(fit, seed)?;
+            resolve_fit_parameters(fit)?;
         let model = resolved.model.clone();
 
-        let compiled = CompiledModel::new(model.clone())
+        // Build the parameter layout before compiling the runtime model so
+        // estimated parameters remain unbound during model construction.
+        let layout = build_fit_layout(&model, &resolved, &fit.estimate)?;
+        let compiled = CompiledModel::with_unbound(model.clone(), &layout.unbound_indices())
             .map_err(|e| format!("compile error: {:?}", e))?
             .with_eval_settings(fit.config.eval_settings());
-        let mut base_params = compiled.default_params.clone();
-
-        // `base_params` is the base point every chain-starts rule is drawn
-        // around (`chain_starts::draw_chain_starts`); a sourced rule such as
-        // `from_mle` overwrites the estimated slots per chain, never this.
-        // Every non-estimated slot is the resolver's value, untouched: the
-        // resolver is the one writer of the values a fit runs at, and a
-        // scenario that disagrees with [fixed] was refused before this
-        // (`params_resolver::scenario_fixed_collision`).
-        //
-        // An estimated parameter's slot is its optimiser start, not a value
-        // the fit runs at: `[estimate].start` when given.
-        for (name, spec) in &fit.estimate {
-            if let Some(start) = spec.start {
-                if let Some(&idx) = compiled.param_index.get(name.as_str()) {
-                    base_params[idx] = start;
-                }
-            }
-        }
-        // Build EstimatedParam specs
-        let if2_params: Vec<EstimatedParam> = build_if2_params(
-            &fit.estimate, &model, &compiled, &base_params, random_starts, seed,
-        )?;
+        let if2_params: Vec<EstimatedParam> = layout.structural_estimated_params();
 
         // Load data — one or more observation streams (real-data only;
         // synthetic-data fits route through a generator before this path).
@@ -714,24 +548,13 @@ impl FitRunConfig {
                  I0 = { initial_state = true }".into());
         }
 
-        let param_names: Vec<String> =
-            model.parameters.iter().map(|p| p.name.clone()).collect();
-        let unseeded_base_params: std::collections::HashSet<String> = resolved
-            .params
-            .iter()
-            .filter(|p| matches!(p.source, crate::params_resolver::ValueSource::EstimatePlaceholder))
-            .map(|p| p.name.clone())
-            .collect();
         let step_points = super::steps::conversion_points(&fit.estimate, &model_declared)?;
         let config = FitRunConfig {
             compiled: Arc::new(compiled),
             model,
             model_declared,
             model_ir_json,
-            base_params,
-            unseeded_base_params,
-            param_names,
-            estimated_params: if2_params,
+            layout,
             parameter_plan,
             steps: steps.clone(),
             step_points,
@@ -838,57 +661,66 @@ pub(crate) fn resolve_simplex_groups(
 /// Build EstimatedParam specs from v2 [estimate]. Uses the shared
 /// build_if2_params_from_specs for core logic, then applies the fit-specific
 /// start values and random starts.
-fn build_if2_params(
-    estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
+/// Build a [`ParameterLayout`] from a resolved fit model and `[estimate]`
+/// declarations (sorted by name for deterministic ordering).
+pub(crate) fn build_fit_layout(
     model: &ir::Model,
-    compiled: &CompiledModel,
-    base_params: &[f64],
-    random_starts: bool,
-    seed: u64,
-) -> Result<Vec<EstimatedParam>, String> {
-    // Build ParamSpecs from v2 [estimate]
-    let specs: Vec<ParamSpec> = estimate.iter().map(|(name, est)| {
-        ParamSpec {
-            name: name.clone(),
-            // Passed through as-is: `None` means fit.toml gives no bounds,
-            // and `build_if2_params_from_specs` resolves the box
-            // (`resolve_search_box`).
-            bounds: est.bounds,
-        }
-    }).collect();
+    resolved: &crate::params_resolver::ResolvedParameters,
+    estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
+) -> Result<ParameterLayout, String> {
+    let param_names: Vec<String> = model.parameters.iter().map(|p| p.name.clone()).collect();
+    let index_by_name: HashMap<&str, usize> = model
+        .parameters
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.name.as_str(), i))
+        .collect();
 
-    let mut params = build_if2_params_from_specs(model, compiled, base_params, &specs)?;
-
-    // Sort by name for deterministic ordering. IndexMap preserves
-    // insertion order, but to keep param order stable across configs
-    // that list the same params in different orders (and so resume's
-    // z-value mapping survives) we sort by name.
-    params.sort_by(|a, b| a.name.cmp(&b.name));
-
-    // Fit-specific: apply start values and random starts
-    let mut rng = StatefulRng::new(seed ^ 0xdeadbeef_u64);
-    for p in &mut params {
-        if random_starts {
-            let (lower, upper) = p.bounds();
-            if lower.is_finite() && upper.is_finite() {
-                p.initial = lower + rng.uniform() * (upper - lower);
-            } else {
-                p.initial *= 1.0 + 0.2 * (rng.uniform() - 0.5);
-            }
-        } else if let Some(est) = estimate.get(&p.name) {
-            if let Some(start) = est.start {
-                p.initial = start;
-            }
+    let mut fixed = Vec::new();
+    for (idx, rp) in resolved.params.iter().enumerate() {
+        if !resolved.estimate_set.contains(&rp.name) {
+            let v = rp.bound_value().ok_or_else(|| {
+                format!("internal: fixed parameter '{}' has no bound value", rp.name)
+            })?;
+            fixed.push((idx, v));
         }
     }
 
-    Ok(params)
+    let mut estimated = Vec::with_capacity(estimate.len());
+    for (name, est) in estimate {
+        let ir_param = model
+            .parameters
+            .iter()
+            .find(|p| p.name == *name)
+            .ok_or_else(|| {
+                format!(
+                    "parameter '{name}' not in model{}",
+                    crate::util::constant_hints(model, [name.as_str()])
+                )
+            })?;
+        let idx = *index_by_name
+            .get(name.as_str())
+            .ok_or_else(|| format!("parameter '{name}' not in model"))?;
+        let (lo, hi) = resolve_search_box(name, est.bounds, ir_param)?;
+        let transform = derive_transform_with_bounds(estimated_kind(ir_param)?, (lo, hi))
+            .map_err(|e| format!("estimate.{name}: {e}"))?;
+        estimated.push(EstimatedSpec {
+            name: name.clone(),
+            index: idx,
+            transform,
+            written_start: est.start,
+        });
+    }
+    estimated.sort_by(|a, b| a.name.cmp(&b.name));
+
+    ParameterLayout::new(param_names, fixed, estimated, Vec::new()).map_err(|e| e.to_string())
 }
 
 /// Draw a method's chain starts for a built config: the one step every
 /// runner takes, so the rule, the prior each parameter is drawn from
 /// (fit-toml over model, through `resolve_prior` — the same precedence the
-/// sampler scores against), and the transform-aware builders are wired once.
+/// sampler scores against), `check_params`, and the transform-aware builders
+/// are wired once.
 pub fn draw_chain_starts_for(
     config: &FitRunConfig,
     estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
@@ -896,25 +728,18 @@ pub fn draw_chain_starts_for(
     n_chains: usize,
     seed: u64,
 ) -> Result<super::chain_starts::DrawnStarts, String> {
-    let mut resolved = super::chain_starts::build_resolved_view_for_init(
-        &config.model, &config.base_params, &config.estimated_params,
-    );
-    for rp in &mut resolved.params {
-        if config.unseeded_base_params.contains(&rp.name) {
-            rp.source = crate::params_resolver::ValueSource::EstimatePlaceholder;
-        }
-    }
     let priors: Vec<(String, Prior)> = config
-        .estimated_params
+        .layout
+        .estimated()
         .iter()
         .map(|s| (s.name.clone(), resolve_prior(&s.name, estimate, &config.model).0))
         .collect();
-    let draw_specs = build_start_draw_specs(&config.estimated_params, estimate, &config.model)?;
+    let draw_specs = build_start_draw_specs(config.layout.estimated(), estimate, &config.model)?;
     let ctx = super::chain_starts::StartContext {
-        resolved: &resolved,
-        base_specs: &config.estimated_params,
+        layout: &config.layout,
         draw_specs: &draw_specs,
         priors: &priors,
+        check_model: Some(&config.compiled),
     };
     super::chain_starts::draw_chain_starts(&ctx, starts, n_chains, seed)
         .map_err(|e| format!("starts = {}: {}", starts.rule.spelled(), e))
@@ -928,7 +753,7 @@ pub fn refuse_starts_on_an_end(
     config: &FitRunConfig,
     drawn: &super::chain_starts::DrawnStarts,
 ) -> Result<(), String> {
-    match starts_on_an_end(&config.estimated_params, &drawn.starts) {
+    match starts_on_an_end(config.layout.estimated(), &drawn.starts) {
         Some(err) => Err(err),
         None => Ok(()),
     }
@@ -936,17 +761,8 @@ pub fn refuse_starts_on_an_end(
 
 /// The refusal of starts exactly on a finite end of their domain, or `None`
 /// when there are none.
-///
-/// A value on an end has no finite transformed coordinate (z = ±∞), so a
-/// chain started there would begin far out in the map's tail. A start the
-/// rule draws is redrawn off the ends before it gets here
-/// ([`super::chain_starts::draw_chain_starts`]); what remains is a start
-/// the user gave — the declared start, a `from_mle` / `from_params` point or
-/// a posterior row. The message names each parameter, its bound, the chains
-/// and an interior value to start from instead, and the methods that can
-/// place an estimate on a bound.
 pub fn starts_on_an_end(
-    specs: &[EstimatedParam],
+    specs: &[EstimatedSpec],
     starts: &[super::chain_starts::ChainStart],
 ) -> Option<String> {
     let mut lines = Vec::new();
@@ -980,8 +796,7 @@ pub fn starts_on_an_end(
 fn start_origin(source: &super::chain_starts::InitSource) -> String {
     use super::chain_starts::InitSource;
     match source {
-        InitSource::SeededBase | InitSource::UniformDraw { .. } =>
-            "the declared start: `start` in [estimate], or the model's value".into(),
+        InitSource::WrittenStart => "the written start: `start` in [estimate]".into(),
         InitSource::MlePoint { path } | InitSource::ParamsPoint { path } =>
             format!("from {}", path.display()),
         InitSource::PosteriorRow { row, path } | InitSource::TableRow { row, path } => {
@@ -1021,25 +836,18 @@ pub fn redraw_chain_start_for(
     seed: u64,
     attempt: usize,
 ) -> Result<super::chain_starts::ChainStart, String> {
-    let mut resolved = super::chain_starts::build_resolved_view_for_init(
-        &config.model, &config.base_params, &config.estimated_params,
-    );
-    for rp in &mut resolved.params {
-        if config.unseeded_base_params.contains(&rp.name) {
-            rp.source = crate::params_resolver::ValueSource::EstimatePlaceholder;
-        }
-    }
     let priors: Vec<(String, Prior)> = config
-        .estimated_params
+        .layout
+        .estimated()
         .iter()
         .map(|s| (s.name.clone(), resolve_prior(&s.name, estimate, &config.model).0))
         .collect();
-    let draw_specs = build_start_draw_specs(&config.estimated_params, estimate, &config.model)?;
+    let draw_specs = build_start_draw_specs(config.layout.estimated(), estimate, &config.model)?;
     let ctx = super::chain_starts::StartContext {
-        resolved: &resolved,
-        base_specs: &config.estimated_params,
+        layout: &config.layout,
         draw_specs: &draw_specs,
         priors: &priors,
+        check_model: Some(&config.compiled),
     };
     super::chain_starts::redraw_chain_start(&ctx, starts, n_chains, chain_id, seed, attempt)
         .map_err(|e| format!("starts = {}: redraw for chain {}: {}", starts.rule.spelled(), ChainIndex(chain_id), e))
@@ -1075,10 +883,11 @@ pub fn preflight_spread_starts(
 ) -> Result<super::chain_starts::DrawnStarts, String> {
     use super::chain_starts::{can_redraw, RejectedStart, MAX_START_ATTEMPTS};
     let n_chains = drawn.starts.len();
-    if !can_redraw(&starts.rule, n_chains) {
+    if !can_redraw(&starts.rule) {
         return Ok(drawn);
     }
     let n_particles = config.if2_config.n_particles;
+    let empty_grid = GridPoint::empty();
     // One chain's pre-flight per worker at a time (`chain_fanout`).
     let outcomes: Vec<Result<(Option<super::chain_starts::ChainStart>, Vec<RejectedStart>, bool), String>> =
         super::chain_fanout::run_chains(n_chains, |chain_id| {
@@ -1086,10 +895,13 @@ pub fn preflight_spread_starts(
                 let mut rejected = Vec::new();
                 let mut attempt = 0usize;
                 loop {
-                    let params = current.to_param_vec(&config.estimated_params, &config.base_params);
+                    let params = config
+                        .layout
+                        .instantiate(&current, &empty_grid)
+                        .map_err(|e| format!("chain {}: {e}", ChainIndex(chain_id)))?;
                     let score_seed = crate::util::derive_chain_seed(seed ^ 0x5ca1_ab1e, chain_id)
                         .wrapping_add(attempt as u64);
-                    match run_quick_pfilter_with_dt(config, &params, n_particles, None, score_seed) {
+                    match run_quick_pfilter_with_dt(config, params.as_slice(), n_particles, None, score_seed) {
                         Ok(_) => {
                             let accepted = if attempt > 0 { Some(current) } else { None };
                             return Ok((accepted, rejected, false));
@@ -1133,7 +945,7 @@ pub fn preflight_spread_starts(
                         }
                         // Any other error was raised at this start's values.
                         Err(other) => {
-                            let values: Vec<String> = config.estimated_params.iter()
+                            let values: Vec<String> = config.layout.estimated().iter()
                                 .filter_map(|p| current.values.get(&p.name).map(|v| format!("{}={}", p.name, v)))
                                 .collect();
                             return Err(format!(
@@ -1166,9 +978,9 @@ pub fn record_chain_starts(
     config: &FitRunConfig,
     drawn: &super::chain_starts::DrawnStarts,
 ) {
-    let records = drawn.records(&config.estimated_params);
+    let records = drawn.records(config.layout.estimated());
     if let Err(e) = super::chain_starts::write_chain_starts_tsv(
-        files, &config.estimated_params, &drawn.rule, &records,
+        files, config.layout.estimated(), &drawn.rule, &records,
     ) {
         out.say(format_args!("warning: could not write chain_starts.tsv: {}", e));
     }
@@ -1371,11 +1183,11 @@ fn preflight_transform_row(
 pub fn print_preflight(
     out: &crate::out::Out,
     config: &FitRunConfig,
-    per_chain_params: Option<&[Vec<EstimatedParam>]>,
+    per_chain_params: &[Vec<EstimatedParam>],
     collector: &DiagnosticCollector,
 ) {
-    let (specs, starts_differ) =
-        preflight_specs(&config.estimated_params, per_chain_params);
+    let fallback = config.layout.structural_estimated_params();
+    let (specs, starts_differ) = preflight_specs(&fallback, Some(per_chain_params));
     let rows = config.steps.launch_rows();
     let n_auto = rows.values()
         .filter(|(_, from, _)| *from == super::steps::StepFrom::Default)
@@ -1627,8 +1439,8 @@ pub fn resolve_search_box(
 /// What the caller wants to estimate for one parameter.
 ///
 /// Each command (profile, fit, design) builds a Vec<ParamSpec> from its own
-/// flags or config. The shared `build_if2_params_from_specs` turns
-/// these into Vec<EstimatedParam> — the format the engines consume.
+/// flags or config. The shared `build_estimated_specs_from_specs` turns
+/// these into Vec<EstimatedSpec> without inventing any start values.
 ///
 /// The caller decides what to estimate (the partition); the shared function
 /// decides how (the box and the map onto it). The step is the method's
@@ -1643,6 +1455,8 @@ pub struct ParamSpec {
     /// model's bounds). `None` uses the model's box
     /// ([`resolve_search_box`]).
     pub bounds: Option<(f64, f64)>,
+    /// Explicitly written start from `[estimate.<name>].start`, if any.
+    pub written_start: Option<f64>,
 }
 
 /// Whether IF2's estimate `v` of `spec` is near an end of its domain, and
@@ -1671,20 +1485,12 @@ pub fn near_a_bound(spec: &EstimatedParam, v: f64) -> Option<(f64, &'static str)
 /// (`SimError::is_structural`), so the start was not scored and the error says
 /// nothing about the data; the caller reports it as itself.
 fn best_start_loglik(
-    config: &FitRunConfig, per_chain: Option<&[Vec<EstimatedParam>]>,
+    config: &FitRunConfig, chain_vecs: &[ChainVector],
 ) -> Result<f64, (usize, sim::error::SimError)> {
-    let starts: Vec<&[EstimatedParam]> = match per_chain {
-        Some(pc) if !pc.is_empty() => pc.iter().map(|c| c.as_slice()).collect(),
-        _ => vec![config.estimated_params.as_slice()],
-    };
     let mut best = f64::NEG_INFINITY;
-    for (k, specs) in starts.iter().enumerate() {
-        let mut params = config.base_params.clone();
-        for p in specs.iter() {
-            params[p.index] = p.initial;
-        }
+    for (k, params) in chain_vecs.iter().enumerate() {
         let ll = run_quick_pfilter(
-            config, &params, config.loglik_eval.n_particles, config.seed ^ k as u64,
+            config, params.as_slice(), config.loglik_eval.n_particles, config.seed ^ k as u64,
         ).map_err(|e| (k, e))?;
         best = best.max(ll);
     }
@@ -1703,8 +1509,8 @@ pub struct WrittenStep {
     /// The step in z: IF2's perturbation SD before cooling (the IF2 schedule,
     /// `if2::CoolingSchedule`, leaves `fraction` of it after `target_iters`
     /// iterations). A natural-scale `--rw-sd` is converted to it once at the
-    /// parameter's base value ([`Transform::step_from_natural`]); a
-    /// `[method.perturbation]` SD is already in z;
+    /// parameter's written start or box midpoint ([`super::steps::conversion_point`]);
+    /// a `[method.perturbation]` SD is already in z;
     /// otherwise it is the map's [`Transform::default_if2_step`], or NaN for
     /// `Identity`, which IF2 refuses before it runs
     /// ([`refuse_degenerate_auto_rw_sd`]).
@@ -1713,6 +1519,11 @@ pub struct WrittenStep {
     pub auto: bool,
     /// IF2's timing, from `initial_state`.
     pub at: PerturbAt,
+    /// Natural-scale SD given on the command line (`--rw-sd NAME=SD`), if any.
+    pub natural_sd: Option<f64>,
+    /// The point at which `natural_sd` was converted to `z_sd`, when `natural_sd`
+    /// is `Some`.
+    pub conversion_point: Option<super::steps::Theta0>,
 }
 
 /// A step as `profile` is given it.
@@ -1728,13 +1539,51 @@ pub enum WrittenSd {
 
 impl WrittenStep {
     /// The step of `p` from `sd`, perturbed at `at`.
-    pub fn of(p: &EstimatedParam, sd: WrittenSd, at: PerturbAt) -> WrittenStep {
-        let z_sd = match sd {
-            WrittenSd::Default => p.transform.default_if2_step().unwrap_or(f64::NAN),
-            WrittenSd::Natural(natural) => p.transform.step_from_natural(natural, p.initial),
-            WrittenSd::Z(z) => z,
-        };
-        WrittenStep { z_sd, auto: sd == WrittenSd::Default, at }
+    ///
+    /// A natural-scale `--rw-sd` converts at `p.written_start` when written,
+    /// else the middle of finite bounds (`steps::conversion_point`). With no
+    /// written start and bounds open at one end there is no such point, and
+    /// this returns `Err` naming the remedies.
+    pub fn of(p: &EstimatedSpec, sd: WrittenSd, at: PerturbAt) -> Result<WrittenStep, String> {
+        match sd {
+            WrittenSd::Default => Ok(WrittenStep {
+                z_sd: p.transform.default_if2_step().unwrap_or(f64::NAN),
+                auto: true,
+                at,
+                natural_sd: None,
+                conversion_point: None,
+            }),
+            WrittenSd::Natural(natural) => {
+                let t0 = super::steps::conversion_point(p.written_start, None, &p.transform)
+                    .ok_or_else(|| {
+                        let (lo, hi) = p.bounds();
+                        format!(
+                            "`{name}`: cannot convert natural-scale `--rw-sd {natural}` to the \
+                             search scale because `{name}` has no written `start` and its bounds \
+                             [{lo}, {hi}] are open at one end, so there is no point to take the \
+                             transform slope at.\n  Write `start = ...` under `[estimate.{name}]` \
+                             in the fit config, or give the step on the search scale under \
+                             `[method.perturbation]`.",
+                            name = p.name,
+                        )
+                    })?;
+                let z_sd = p.transform.step_from_natural(natural, t0.value);
+                Ok(WrittenStep {
+                    z_sd,
+                    auto: false,
+                    at,
+                    natural_sd: Some(natural),
+                    conversion_point: Some(t0),
+                })
+            }
+            WrittenSd::Z(z) => Ok(WrittenStep {
+                z_sd: z,
+                auto: false,
+                at,
+                natural_sd: None,
+                conversion_point: None,
+            }),
+        }
     }
 }
 
@@ -1743,7 +1592,7 @@ impl WrittenStep {
 /// every other parameter is perturbed by its own `z_sd` at its `at`. A
 /// `z_sd` that is not a step (NaN, infinite or ≤ 0) is refused.
 pub fn if2_steps(
-    params: &[EstimatedParam],
+    params: &[EstimatedSpec],
     steps: &[WrittenStep],
     groups: &[sim::inference::if2::SimplexGroup],
 ) -> Result<Vec<If2Step>, String> {
@@ -1758,14 +1607,14 @@ pub fn if2_steps(
     }).collect()
 }
 
-/// Build EstimatedParam specs from caller-provided ParamSpecs. Pure
+/// Build [`EstimatedSpec`]s from caller-provided [`ParamSpec`]s. Pure
 /// mechanical work: look up indices, resolve the box, derive the map onto it.
-pub fn build_if2_params_from_specs(
+/// Never invents a start value.
+pub fn build_estimated_specs_from_specs(
     model: &ir::Model,
     compiled: &CompiledModel,
-    base_params: &[f64],
     specs: &[ParamSpec],
-) -> Result<Vec<EstimatedParam>, String> {
+) -> Result<Vec<EstimatedSpec>, String> {
     let mut params = Vec::with_capacity(specs.len());
 
     for spec in specs {
@@ -1782,16 +1631,16 @@ pub fn build_if2_params_from_specs(
         let (lo, hi) = resolve_search_box(&spec.name, spec.bounds, ir_param)?;
 
         // The transform maps onto the resolved (lo, hi), so
-        // `EstimatedParam::bounds()`, which the start samplers read, and the
+        // `EstimatedSpec::bounds()`, which the start samplers read, and the
         // domain IF2 keeps particles inside are the search box.
         let transform = derive_transform_with_bounds(estimated_kind(ir_param)?, (lo, hi))
             .map_err(|e| format!("estimate.{}: {e}", spec.name))?;
 
-        params.push(EstimatedParam {
+        params.push(EstimatedSpec {
             name: spec.name.clone(),
             index: idx,
-            initial: base_params[idx],
             transform,
+            written_start: spec.written_start,
         });
     }
 
@@ -1807,7 +1656,7 @@ pub fn build_if2_params_from_specs(
 /// No scale is invented here; the user names one. `how` is the caller's
 /// spelling of an explicit step.
 pub fn refuse_degenerate_auto_rw_sd(
-    params: &[EstimatedParam],
+    params: &[EstimatedSpec],
     steps: &[WrittenStep],
     how: &str,
 ) -> Result<(), String> {
@@ -2659,7 +2508,8 @@ fn open_parameter_traces_writer(
 fn run_one_chain(
     chain_id: usize,
     config: &FitRunConfig,
-    per_chain_params: Option<&[EstimatedParam]>,
+    chain_vec: &ChainVector,
+    if2_params: &[EstimatedParam],
     task: Option<&crate::out::progress::Task>,
     files: Option<&dyn super::output::RunWriter>,
     // The method's liveness/progress heartbeat, owned by the runner
@@ -2667,7 +2517,6 @@ fn run_one_chain(
     heartbeat: &io::HeartbeatGuard,
 ) -> Result<IF2Result, sim::error::SimError> {
     let chain_seed = crate::util::derive_chain_seed(config.seed, chain_id);
-    let if2_params = per_chain_params.unwrap_or(&config.estimated_params);
 
     let process = config.build_process();
     let obs_model = config.build_obs_model();
@@ -2726,7 +2575,7 @@ fn run_one_chain(
     // streaming trace first so a bailed chain doesn't leave a truncated
     // partial file.
     let result = match run_if2_with_plan(
-        &process, &obs_model, &config.base_params, if2_params,
+        &process, &obs_model, chain_vec.as_slice(), if2_params,
         &config.parameter_plan,
         &config.if2_config, chain_seed,
         Some(&progress_cb),
@@ -2768,7 +2617,8 @@ fn run_one_chain(
 pub fn run_chains_with_per_chain_params(
     out: &crate::out::Out,
     config: &FitRunConfig,
-    per_chain_params: Option<&[Vec<EstimatedParam>]>,
+    chain_vecs: &[ChainVector],
+    per_chain_params: &[Vec<EstimatedParam>],
     preflight_refused: &[(usize, String)],
     collector: &DiagnosticCollector,
     files: Option<&dyn super::output::RunWriter>,
@@ -2778,10 +2628,6 @@ pub fn run_chains_with_per_chain_params(
         config.n_chains, config.if2_config.n_particles, config.if2_config.n_iterations,
         config.if2_config.cooling.fraction, config.if2_config.dt));
 
-    // One `Reporter` hands out a per-chain `Task` rendered as a
-    // coordinated stack. The Reporter honors --progress (Pretty=bars,
-    // Plain=throttled `chain N pos/len ll=…` log lines, None=silent), so the
-    // callback does not branch on mode.
     let reporter = crate::out::progress::Reporter::new();
     let bars: Vec<crate::out::progress::Task> = (0..config.n_chains)
         .map(|chain_id| reporter.task(
@@ -2790,18 +2636,12 @@ pub fn run_chains_with_per_chain_params(
             .recording(out.events(), chain_id))
         .collect();
 
-    // Preflight transform report
     print_preflight(out, config, per_chain_params, collector);
 
-    // At most one chain per worker, so a started chain is never displaced by
-    // another (`chain_fanout`).
     let outcomes: Vec<Result<(usize, IF2Result), (usize, String)>> =
         super::chain_fanout::run_chains(config.n_chains, |chain_id| {
-            let per_chain = per_chain_params.map(|pcp| &pcp[chain_id][..]);
+            let init_specs = &per_chain_params[chain_id][..];
             if let Some((_, reason)) = preflight_refused.iter().find(|(c, _)| *c == chain_id) {
-                let init_specs = per_chain.unwrap_or(&config.estimated_params);
-                // Write the header-only trace file (no rows) so the leaf's
-                // declared file set matches PMMH/PGAS and `If2::outcome_files`.
                 let _ = open_parameter_traces_writer(files, chain_id, init_specs);
                 let params: std::collections::BTreeMap<String, f64> =
                     init_specs.iter()
@@ -2816,35 +2656,16 @@ pub fn run_chains_with_per_chain_params(
                 return Err((chain_id, format!("PF degenerate: {reason}")));
             }
             match run_one_chain(
-                chain_id, config, per_chain, Some(&bars[chain_id]), files, heartbeat,
+                chain_id, config, &chain_vecs[chain_id], init_specs, Some(&bars[chain_id]), files, heartbeat,
             ) {
                 Ok(result) => Ok((chain_id, result)),
-                // A chain whose filter degenerated during the IF2 search is
-                // skipped with a BadInit diagnostic and omitted from the
-                // agreement and winner computations; the other chains
-                // continue, as PMMH's do (`pmmh.rs`), so one chain's
-                // degeneracy does not end a multi-chain fit. The diagnostic
-                // goes to the collector and to stderr.
                 Err(e @ sim::error::SimError::PFDegenerate { .. }) => {
-                    // ESS collapse or every particle dead. The compute-budget
-                    // error, PFIterationBudget, is not caught here: it falls
-                    // through to the `Err(other)` arm below and ends the fit,
-                    // since the same count trips it for every chain.
                     let (reason, label) = match &e {
-                        // Not its `elapsed_s`: the reason lands in `chain_starts.tsv` and
-                        // `diagnostics.json`, whose bytes are the result, not the execution.
                         sim::error::SimError::PFDegenerate { kind, obs_window, .. } =>
                             (format!("{:?} at obs_window={}", kind, obs_window),
                              "PF degenerate"),
                         _ => unreachable!(),
                     };
-                    // Report the start this chain ran from, not the configured
-                    // one. `per_chain` is the same slice `run_one_chain`
-                    // resolved with above, and `.initial` is what `if2.rs`
-                    // seeds each estimated slot from. Under a dispersing starts
-                    // rule `config.base_params` holds a value no chain used,
-                    // and would disagree with `chain_starts.tsv`.
-                    let init_specs = per_chain.unwrap_or(&config.estimated_params);
                     let params: std::collections::BTreeMap<String, f64> =
                         init_specs.iter()
                             .map(|spec| (spec.name.clone(), spec.initial))
@@ -2965,7 +2786,8 @@ pub fn run_chains_with_per_chain_params(
 
     // Compute chain agreement (Â) on the per-iteration param-mean
     // trajectories — independent of clean-eval scoring.
-    let chain_agreement = compute_chain_agreement(&results, &config.estimated_params, config.if2_config.n_iterations);
+    let structural_est = config.layout.structural_estimated_params();
+    let chain_agreement = compute_chain_agreement(&results, &structural_est, config.if2_config.n_iterations);
 
     // Clean-evaluation re-scoring at a high particle count and M
     // replicates. The winner is the argmax over the combined logliks of the
@@ -3007,7 +2829,7 @@ pub fn run_chains_with_per_chain_params(
         // perturbations. Score the starts too: a finite start means the
         // starts can be evaluated and the perturbed swarm's estimates could
         // not.
-        let start_loglik = best_start_loglik(config, per_chain_params).map_err(|(k, e)| format!(
+        let start_loglik = best_start_loglik(config, chain_vecs).map_err(|(k, e)| format!(
             "if2: every chain's final estimate has no finite log-likelihood (best = {best_loglik}), \
              and the particle filter could not run at chain {}'s start with the {} particles of \
              the clean evaluation: {e}. The filter did not score that start, so this says \
@@ -3091,7 +2913,7 @@ pub fn run_chains_with_per_chain_params(
             // agrees with `fit summary`'s gate block.
             out.say(format_args!("\nÂ (IF2 chain agreement), threshold {:.2}:",
                 config.gate.a_thresh));
-            for spec in &config.estimated_params {
+            for spec in config.layout.estimated() {
                 match chain_agreement.get(&spec.name) {
                     Some(&r) if r.is_finite() => {
                         let status = match config.gate.a_band(r) {
@@ -3150,7 +2972,7 @@ pub fn run_chains_with_per_chain_params(
                 n_particles: n_eval_particles,
             });
         }
-        for spec in config.estimated_params.iter() {
+        for spec in structural_est.iter() {
             let v = chain.theta[spec.index];
             if let Some((bound, bound_type)) = near_a_bound(spec, v) {
                 collector.push(DiagnosticKind::ParamNearBound {
@@ -3688,13 +3510,13 @@ impl MethodConvergence {
 pub fn write_chain_outputs(
     files: &dyn super::output::RunWriter,
     results: &[(usize, IF2Result)],
-    if2_params: &[EstimatedParam],
-    all_param_names: &[String],
-    base_params: &[f64],
-    compiled: &CompiledModel,
+    layout: &ParameterLayout,
     loglik_eval: Option<&loglik_eval::LoglikEvalOutcome>,
 ) -> Result<(), String> {
     use std::io::Write;
+    let est_specs = layout.estimated();
+    let fixed_by_name: std::collections::HashMap<&str, f64> =
+        layout.fixed_named().into_iter().collect();
 
     for (chain_id, result) in results {
         let chain = ChainIndex(*chain_id);
@@ -3719,12 +3541,12 @@ pub fn write_chain_outputs(
             let mut f: Vec<u8> = Vec::new();
             writeln!(f, "# {}", crate::version::VERSION_SHORT).unwrap();
             write!(f, "iteration\tloglik\tif2_perturbed_loglik").unwrap();
-            for spec in if2_params { write!(f, "\t{}", spec.name).unwrap(); }
+            for spec in est_specs { write!(f, "\t{}", spec.name).unwrap(); }
             writeln!(f).unwrap();
             for it in &result.iterations {
                 let loglik_str = if it.loglik.is_finite() { format!("{:.2}", it.loglik) } else { "NA".into() };
                 write!(f, "{}\t{}\t{:.2}", it.iteration, loglik_str, it.if2_perturbed_loglik).unwrap();
-                for spec in if2_params { write!(f, "\t{}", it.param_means[spec.index]).unwrap(); } // `{}` round-trips the f64
+                for spec in est_specs { write!(f, "\t{}", it.param_means[spec.index]).unwrap(); } // `{}` round-trips the f64
                 writeln!(f).unwrap();
             }
             files.put(&trace_name, &f)?;
@@ -3754,17 +3576,15 @@ pub fn write_chain_outputs(
         // `[provenance]` table at the bottom — keeping it within the
         // file but out of the flat-key namespace (the params loader
         // rejects non-numeric top-level keys).
-        for name in all_param_names {
-            let value = if let Some(spec) = if2_params.iter().find(|p| p.name == *name) {
+        for name in layout.param_names() {
+            let value = if let Some(spec) = est_specs.iter().find(|p| p.name == *name) {
                 // The clean-eval score's θ for estimated params, as the
                 // run-root final_params.toml writes.
                 chain_score
                     .map(|s| s.theta[spec.index])
                     .unwrap_or_else(|| result.mle[spec.index])
-            } else if let Some(&idx) = compiled.param_index.get(name.as_str()) {
-                base_params[idx]
             } else {
-                0.0
+                *fixed_by_name.get(name.as_str()).unwrap_or(&0.0)
             };
             writeln!(f, "{} = {}", name, format_param_value(value)).unwrap();
         }
@@ -3799,13 +3619,13 @@ fn parameter_traces_file(chain: ChainIndex) -> String {
 pub fn write_clean_eval_tsv(
     files: &dyn super::output::RunWriter,
     outcome: &loglik_eval::LoglikEvalOutcome,
-    if2_params: &[EstimatedParam],
+    est_specs: &[EstimatedSpec],
 ) -> Result<(), String> {
     use std::io::Write;
     let mut f: Vec<u8> = Vec::new();
     writeln!(f, "# {}", crate::version::VERSION_SHORT).unwrap();
     write!(f, "chain\tloglik\tse\treplicate_ess\tn_collapsed\tn_failed\tess_mean\tess_min\tess_min_step\tn_neg_inf_incr").unwrap();
-    for spec in if2_params { write!(f, "\t{}", spec.name).unwrap(); }
+    for spec in est_specs { write!(f, "\t{}", spec.name).unwrap(); }
     writeln!(f).unwrap();
     for s in &outcome.per_chain {
         let ess_min_step_str = s.filter_stats.ess_min_step
@@ -3817,7 +3637,7 @@ pub fn write_clean_eval_tsv(
             rep_ess_str, s.n_collapsed, s.n_failed,
             s.filter_stats.ess_mean, s.filter_stats.ess_min,
             ess_min_step_str, s.filter_stats.n_neg_inf_increments).unwrap();
-        for spec in if2_params {
+        for spec in est_specs {
             write!(f, "\t{}", s.theta[spec.index]).unwrap(); // `{}` round-trips the f64
         }
         writeln!(f).unwrap();
@@ -3831,13 +3651,13 @@ pub fn write_clean_eval_tsv(
 pub fn write_run_root_final_params(
     files: &dyn super::output::RunWriter,
     outcome: &loglik_eval::LoglikEvalOutcome,
-    if2_params: &[EstimatedParam],
-    all_param_names: &[String],
-    base_params: &[f64],
-    compiled: &CompiledModel,
+    layout: &ParameterLayout,
 ) -> Result<(), String> {
     use std::io::Write;
     let s = &outcome.per_chain[outcome.overall_winner_idx];
+    let est_specs = layout.estimated();
+    let fixed_by_name: std::collections::HashMap<&str, f64> =
+        layout.fixed_named().into_iter().collect();
     let mut f: Vec<u8> = Vec::new();
     writeln!(f, "# {}", crate::version::VERSION_SHORT).unwrap();
     writeln!(f, "# winner: chain={}", s.chain_id).unwrap();
@@ -3847,13 +3667,11 @@ pub fn write_run_root_final_params(
     // Top-level keys are parameters only — keeps the file loadable via
     // the standard params loader. Clean-eval metadata lives in the
     // `[provenance]` table at the bottom.
-    for name in all_param_names {
-        let value = if let Some(spec) = if2_params.iter().find(|p| p.name == *name) {
+    for name in layout.param_names() {
+        let value = if let Some(spec) = est_specs.iter().find(|p| p.name == *name) {
             s.theta[spec.index]
-        } else if let Some(&idx) = compiled.param_index.get(name.as_str()) {
-            base_params[idx]
         } else {
-            0.0
+            *fixed_by_name.get(name.as_str()).unwrap_or(&0.0)
         };
         writeln!(f, "{} = {}", name, format_param_value(value)).unwrap();
     }
@@ -3897,23 +3715,17 @@ pub fn write_iteration_trace(files: &dyn super::output::RunWriter, results: &[(u
 /// Collect every parameter value (estimated + fixed) for MLE output.
 pub fn collect_all_params(
     mle: &[f64],
-    if2_params: &[EstimatedParam],
-    model: &ir::Model,
-    base_params: &[f64],
-    compiled: &CompiledModel,
+    layout: &ParameterLayout,
 ) -> std::collections::BTreeMap<String, f64> {
     // BTreeMap, not HashMap: this map is serialized into
     // `fit_state.toml` and the params TOMLs, whose byte layout must be a
     // function of their contents alone.
     let mut params = std::collections::BTreeMap::new();
-    for p in &model.parameters {
-        let idx = compiled.param_index.get(p.name.as_str()).copied().unwrap();
-        let value = if let Some(spec) = if2_params.iter().find(|s| s.name == p.name) {
-            mle[spec.index]
-        } else {
-            base_params[idx]
-        };
-        params.insert(p.name.clone(), value);
+    for (name, val) in layout.fixed_named() {
+        params.insert(name.to_string(), val);
+    }
+    for spec in layout.estimated() {
+        params.insert(spec.name.clone(), mle[spec.index]);
     }
     params
 }
@@ -4126,10 +3938,10 @@ pub fn validate_start_boxes(
 /// (so positive parameters with `lo > 0` draw on the log scale under `lhs` and
 /// `uniform_unconstrained`), while the search itself keeps `base_specs`.
 pub fn build_start_draw_specs(
-    base_specs: &[EstimatedParam],
+    base_specs: &[EstimatedSpec],
     estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
     model: &ir::Model,
-) -> Result<Vec<EstimatedParam>, String> {
+) -> Result<Vec<EstimatedSpec>, String> {
     validate_start_boxes(estimate, model)?;
     let mut out = Vec::with_capacity(base_specs.len());
     for spec in base_specs {
@@ -4141,7 +3953,7 @@ pub fn build_start_draw_specs(
                 .ok_or_else(|| format!("parameter '{}' not in model", spec.name))?;
             let transform = derive_transform_with_bounds(estimated_kind(ir_param)?, (s_lo, s_hi))
                 .map_err(|e| format!("estimate.{}.starts: {e}", spec.name))?;
-            out.push(EstimatedParam { transform, ..spec.clone() });
+            out.push(EstimatedSpec { transform, ..spec.clone() });
         } else {
             out.push(spec.clone());
         }
@@ -4420,12 +4232,20 @@ mod tests {
         let base_params = compiled.default_params.clone();
 
         // beta is estimated, gamma and N0 are fixed
-        let if2_params = vec![EstimatedParam {
-            name: "beta".into(),
-            index: compiled.param_index["beta"],
-            initial: 0.3,
-            transform: Transform::for_domain(0.01, 2.0, true).expect("domain"),
-        }];
+        let layout = ParameterLayout::new(
+            vec!["beta".into(), "gamma".into(), "N0".into()],
+            vec![
+                (compiled.param_index["gamma"], 0.1),
+                (compiled.param_index["N0"], 1000.0),
+            ],
+            vec![EstimatedSpec {
+                name: "beta".into(),
+                index: compiled.param_index["beta"],
+                transform: Transform::for_domain(0.01, 2.0, true).expect("domain"),
+                written_start: Some(0.3),
+            }],
+            vec![],
+        ).unwrap();
 
         // Fake chain result: MLE has beta=0.5
         let mut mle = base_params.clone();
@@ -4441,10 +4261,8 @@ mod tests {
         let dir = std::env::temp_dir().join("camdl_test_chain_output");
         let _ = std::fs::remove_dir_all(&dir);
 
-        let param_names: Vec<String> = vec!["beta".into(), "gamma".into(), "N0".into()];
         write_chain_outputs(
-            &crate::fit::output::DirWriter::new(&dir), &results, &if2_params,
-            &param_names, &base_params, &compiled, None,
+            &crate::fit::output::DirWriter::new(&dir), &results, &layout, None,
         ).unwrap();
 
         // Read back and verify
@@ -4495,9 +4313,10 @@ mod tests {
             overall_winner_idx: 1,
         };
 
-        let mk_param = |name: &str, idx: usize| EstimatedParam {
-            name: name.into(), index: idx, initial: 0.0,
+        let mk_param = |name: &str, idx: usize| EstimatedSpec {
+            name: name.into(), index: idx,
             transform: Transform::Identity,
+            written_start: None,
         };
         let if2_params = vec![mk_param("beta", 0), mk_param("gamma", 1)];
 
@@ -4545,64 +4364,23 @@ mod tests {
             overall_winner_idx: 1,
         };
 
-        use ir::{
-            model::{Compartment, CompartmentKind, InitialConditions, OutputConfig,
-                    OutputSchedule, SimulationConfig},
-            parameter::Parameter,
-        };
-
-        let if2_params = vec![EstimatedParam {
-            name: "beta".into(), index: 0, initial: 0.0,
-            transform: Transform::Identity,
-        }];
-
-        // Minimal compiled stand-in. The writer only reads
-        // `compiled.param_index` for *fixed* params; here every name in
-        // `param_names` is in `if2_params`, so the lookup never fires.
-        // Compartments are required because CompiledModel::new validates
-        // them, but the simulation isn't run.
-        let model = ir::Model {
-            constants: vec![],
-            derived_compartments: vec![],
-            reparameterizations: vec![],
-            ic_grad: Default::default(),
-            name: "t".into(), version: "0.3".into(), time_unit: "days".into(),
-            description: None, origin: None, origin_rata_die: None,
-            compartments: vec![
-                Compartment { name: "S".into(), kind: CompartmentKind::Integer },
-            ],
-            transitions: vec![], noise_processes: vec![], ode_equations: vec![],
-            time_functions: vec![], tables: vec![], interventions: vec![],
-            observations: vec![],
-            bindings: vec![],
-            per_eval_bindings: vec![],
-            parameters: vec![Parameter { name: "beta".into(), value: ir::parameter::ParamValue::Estimated { init: Some(0.0), bounds: Some((0.0, 10.0)), prior: ir::parameter::PriorSpec::Flat }, param_kind: None, param_dim: None }],
-            initial_conditions: InitialConditions::constants({
-                let mut m = HashMap::new(); m.insert("S".into(), 100.0); m
-            }),
-            output: OutputConfig {
-                times: OutputSchedule::AtTimes(vec![0.0, 1.0]),
-                trajectory: true, observations: false,
-            },
-            simulation: SimulationConfig {
-                t_start: 0.0, t_end: 1.0,
-                dt: Some(1.0), rng_seed: Some(42),
-                integrator: Default::default(),
-                t_end_anchor: None, t_start_anchor: None,
-            },
-            presets: vec![], model_structure: None, balance: None, identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
-            lets: Vec::new(),
-        };
-        let compiled = CompiledModel::new(model).unwrap();
+        let layout = ParameterLayout::new(
+            vec!["beta".to_string()],
+            vec![],
+            vec![EstimatedSpec {
+                name: "beta".into(), index: 0,
+                transform: Transform::Identity,
+                written_start: None,
+            }],
+            vec![],
+        ).unwrap();
 
         let dir = std::env::temp_dir().join("camdl_test_run_root_final");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let param_names = vec!["beta".to_string()];
         write_run_root_final_params(
-            &crate::fit::output::DirWriter::new(&dir), &outcome, &if2_params,
-            &param_names, &[0.0], &compiled,
+            &crate::fit::output::DirWriter::new(&dir), &outcome, &layout,
         ).unwrap();
 
         let content = std::fs::read_to_string(dir.join("final_params.toml")).unwrap();
@@ -4646,11 +4424,6 @@ mod tests {
     #[test]
     fn final_params_toml_is_loadable_by_params_loader() {
         use crate::fit::loglik_eval::{ChainScore, LoglikEvalOutcome, FilterStats};
-        use ir::{
-            model::{Compartment, CompartmentKind, InitialConditions, OutputConfig,
-                    OutputSchedule, SimulationConfig},
-            parameter::Parameter,
-        };
 
         let outcome = LoglikEvalOutcome {
             per_chain: vec![
@@ -4661,43 +4434,16 @@ mod tests {
             ],
             overall_winner_idx: 0,
         };
-        let if2_params = vec![EstimatedParam {
-            name: "R0".into(), index: 0, initial: 0.0,
-            transform: Transform::Identity,
-        }];
-        let model = ir::Model {
-            constants: vec![],
-            derived_compartments: vec![],
-            reparameterizations: vec![],
-            ic_grad: Default::default(),
-            name: "t".into(), version: "0.3".into(), time_unit: "days".into(),
-            description: None, origin: None, origin_rata_die: None,
-            compartments: vec![
-                Compartment { name: "S".into(), kind: CompartmentKind::Integer },
-            ],
-            transitions: vec![], noise_processes: vec![], ode_equations: vec![],
-            time_functions: vec![], tables: vec![], interventions: vec![],
-            observations: vec![],
-            bindings: vec![],
-            per_eval_bindings: vec![],
-            parameters: vec![Parameter { name: "R0".into(), value: ir::parameter::ParamValue::Estimated { init: Some(0.0), bounds: Some((1.0, 200.0)), prior: ir::parameter::PriorSpec::Flat }, param_kind: None, param_dim: None }],
-            initial_conditions: InitialConditions::constants({
-                let mut m = HashMap::new(); m.insert("S".into(), 100.0); m
-            }),
-            output: OutputConfig {
-                times: OutputSchedule::AtTimes(vec![0.0, 1.0]),
-                trajectory: true, observations: false,
-            },
-            simulation: SimulationConfig {
-                t_start: 0.0, t_end: 1.0,
-                dt: Some(1.0), rng_seed: Some(42),
-                integrator: Default::default(),
-                t_end_anchor: None, t_start_anchor: None,
-            },
-            presets: vec![], model_structure: None, balance: None, identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
-            lets: Vec::new(),
-        };
-        let compiled = CompiledModel::new(model).unwrap();
+        let layout = ParameterLayout::new(
+            vec!["R0".to_string()],
+            vec![],
+            vec![EstimatedSpec {
+                name: "R0".into(), index: 0,
+                transform: Transform::Identity,
+                written_start: None,
+            }],
+            vec![],
+        ).unwrap();
 
         let dir = std::env::temp_dir().join("camdl_test_final_params_loadable");
         let _ = std::fs::remove_dir_all(&dir);
@@ -4705,8 +4451,7 @@ mod tests {
         let path = dir.join("final_params.toml");
 
         write_run_root_final_params(
-            &crate::fit::output::DirWriter::new(&dir), &outcome, &if2_params,
-            &["R0".to_string()], &[0.0], &compiled,
+            &crate::fit::output::DirWriter::new(&dir), &outcome, &layout,
         ).unwrap();
 
         // The actual contract: load_params_toml must return Ok and
@@ -5094,7 +4839,7 @@ mod tests {
             reparameterizations: Vec::new(),
         };
         let steps = crate::fit::steps::resolve_for(&method, fit, &model)?;
-        FitRunConfig::build(fit, Some(if2), &steps, 1, 100, 1, 0.5, 50, 1, false)
+        FitRunConfig::build(fit, Some(if2), &steps, 1, 100, 1, 0.5, 50, 1)
     }
 
     /// [`ic_free_fixture`]'s problem and its IF2 method, whose
@@ -5171,11 +4916,11 @@ dt = 1.0
         let fit = ic_free_fixture(&dir, false, false);
         let mut with_dt = fit.clone();
         with_dt.model.camdl = ir_path.to_string_lossy().into_owned();
-        let config = FitRunConfig::build(&with_dt, None, &crate::fit::steps::ResolvedSteps::None, 1, 100, 1, 0.5, 50, 1, false)
+        let config = FitRunConfig::build(&with_dt, None, &crate::fit::steps::ResolvedSteps::None, 1, 100, 1, 0.5, 50, 1)
             .expect("builds");
         assert_eq!(config.if2_config.dt, 7.0, "the model's declared step");
         assert_eq!(config.smc_config().dt, 7.0);
-        let config = FitRunConfig::build(&fit, None, &crate::fit::steps::ResolvedSteps::None, 1, 100, 1, 0.5, 50, 1, false).unwrap();
+        let config = FitRunConfig::build(&fit, None, &crate::fit::steps::ResolvedSteps::None, 1, 100, 1, 0.5, 50, 1).unwrap();
         assert_eq!(config.if2_config.dt, 1.0, "no declared step: the config's");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -5189,11 +4934,11 @@ dt = 1.0
         let mut fit = ic_free_fixture(&dir, false, false);
         let (model, _) = crate::util::load_ir(fit.compiled_model().unwrap()).unwrap();
         fit.compiled_digest = Some(crate::camdl_store::model_part_digest(&model));
-        assert!(resolve_fit_parameters(&fit, 1).is_ok(), "the stored compile itself runs");
+        assert!(resolve_fit_parameters(&fit).is_ok(), "the stored compile itself runs");
         let mut other = model.clone();
         other.simulation.dt = Some(other.simulation.dt.unwrap_or(1.0) * 2.0);
         fit.compiled_digest = Some(crate::camdl_store::model_part_digest(&other));
-        let err = match resolve_fit_parameters(&fit, 1) {
+        let err = match resolve_fit_parameters(&fit) {
             Ok(_) => panic!("a model other than the stored compile must be refused"),
             Err(e) => e,
         };
@@ -5215,7 +4960,7 @@ dt = 1.0
     fn ic_free_true_requires_perturb_only_at_t0() {
         let dir = ic_free_test_dir("requires_ivp");
         let fit = ic_free_fixture(&dir, true, false);
-        let err = match FitRunConfig::build(&fit, None, &crate::fit::steps::ResolvedSteps::None, 1, 100, 1, 0.5, 50, 1, false) {
+        let err = match FitRunConfig::build(&fit, None, &crate::fit::steps::ResolvedSteps::None, 1, 100, 1, 0.5, 50, 1) {
             Ok(_)  => panic!("ic_free=true + no perturb_only_at_t0 must error"),
             Err(e) => e,
         };
@@ -5261,11 +5006,11 @@ dt = 1.0
             reparameterizations: Vec::new(),
         };
         let steps = crate::fit::steps::resolve_for(&method, &fit, &model).expect("resolves");
-        let config = FitRunConfig::build(&fit, Some(&pmmh), &steps, 1, 10, 1, 0.5, 50, 1, false)
+        let config = FitRunConfig::build(&fit, Some(&pmmh), &steps, 1, 10, 1, 0.5, 50, 1)
             .expect("builds");
         assert_eq!(config.smc_config().binomial, Btrs, "smc_config() must carry the method's sampler");
         assert_eq!(config.if2_config.binomial, Btrs, "if2_config must carry the method's sampler");
-        let none = FitRunConfig::build(&fit, None, &crate::fit::steps::ResolvedSteps::None, 1, 10, 1, 0.5, 50, 1, false).expect("builds");
+        let none = FitRunConfig::build(&fit, None, &crate::fit::steps::ResolvedSteps::None, 1, 10, 1, 0.5, 50, 1).expect("builds");
         assert_eq!(none.smc_config().binomial, Btpe);
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -5283,7 +5028,7 @@ dt = 1.0
         // loads the data fresh, so it sees this holed series.
         std::fs::write(dir.join("obs.tsv"),
             "time\tweekly_cases\n7\tNA\n14\t2\n21\t3\n28\t4\n35\t5\n").unwrap();
-        let err = match FitRunConfig::build(&fit, None, &crate::fit::steps::ResolvedSteps::None, 1, 100, 1, 0.5, 50, 1, false) {
+        let err = match FitRunConfig::build(&fit, None, &crate::fit::steps::ResolvedSteps::None, 1, 100, 1, 0.5, 50, 1) {
             Ok(_) => panic!("ic_free=true + a missing first observation must error"),
             Err(e) => e,
         };
@@ -5300,7 +5045,7 @@ dt = 1.0
     fn ic_free_default_off_does_not_require_perturb_only_at_t0() {
         let dir = ic_free_test_dir("default_off");
         let fit = ic_free_fixture(&dir, false, false);
-        let config = FitRunConfig::build(&fit, None, &crate::fit::steps::ResolvedSteps::None, 1, 100, 1, 0.5, 50, 1, false)
+        let config = FitRunConfig::build(&fit, None, &crate::fit::steps::ResolvedSteps::None, 1, 100, 1, 0.5, 50, 1)
             .expect("ic_free=false + no perturb_only_at_t0 must build");
         assert!(!config.ic_free);
         assert!(!config.smc_config().skip_first_obs_from_loglik);
@@ -5325,7 +5070,7 @@ dt = 1.0
             other => panic!("the fixture is IF2: {other:?}"),
         };
         let config = build_if2(&fit, &if2).expect("builds");
-        let i0 = config.estimated_params.iter().position(|p| p.name == "I0").expect("I0");
+        let i0 = config.layout.estimated().iter().position(|p| p.name == "I0").expect("I0");
         let If2Step::Single(perturbation) = config.if2_config.steps[i0] else {
             panic!("I0 is in no simplex group: {:?}", config.if2_config.steps[i0])
         };
@@ -5346,7 +5091,7 @@ dt = 1.0
         let dir = ic_free_test_dir("flag_reaches_param");
         let (fit, if2) = ic_free_fit(&dir, false, true);
         let config = build_if2(&fit, &if2).expect("fixture must build");
-        let i0 = config.estimated_params.iter().position(|p| p.name == "I0")
+        let i0 = config.layout.estimated().iter().position(|p| p.name == "I0")
             .expect("I0 is the fixture's only estimated parameter");
         assert!(matches!(config.if2_config.steps[i0], If2Step::Single(p) if p.at == PerturbAt::TimeZeroOnly),
             "`I0 = {{ initial_state = true }}` in [method.perturbation] must set the timing \
@@ -5626,25 +5371,28 @@ dt = 1.0
 
         let config = FitRunConfig::build(
             &fit, None, &crate::fit::steps::ResolvedSteps::None,
-            1, 100, 1, 0.5, 50, 1, false,
+            1, 100, 1, 0.5, 50, 1,
         ).expect("build must succeed without explicit start (gh#34)");
 
-        let beta_idx = config.compiled.param_index.get("beta").copied()
-            .expect("beta present");
-        let beta = config.base_params[beta_idx];
-        assert!(beta > 0.01 && beta < 0.5,
-            "missing-start fallback should draw within bounds (0.01, 0.5) \
-             — got {}", beta);
+        // No implicit start is invented during build: beta is unbound in
+        // `compiled` and carries `written_start: None` in `layout`.
+        let beta_spec = config.layout.estimated().iter()
+            .find(|p| p.name == "beta").expect("beta estimated");
+        assert_eq!(beta_spec.written_start, None);
+        assert!(config.compiled.unbound_params[beta_spec.index],
+            "estimated parameter beta must remain unbound in compiled model");
 
-        // Determinism: rebuilding at the same seed must give the same
-        // base_params[beta] (Transform-aware uniform draw is hashed
-        // from (seed, param_name) — re-runs are reproducible).
-        let config2 = FitRunConfig::build(
-            &fit, None, &crate::fit::steps::ResolvedSteps::None,
-            1, 100, 1, 0.5, 50, 1, false,
-        ).expect("rebuild");
-        assert_eq!(config2.base_params[beta_idx], beta,
-            "fallback draw must be deterministic per (seed, name)");
+        // Drawing under `uniform` produces a deterministic value in (0.01, 0.5).
+        let rs = super::super::chain_starts::ResolvedStarts::bare(
+            super::super::starts::ChainStarts::Spread(super::super::starts::Spread::Uniform),
+        );
+        let d1 = draw_chain_starts_for(&config, &fit.estimate, &rs, 1, 1).expect("draw 1");
+        let d2 = draw_chain_starts_for(&config, &fit.estimate, &rs, 1, 1).expect("draw 2");
+        let beta = d1.starts[0].values["beta"];
+        assert!(beta > 0.01 && beta < 0.5,
+            "drawn start must lie within bounds (0.01, 0.5) — got {}", beta);
+        assert_eq!(d2.starts[0].values["beta"], beta,
+            "drawn start must be deterministic for the same seed");
 
         std::fs::remove_dir_all(&data_dir).ok();
     }
@@ -5702,16 +5450,16 @@ dt = 1.0
     #[test]
     fn fit_bounds_tighten_estimated_param_lower_upper() {
         let (model, compiled) = make_one_param_model("beta", 0.0, 1.0, Some(ir::parameter::ParamKind::Rate));
-        let base_params = compiled.default_params.clone();
         let specs = vec![ParamSpec {
             name: "beta".into(),
             bounds: Some((0.1, 0.5)),  // tightened
+            written_start: None,
         }];
-        let result = build_if2_params_from_specs(&model, &compiled, &base_params, &specs)
+        let result = build_estimated_specs_from_specs(&model, &compiled, &specs)
             .expect("tightened bounds within model bounds is valid");
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].bounds().0, 0.1, "EstimatedParam.lower must reflect fit bounds");
-        assert_eq!(result[0].bounds().1, 0.5, "EstimatedParam.upper must reflect fit bounds");
+        assert_eq!(result[0].bounds().0, 0.1, "EstimatedSpec.lower must reflect fit bounds");
+        assert_eq!(result[0].bounds().1, 0.5, "EstimatedSpec.upper must reflect fit bounds");
     }
 
     #[test]
@@ -5720,12 +5468,12 @@ dt = 1.0
         // didn't track fit bounds, the inference would walk particles out
         // to model bounds even when the user tightened.
         let (model, compiled) = make_one_param_model("beta", 1e-5, 1.0, Some(ir::parameter::ParamKind::Rate));
-        let base_params = compiled.default_params.clone();
         let specs = vec![ParamSpec {
             name: "beta".into(),
             bounds: Some((1e-3, 0.5)),
+            written_start: None,
         }];
-        let result = build_if2_params_from_specs(&model, &compiled, &base_params, &specs)
+        let result = build_estimated_specs_from_specs(&model, &compiled, &specs)
             .expect("ok");
         match &result[0].transform {
             Transform::LogInterval { lo, hi } => {
@@ -5740,12 +5488,12 @@ dt = 1.0
     fn fit_bounds_outside_model_bounds_rejected() {
         // A fit must not loosen physical bounds the model declared.
         let (model, compiled) = make_one_param_model("beta", 0.0, 1.0, Some(ir::parameter::ParamKind::Rate));
-        let base_params = compiled.default_params.clone();
         let specs = vec![ParamSpec {
             name: "beta".into(),
             bounds: Some((-0.5, 2.0)),  // wider than model — must reject
+            written_start: None,
         }];
-        let err = build_if2_params_from_specs(&model, &compiled, &base_params, &specs)
+        let err = build_estimated_specs_from_specs(&model, &compiled, &specs)
             .expect_err("fit bounds outside model bounds must error");
         assert!(err.contains("outside model bounds"),
             "error must mention the bounds violation, got: {}", err);
@@ -5756,12 +5504,12 @@ dt = 1.0
         // Profile / pfilter pass bounds: None — they should keep using
         // the model-declared bounds verbatim.
         let (model, compiled) = make_one_param_model("beta", 0.01, 2.0, Some(ir::parameter::ParamKind::Rate));
-        let base_params = compiled.default_params.clone();
         let specs = vec![ParamSpec {
             name: "beta".into(),
             bounds: None,
+            written_start: None,
         }];
-        let result = build_if2_params_from_specs(&model, &compiled, &base_params, &specs)
+        let result = build_estimated_specs_from_specs(&model, &compiled, &specs)
             .expect("ok");
         assert_eq!(result[0].bounds().0, 0.01);
         assert_eq!(result[0].bounds().1, 2.0);
@@ -5778,15 +5526,14 @@ dt = 1.0
         // directly comparable across bound widths because the midpoint
         // changes with the bounds.)
         let (model, compiled) = make_one_param_model("beta", 1e-6, 1.0, Some(ir::parameter::ParamKind::Rate));
-        let base_params = compiled.default_params.clone();
         let wide = vec![ParamSpec {
-            name: "beta".into(), bounds: None,  // model bounds [1e-6, 1.0]
+            name: "beta".into(), bounds: None, written_start: None, // model bounds [1e-6, 1.0]
         }];
         let tight = vec![ParamSpec {
-            name: "beta".into(), bounds: Some((0.1, 0.5)),
+            name: "beta".into(), bounds: Some((0.1, 0.5)), written_start: None,
         }];
-        let r_wide  = build_if2_params_from_specs(&model, &compiled, &base_params, &wide).unwrap();
-        let r_tight = build_if2_params_from_specs(&model, &compiled, &base_params, &tight).unwrap();
+        let r_wide  = build_estimated_specs_from_specs(&model, &compiled, &wide).unwrap();
+        let r_tight = build_estimated_specs_from_specs(&model, &compiled, &tight).unwrap();
         // Convert each rw_sd back to log-scale by dividing by midpoint.
         let mid_wide  = (1e-6_f64 * 1.0).sqrt();
         let mid_tight = (0.1_f64 * 0.5).sqrt();
@@ -5812,12 +5559,12 @@ dt = 1.0
         // Transform::Identity (which lets IF2 escape the box). It must get
         // the scaled logit, which keeps it inside the search bounds.
         let (model, compiled) = make_one_param_model("tau", 0.0, 55.0, Some(ir::parameter::ParamKind::Real));
-        let base_params = compiled.default_params.clone();
         let specs = vec![ParamSpec {
             name: "tau".into(),
             bounds: Some((0.0, 55.0)),
+            written_start: None,
         }];
-        let result = build_if2_params_from_specs(&model, &compiled, &base_params, &specs)
+        let result = build_estimated_specs_from_specs(&model, &compiled, &specs)
             .expect("ok");
         match &result[0].transform {
             Transform::Interval { lo, hi } => {
@@ -5838,12 +5585,12 @@ dt = 1.0
         // bound fine — it maps the whole [lo, hi] interval regardless of
         // sign — so a bounded `instant` must stay inside, not escape.
         let (model, compiled) = make_one_param_model("tau", -30.0, 30.0, Some(ir::parameter::ParamKind::Instant));
-        let base_params = compiled.default_params.clone();
         let specs = vec![ParamSpec {
             name: "tau".into(),
             bounds: Some((-30.0, 30.0)),
+            written_start: None,
         }];
-        let result = build_if2_params_from_specs(&model, &compiled, &base_params, &specs)
+        let result = build_estimated_specs_from_specs(&model, &compiled, &specs)
             .expect("ok");
         match &result[0].transform {
             Transform::Interval { lo, hi } => {
@@ -5886,7 +5633,7 @@ dt = 1.0
 
     fn spec_for(name: &str, lo: f64, hi: f64) -> ParamSpec {
         ParamSpec {
-            name: name.into(),  bounds: Some((lo, hi)),
+            name: name.into(),  bounds: Some((lo, hi)), written_start: None,
         }
     }
 
@@ -5897,9 +5644,8 @@ dt = 1.0
     fn duration_with_negative_lower_bound_gets_scaled_logit_not_log() {
         let (model, compiled) = make_one_param_model(
             "phi", -120.0, 120.0, Some(ir::parameter::ParamKind::Duration));
-        let base = compiled.default_params.clone();
-        let r = build_if2_params_from_specs(
-            &model, &compiled, &base, &[spec_for("phi", -120.0, 120.0)]).expect("ok");
+        let r = build_estimated_specs_from_specs(
+            &model, &compiled, &[spec_for("phi", -120.0, 120.0)]).expect("ok");
         assert!(matches!(r[0].transform, Transform::Interval { lo, hi } if lo == -120.0 && hi == 120.0),
             "a duration boxed to [-120, 120] must get the scaled logit, got {:?}", r[0].transform);
     }
@@ -5909,9 +5655,8 @@ dt = 1.0
     fn duration_with_nonnegative_box_keeps_log() {
         let (model, compiled) = make_one_param_model(
             "d", 1.0, 30.0, Some(ir::parameter::ParamKind::Duration));
-        let base = compiled.default_params.clone();
-        let r = build_if2_params_from_specs(
-            &model, &compiled, &base, &[spec_for("d", 1.0, 30.0)]).expect("ok");
+        let r = build_estimated_specs_from_specs(
+            &model, &compiled, &[spec_for("d", 1.0, 30.0)]).expect("ok");
         assert_eq!(r[0].transform, Transform::LogInterval { lo: 1.0, hi: 30.0 });
     }
 
@@ -5920,9 +5665,8 @@ dt = 1.0
     #[test]
     fn an_estimated_parameter_without_a_kind_is_refused() {
         let (model, compiled) = make_one_param_model("c", -1.0, 1.0, None);
-        let base = compiled.default_params.clone();
         for spec in [spec_for("c", -1.0, 1.0), spec_for("c", 0.0, 1.0)] {
-            let err = build_if2_params_from_specs(&model, &compiled, &base, &[spec])
+            let err = build_estimated_specs_from_specs(&model, &compiled, &[spec])
                 .expect_err("a kindless parameter must be refused");
             assert!(err.contains("`c`") && err.contains("no kind"), "{err}");
         }
@@ -5956,7 +5700,7 @@ dt = 1.0
 
     fn unbounded_spec(name: &str, bounds: Option<(f64, f64)>) -> ParamSpec {
         ParamSpec {
-            name: name.into(),  bounds,
+            name: name.into(),  bounds, written_start: None,
         }
     }
 
@@ -5985,9 +5729,8 @@ dt = 1.0
     fn undeclared_probability_if2_box_is_finite_and_so_is_its_rw_sd() {
         let (model, compiled) = make_unbounded_param_model(
             "rho", 0.5, ir::parameter::ParamKind::Probability);
-        let base = compiled.default_params.clone();
-        let out = build_if2_params_from_specs(
-            &model, &compiled, &base, &[unbounded_spec("rho", None)]).expect("ok");
+        let out = build_estimated_specs_from_specs(
+            &model, &compiled, &[unbounded_spec("rho", None)]).expect("ok");
         assert_eq!(out[0].bounds(), (0.0, 1.0),
             "the IF2 search box must be the unit interval");
         assert!(matches!(out[0].transform, Transform::Interval { lo, hi } if lo == 0.0 && hi == 1.0),
@@ -6004,9 +5747,8 @@ dt = 1.0
     fn fit_toml_bounds_still_win_over_the_kind_support() {
         let (model, compiled) = make_unbounded_param_model(
             "rho", 0.2, ir::parameter::ParamKind::Probability);
-        let base = compiled.default_params.clone();
-        let out = build_if2_params_from_specs(
-            &model, &compiled, &base, &[unbounded_spec("rho", Some((0.1, 0.4)))]).expect("ok");
+        let out = build_estimated_specs_from_specs(
+            &model, &compiled, &[unbounded_spec("rho", Some((0.1, 0.4)))]).expect("ok");
         assert_eq!(out[0].bounds(), (0.1, 0.4),
             "fit.toml bounds must win over the type's [0, 1]");
         assert!(matches!(out[0].transform, Transform::Interval { lo, hi } if lo == 0.1 && hi == 0.4),
@@ -6021,9 +5763,8 @@ dt = 1.0
         use ir::parameter::ParamKind::*;
         for kind in [Rate, Positive, Count, Duration] {
             let (model, compiled) = make_unbounded_param_model("p", 0.5, kind);
-            let base = compiled.default_params.clone();
-            let out = build_if2_params_from_specs(
-                &model, &compiled, &base, &[unbounded_spec("p", None)]).expect("ok");
+            let out = build_estimated_specs_from_specs(
+                &model, &compiled, &[unbounded_spec("p", None)]).expect("ok");
             assert_eq!(out[0].bounds(), (0.0, f64::INFINITY),
                 "{kind} must keep the [0, ∞) fallback");
             assert_eq!(out[0].transform, Transform::LowerBounded { lo: 0.0 },
@@ -6033,9 +5774,8 @@ dt = 1.0
         }
         for kind in [Real, Instant] {
             let (model, compiled) = make_unbounded_param_model("p", 0.5, kind);
-            let base = compiled.default_params.clone();
-            let out = build_if2_params_from_specs(
-                &model, &compiled, &base, &[unbounded_spec("p", None)]).expect("ok");
+            let out = build_estimated_specs_from_specs(
+                &model, &compiled, &[unbounded_spec("p", None)]).expect("ok");
             assert!(matches!(out[0].transform, Transform::Identity),
                 "{kind} with no finite box must stay None, got {:?}", out[0].transform);
         }
@@ -6198,12 +5938,13 @@ dt = 1.0
     fn the_auto_step_is_the_maps_default_in_z() {
         use ir::parameter::ParamKind::{Rate, Real};
         use sim::inference::types::{IF2_INTERVAL_STEP, IF2_LOG_INTERVAL_STEP};
-        let auto = |lo: f64, hi: f64| -> (Vec<EstimatedParam>, Vec<WrittenStep>) {
+        let auto = |lo: f64, hi: f64| -> (Vec<EstimatedSpec>, Vec<WrittenStep>) {
             let (model, compiled) = make_one_param_model("z", lo, hi, Some(Rate));
-            let base = compiled.default_params.clone();
-            let p = build_if2_params_from_specs(&model, &compiled, &base, &[spec_for("z", lo, hi)])
+            let p = build_estimated_specs_from_specs(&model, &compiled, &[spec_for("z", lo, hi)])
                 .expect("params");
-            let s = p.iter().map(|p| WrittenStep::of(p, WrittenSd::Default, PerturbAt::EveryObservation)).collect();
+            let s = p.iter()
+                .map(|p| WrittenStep::of(p, WrittenSd::Default, PerturbAt::EveryObservation).unwrap())
+                .collect();
             (p, s)
         };
         let (zero_lo, zero_lo_steps) = auto(0.0, 2.0);
@@ -6217,41 +5958,52 @@ dt = 1.0
             refuse_degenerate_auto_rw_sd(&p, &steps, "rw_sd").expect("a log-interval box has an auto step");
         }
         let (model, compiled) = make_unbounded_param_model("r", 0.5, Real);
-        let base = compiled.default_params.clone();
-        let real = build_if2_params_from_specs(&model, &compiled, &base, &[unbounded_spec("r", None)])
+        let real = build_estimated_specs_from_specs(&model, &compiled, &[unbounded_spec("r", None)])
             .expect("params");
-        let real_steps: Vec<WrittenStep> =
-            real.iter().map(|p| WrittenStep::of(p, WrittenSd::Default, PerturbAt::EveryObservation)).collect();
+        let real_steps: Vec<WrittenStep> = real.iter()
+            .map(|p| WrittenStep::of(p, WrittenSd::Default, PerturbAt::EveryObservation).unwrap())
+            .collect();
         assert!(real_steps[0].z_sd.is_nan(), "an unbounded real has no default step");
         let err = refuse_degenerate_auto_rw_sd(&real, &real_steps, "rw_sd").unwrap_err();
         assert!(err.contains("`r`") && err.contains("explicit rw_sd"), "{err}");
     }
 
-    /// `profile --rw-sd`'s natural-scale step is converted once at the
-    /// parameter's start θ₀, here the model's value (lo + hi)/2, and is then
-    /// the same step for every chain. On the interval map dθ/dz there is
-    /// (θ₀ − lo)(hi − θ₀)/(hi − lo), (hi − lo)/4 for [0, 2]; on the
-    /// log-interval map of [0.05, 1] it is θ₀·ln(θ₀/lo)·ln(hi/θ₀)/ln(hi/lo)
-    /// at 0.525, not the geometric middle √0.05.
+    /// `profile --rw-sd`'s natural-scale step is converted once at the written
+    /// `start` when given, else the middle of finite bounds (arithmetic on the
+    /// interval map, geometric on the log-interval map). With no written start
+    /// and bounds open at one end, it is refused.
     #[test]
     fn a_natural_rw_sd_is_converted_once_at_the_start() {
         use ir::parameter::ParamKind::Rate;
-        let built = |lo: f64, hi: f64, rw: f64| {
+        let built = |lo: f64, hi: f64, written_start: Option<f64>, rw: f64| {
             let (model, compiled) = make_one_param_model("z", lo, hi, Some(Rate));
-            let base = compiled.default_params.clone();
-            let p = build_if2_params_from_specs(&model, &compiled, &base, &[spec_for("z", lo, hi)]).expect("params");
-            let s = WrittenStep::of(&p[0], WrittenSd::Natural(rw), PerturbAt::EveryObservation);
+            let spec = ParamSpec { name: "z".into(), bounds: Some((lo, hi)), written_start };
+            let p = build_estimated_specs_from_specs(&model, &compiled, &[spec]).expect("params");
+            let s = WrittenStep::of(&p[0], WrittenSd::Natural(rw), PerturbAt::EveryObservation).unwrap();
             (p, s)
         };
-        let (_, step) = built(0.0, 2.0, 0.1);
+        let (_, step) = built(0.0, 2.0, None, 0.1);
         assert!((step.z_sd - 0.1 / (2.0 / 4.0)).abs() < 1e-12, "interval: {}", step.z_sd);
-        let (p, step) = built(0.05, 1.0, 0.02);
+        assert_eq!(step.conversion_point.unwrap().from, super::super::steps::Theta0From::BoxMidpoint);
+        let (p, step) = built(0.05, 1.0, Some(0.525), 0.02);
         let t0 = 0.525_f64;
         let want = 0.02 / (t0 * (t0 / 0.05).ln() * (1.0 / t0).ln() / (1.0_f64 / 0.05).ln());
         assert!((step.z_sd - want).abs() < 1e-12, "log-interval: {} vs {want}", step.z_sd);
-        assert!((p[0].transform.natural_from_step(step.z_sd, p[0].initial) - 0.02).abs() < 1e-15,
+        assert_eq!(step.conversion_point.unwrap().from, super::super::steps::Theta0From::Start);
+        assert!((p[0].transform.natural_from_step(step.z_sd, t0) - 0.02).abs() < 1e-15,
             "the natural step round-trips");
         assert!(!step.auto);
+        // Log-interval with no written start uses the geometric midpoint.
+        let (p_mid, step_mid) = built(0.05, 1.0, None, 0.02);
+        let mid = (0.05_f64 * 1.0).sqrt();
+        assert_eq!(step_mid.conversion_point.unwrap().from, super::super::steps::Theta0From::BoxMidpoint);
+        assert!((p_mid[0].transform.natural_from_step(step_mid.z_sd, mid) - 0.02).abs() < 1e-15);
+        // Open-ended [0, inf) with no written start is refused.
+        let (model_open, compiled_open) = make_unbounded_param_model("r", 0.5, Rate);
+        let open = build_estimated_specs_from_specs(&model_open, &compiled_open, &[unbounded_spec("r", None)]).unwrap();
+        let err = WrittenStep::of(&open[0], WrittenSd::Natural(0.1), PerturbAt::EveryObservation)
+            .expect_err("open-ended natural --rw-sd with no written start must be refused");
+        assert!(err.contains("`r`") && err.contains("start ="), "{err}");
     }
 
     // ── Cold-cooling Â suppression (gh#45) ───────────────────────────
@@ -7286,7 +7038,7 @@ dt = 1.0
         }
 
         fn build(fit: &Problem) -> Result<FitRunConfig, String> {
-            FitRunConfig::build(fit, None, &crate::fit::steps::ResolvedSteps::None, 1, 100, 1, 0.5, 50, 1, false)
+            FitRunConfig::build(fit, None, &crate::fit::steps::ResolvedSteps::None, 1, 100, 1, 0.5, 50, 1)
         }
 
         #[test]
@@ -7526,15 +7278,15 @@ dt = 1.0
     fn a_start_on_an_end_is_refused_with_an_interior_value_to_use() {
         use super::super::chain_starts::{ChainStart, InitSource};
         let specs = vec![
-            domain_param("rho", Transform::Interval { lo: 0.0, hi: 1.0 }, 0.5),
-            domain_param("kappa", Transform::LowerBounded { lo: 0.0 }, 0.5),
-            domain_param("beta", Transform::LogInterval { lo: 0.05, hi: 0.26 }, 0.1),
+            EstimatedSpec { name: "rho".into(), index: 0, transform: Transform::Interval { lo: 0.0, hi: 1.0 }, written_start: Some(0.5) },
+            EstimatedSpec { name: "kappa".into(), index: 1, transform: Transform::LowerBounded { lo: 0.0 }, written_start: Some(0.5) },
+            EstimatedSpec { name: "beta".into(), index: 2, transform: Transform::LogInterval { lo: 0.05, hi: 0.26 }, written_start: Some(0.1) },
         ];
         let start = |chain_id: usize, rho: f64, kappa: f64, beta: f64| ChainStart {
             chain_id,
             values: [("rho".to_string(), rho), ("kappa".to_string(), kappa),
                      ("beta".to_string(), beta)].into_iter().collect(),
-            source: InitSource::SeededBase,
+            source: InitSource::WrittenStart,
         };
         let err = starts_on_an_end(&specs, &[start(0, 1.0, 0.0, 0.26), start(1, 1.0, 0.3, 0.1)])
             .expect("starts on a bound are refused");
@@ -7672,17 +7424,17 @@ dt = 1.0
         validate_start_boxes(&est, &model).expect("valid start boxes pass");
 
         let base_specs = vec![
-            EstimatedParam {
+            EstimatedSpec {
                 name: "R0".into(),
                 index: 0,
-                initial: 25.0,
                 transform: Transform::LowerBounded { lo: 0.0 },
+                written_start: None,
             },
-            EstimatedParam {
+            EstimatedSpec {
                 name: "sigma".into(),
                 index: 1,
-                initial: 40.0,
                 transform: Transform::LogInterval { lo: 5.0, hi: 2000.0 },
+                written_start: None,
             },
         ];
         let draw_specs = build_start_draw_specs(&base_specs, &est, &model).expect("draw specs build");
@@ -7693,13 +7445,18 @@ dt = 1.0
 
         // Drawing 8 LHS starts succeeds even though R0 has infinite search bounds,
         // and every R0 start lands inside [10, 189].
-        let resolved = super::super::chain_starts::build_resolved_view_for_init(&model, &[25.0, 40.0], &base_specs);
+        let layout = ParameterLayout::new(
+            vec!["R0".into(), "sigma".into()],
+            vec![],
+            base_specs,
+            vec![],
+        ).unwrap();
         let priors = vec![];
         let ctx = super::super::chain_starts::StartContext {
-            resolved: &resolved,
-            base_specs: &base_specs,
+            layout: &layout,
             draw_specs: &draw_specs,
             priors: &priors,
+            check_model: None,
         };
         let rs = super::super::chain_starts::ResolvedStarts {
             rule: super::super::starts::ChainStarts::Spread(super::super::starts::Spread::Lhs),

@@ -27,9 +27,9 @@ use sim::inference::types::EstimatedParam;
 use score::convergence::ChainIndex;
 use sim::rng::StatefulRng;
 
-use crate::params_resolver::ResolvedParameters;
 use crate::util::derive_chain_seed;
 
+use super::layout::{ChainVector, EstimatedSpec, GridPoint, ParameterLayout};
 use super::starts::{ChainStarts, Point, Spread};
 
 /// Per-chain provenance tag. Stored on each [`ChainStart`] and rendered
@@ -42,9 +42,8 @@ use super::starts::{ChainStarts, Point, Spread};
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InitSource {
-    /// All chains at the seeded base param values (`starts = "single"`, or
-    /// a spread rule degraded to the base point at one chain).
-    SeededBase,
+    /// Every chain at the starts `[estimate]` writes (`starts = "single"`).
+    WrittenStart,
     /// Per-chain uniform random draw within parameter bounds
     /// (`starts = "uniform"`).
     UniformDraw { seed: u64 },
@@ -72,7 +71,7 @@ impl InitSource {
     /// Stable string tag for one-line / column-oriented provenance.
     pub fn tag(&self) -> &'static str {
         match self {
-            InitSource::SeededBase      => "seeded_base",
+            InitSource::WrittenStart    => "written_start",
             InitSource::UniformDraw{..} => "uniform_draw",
             InitSource::UnconstrainedDraw{..} => "unconstrained_draw",
             InitSource::LhsCell{..}     => "lhs_cell",
@@ -160,16 +159,17 @@ pub struct DrawnStarts {
     pub skipped: Vec<(usize, String)>,
 }
 
-/// Does a rule admit a fresh draw for one chain? A point rule does not (the
-/// point is the point); the three bounds-based spread rules fall back to the
-/// base point at one chain, so there is nothing new to draw there either.
-pub fn can_redraw(rule: &ChainStarts, n_chains: usize) -> bool {
+/// Does a rule admit a fresh draw for one chain? Point rules and
+/// analyst-ordered `from_table` do not; every drawing spread rule does, at any
+/// chain count.
+pub fn can_redraw(rule: &ChainStarts) -> bool {
     match rule {
         ChainStarts::Point(_) | ChainStarts::Spread(Spread::FromTable { .. }) => false,
         ChainStarts::Spread(Spread::Uniform)
         | ChainStarts::Spread(Spread::Lhs)
-        | ChainStarts::Spread(Spread::UniformUnconstrained) => n_chains >= 2,
-        ChainStarts::Spread(Spread::FromPrior) | ChainStarts::Spread(Spread::FromPosterior { .. }) => true,
+        | ChainStarts::Spread(Spread::UniformUnconstrained)
+        | ChainStarts::Spread(Spread::FromPrior)
+        | ChainStarts::Spread(Spread::FromPosterior { .. }) => true,
     }
 }
 
@@ -178,8 +178,7 @@ pub fn can_redraw(rule: &ChainStarts, n_chains: usize) -> bool {
 /// rule is re-run at a seed derived from `(seed, attempt)` and this chain's
 /// slot is taken, so a redraw is a draw the rule could have made in the
 /// first place — an LHS redraw is a cell of a fresh design, a prior redraw
-/// is another prior draw. Under `uniform` chain 0 is the base point by
-/// definition, so its redraw takes slot 1's draw.
+/// is another prior draw.
 pub fn redraw_chain_start(
     ctx: &StartContext<'_>,
     starts: &ResolvedStarts,
@@ -190,29 +189,11 @@ pub fn redraw_chain_start(
 ) -> Result<ChainStart, InitError> {
     let seed_k = seed ^ (attempt as u64).wrapping_mul(0xa24b_aed4_963e_e407);
     let fresh = draw_chain_starts(ctx, starts, n_chains, seed_k)?;
-    let slot = match starts.rule {
-        ChainStarts::Spread(Spread::Uniform) if chain_id == 0 => 1,
-        _ => chain_id,
-    };
-    let mut cs = fresh.starts.into_iter().nth(slot).ok_or(InitError::Unresolved {
+    let mut cs = fresh.starts.into_iter().nth(chain_id).ok_or(InitError::Unresolved {
         rule: starts.rule.spelled(),
     })?;
     cs.chain_id = chain_id;
     Ok(cs)
-}
-
-impl ChainStart {
-    /// This chain's full parameter vector: `base_params` with each estimated
-    /// slot overwritten by the start.
-    pub fn to_param_vec(&self, base_specs: &[EstimatedParam], base_params: &[f64]) -> Vec<f64> {
-        let mut params = base_params.to_vec();
-        for spec in base_specs {
-            if let Some(v) = self.values.get(&spec.name) {
-                params[spec.index] = *v;
-            }
-        }
-        params
-    }
 }
 
 impl DrawnStarts {
@@ -229,14 +210,20 @@ impl DrawnStarts {
     }
 
     /// Fold a retry's outcome in: `accepted[c]` replaces chain `c`'s start
-    /// when a redraw was taken, `rejected` lists every attempt dropped on the
-    /// way, and `refused` names the chains whose last attempt failed too.
+    /// when a redraw was taken, `rejected` appends every filter-rejected
+    /// attempt (shifting attempt numbers after any `check_params`-rejected
+    /// attempts already recorded), and `refused` names the chains whose last
+    /// attempt failed too.
     pub fn with_retry_outcome(
         mut self,
         accepted: Vec<Option<ChainStart>>,
-        mut rejected: Vec<RejectedStart>,
+        rejected: Vec<RejectedStart>,
         refused: Vec<usize>,
     ) -> Self {
+        let mut prior_counts: HashMap<usize, usize> = HashMap::new();
+        for r in &self.rejected {
+            *prior_counts.entry(r.chain_id).or_insert(0) += 1;
+        }
         for (chain_id, cs) in accepted.into_iter().enumerate() {
             if let Some(cs) = cs {
                 if let Some(slot) = self.starts.get_mut(chain_id) {
@@ -244,8 +231,12 @@ impl DrawnStarts {
                 }
             }
         }
-        rejected.sort_by_key(|r| (r.chain_id, r.attempt));
-        self.rejected = rejected;
+        for mut r in rejected {
+            let offset = prior_counts.get(&r.chain_id).copied().unwrap_or(0);
+            r.attempt += offset;
+            self.rejected.push(r);
+        }
+        self.rejected.sort_by_key(|r| (r.chain_id, r.attempt));
         self.refused = refused;
         self
     }
@@ -255,27 +246,25 @@ impl DrawnStarts {
     pub fn attempts_before(&self, chain_id: usize) -> usize {
         self.rejected.iter().filter(|r| r.chain_id == chain_id).count()
     }
-    /// The starts as per-chain `EstimatedParam` lists, the shape
-    /// `runner::run_chains_with_per_chain_params` and `profile` consume
-    /// ([`Self::to_param_vecs`] flattens it for the other methods). Each
-    /// chain's `EstimatedParam`s start from `base_specs` and have `.initial`
-    /// overwritten from `ChainStart.values` for any name present in the map;
-    /// a name the map lacks keeps `base_specs[i].initial`.
-    pub fn to_estimated_params(&self, base_specs: &[EstimatedParam]) -> Vec<Vec<EstimatedParam>> {
-        self.starts.iter().map(|cs| {
-            base_specs.iter().map(|spec| {
-                let initial = cs.values.get(&spec.name)
-                    .copied()
-                    .unwrap_or(spec.initial);
-                EstimatedParam { initial, ..spec.clone() }
-            }).collect()
-        }).collect()
+
+    /// Per-chain `EstimatedParam` lists via `layout`.
+    pub fn to_estimated_params(&self, layout: &ParameterLayout) -> Result<Vec<Vec<EstimatedParam>>, String> {
+        self.starts
+            .iter()
+            .map(|cs| layout.estimated_params_for(cs).map_err(|e| e.to_string()))
+            .collect()
     }
 
-    /// Per-chain full parameter vectors: `base_params` with each estimated
-    /// slot overwritten by that chain's start.
-    pub fn to_param_vecs(&self, base_specs: &[EstimatedParam], base_params: &[f64]) -> Vec<Vec<f64>> {
-        super::init::chain_starts_to_param_vecs(&self.to_estimated_params(base_specs), base_params)
+    /// Per-chain complete [`ChainVector`]s via `layout` at `point`.
+    pub fn instantiate_all(
+        &self,
+        layout: &ParameterLayout,
+        point: &GridPoint,
+    ) -> Result<Vec<ChainVector>, String> {
+        self.starts
+            .iter()
+            .map(|cs| layout.instantiate(cs, point).map_err(|e| e.to_string()))
+            .collect()
     }
 }
 
@@ -308,11 +297,14 @@ pub enum InitError {
     /// over a parameter whose search box has an infinite end: there is no
     /// interval to draw within. Lists `name [lo, hi]` per parameter.
     NoFiniteBox { params: Vec<String> },
-    /// A rule that puts a chain at the base point (`single`, 1-chain spread,
-    /// or a point source missing a parameter with no finite box) encountered
-    /// unbounded parameter(s) that have no declared `start`, no finite
-    /// `starts`/`bounds`, and no sampleable prior. Lists `name [lo, hi]`.
-    NoBaseStart { params: Vec<String> },
+    /// A rule that requires written `[estimate.<p>] start = X` values
+    /// (`single`, or `from_mle` / `from_params` when the source omits a
+    /// parameter) found one or more parameters without one.
+    MissingWrittenStart { rule: String, params: Vec<String> },
+    /// A chain's realised parameter vector failed `CompiledModel::check_params`
+    /// (e.g. a non-positive Fourier period) under a non-redrawable rule or
+    /// after exhausting `MAX_START_ATTEMPTS` redraws.
+    InvalidParams { chain_id: usize, msg: String },
     /// A sourced rule reached the draw without its source resolved — a
     /// wiring bug ([`resolve_starts`] must run first), never user input.
     Unresolved { rule: String },
@@ -340,16 +332,30 @@ impl std::fmt::Display for InitError {
                  (`starts = [lo, hi]` in [estimate], which does not wall the search) or \
                  bounds (`bounds = [lo, hi]` in [estimate] or `in [lo, hi]` in the model), \
                  or choose a different --starts rule: `from_prior` draws from each parameter's prior, \
-                 `from_table` reads a start-points TSV, `single` starts every chain at the declared starts.",
+                 `from_table` reads a start-points TSV, `single` starts every chain at the written starts.",
                 params.join(", ")),
-            InitError::NoBaseStart { params } => write!(
-                f,
-                "this rule puts a chain at the base point, and these unbounded parameters have \
-                 no base start: {}. Give them a declared `start = X` or a finite start box \
-                 (`starts = [lo, hi]` in [estimate], which does not wall the search), or use a \
-                 sourced start rule such as `starts = {{ from_table = \"starts.tsv\" }}` or \
-                 `starts = {{ from_posterior = \"@handle\" }}`.",
-                params.join(", ")),
+            InitError::MissingWrittenStart { rule, params } => {
+                let first = params.first().map(String::as_str).unwrap_or("p");
+                if rule == "single" {
+                    write!(
+                        f,
+                        "starts = \"single\" begins every chain at the written starts, and these \
+                         parameters have none: {}.\n  Write `start = X` in [estimate.{first}], or \
+                         use a rule that draws each start: `starts = \"uniform_unconstrained\"` or \
+                         `starts = \"from_prior\"`.",
+                        params.join(", ")
+                    )
+                } else {
+                    write!(
+                        f,
+                        "starts = {rule} omits parameter(s) with no written start: {}.\n  \
+                         Write `start = X` in [estimate.{first}], or add them to the source.",
+                        params.join(", ")
+                    )
+                }
+            }
+            InitError::InvalidParams { chain_id, msg } => write!(
+                f, "chain {chain_id}: invalid parameter values at start: {msg}"),
             InitError::Unresolved { rule } => write!(
                 f, "internal: starts rule `{rule}` reached the draw with its source \
                     unresolved (resolve_starts must run first)"),
@@ -578,92 +584,46 @@ pub fn refuse_sampler_as_mle_source(method: &str, handle: &str) -> Result<(), St
 
 // ─── Context and entry point ─────────────────────────────────────────────────
 
-/// What the draw needs beyond the rule: the resolved parameters (names,
-/// bounds, base values, the model), the `EstimatedParam` specs the
-/// transform-aware builders read, and the prior each estimated parameter
-/// resolved to — fit-toml over model, through the same precedence the
-/// sampler scores against — which is the distribution `from_prior` draws.
+/// What the draw needs beyond the rule: the parameter layout (fixed,
+/// estimated, and swept sets), the start-box drawing specs, the resolved
+/// priors (fit-toml over model), and optionally the compiled model for
+/// `check_params` validation when `layout.swept()` is empty (`fit run`).
 pub struct StartContext<'a> {
-    pub resolved: &'a ResolvedParameters,
-    /// Search-domain specs (derived from resolved `bounds`). Used for
-    /// `within_rounding_of_an_end` and `from_prior` box truncation.
-    pub base_specs: &'a [EstimatedParam],
-    /// Start-drawing specs: identical to `base_specs` except any parameter with
-    /// `[estimate.<p>] starts = [lo, hi]` carries its start-box transform. Used
-    /// by box-spreading rules (`lhs`, `uniform`, `uniform_unconstrained`) and
-    /// `from_prior`'s uniform fallback for parameters without a prior.
-    pub draw_specs: &'a [EstimatedParam],
+    pub layout: &'a ParameterLayout,
+    /// Start-drawing specs: identical to `layout.estimated()` except any
+    /// parameter with `[estimate.<p>] starts = [lo, hi]` carries its start-box
+    /// transform. Used by box-spreading rules (`lhs`, `uniform`,
+    /// `uniform_unconstrained`) and `from_prior`'s uniform fallback for
+    /// parameters without a prior.
+    pub draw_specs: &'a [EstimatedSpec],
     pub priors: &'a [(String, Prior)],
+    /// When `Some(compiled)` (and `layout.swept().is_empty()`), each chain's
+    /// instantiated [`ChainVector`] is checked via `CompiledModel::check_params`
+    /// inside [`draw_chain_starts`]. Redrawable rules redraw up to
+    /// [`MAX_START_ATTEMPTS`] times and record rejected attempts; non-redrawable
+    /// rules refuse immediately.
+    pub check_model: Option<&'a sim::CompiledModel>,
 }
 
-/// Build a minimal `ResolvedParameters` view from a fit-runner-style
-/// triple of (model, base_params, estimated_specs), so the runners can draw
-/// through [`draw_chain_starts`] without a full `ParameterInputs`
-/// reconstruction. Provenance from the original resolve is not carried
-/// (every value is tagged `ModelDefault`); only the fields the draw reads —
-/// `model`, `estimate_set`, and per-name `params[i].value` — are populated.
-pub fn build_resolved_view_for_init(
-    model: &ir::Model,
-    base_params: &[f64],
-    estimated_specs: &[EstimatedParam],
-) -> ResolvedParameters {
-    use crate::params_resolver::{
-        FixReason, ParameterRole, ResolvedParameter, ValueSource,
-    };
-    use indexmap::IndexSet;
-    let estimate_set: IndexSet<String> = estimated_specs.iter()
-        .map(|s| s.name.clone()).collect();
-    let mut params: Vec<ResolvedParameter> = Vec::with_capacity(model.parameters.len());
-    for p in &model.parameters {
-        // `base_params` is indexed by compiled-model param index; look
-        // up by name to find the value. A name found in neither falls back
-        // to p.value (the model default).
-        let value = estimated_specs.iter()
-            .find(|s| s.name == p.name)
-            .map(|s| base_params[s.index])
-            .or_else(|| {
-                model.parameters.iter().position(|q| q.name == p.name)
-                    .and_then(|idx| base_params.get(idx).copied())
-            })
-            .or(p.value.resolved_value())
-            .unwrap_or(f64::NAN);
-        let role = if estimate_set.contains(&p.name) {
-            ParameterRole::Estimated
-        } else {
-            ParameterRole::Fixed { reason: FixReason::NotInEstimate }
-        };
-        params.push(ResolvedParameter {
-            name: p.name.clone(),
-            value,
-            source: ValueSource::ModelDefault,
-            role,
-            overrides: Vec::new(),
-        });
-    }
-    ResolvedParameters {
-        params,
-        estimate_set,
-        model: model.clone(),
-        pinned_over_estimate: Vec::new(),
-        context: Default::default(),
-    }
-}
-
-/// Whether the rule drew this chain's start, rather than taking one the user
-/// gave: `uniform`'s chain 0 is the declared start, and the sourced rules
-/// and `single` read theirs.
+/// Whether the rule drew this chain's start rather than reading a user-given
+/// value.
 fn is_drawn(cs: &ChainStart) -> bool {
     match cs.source {
-        InitSource::UniformDraw { .. } => cs.chain_id != 0,
-        InitSource::UnconstrainedDraw { .. } | InitSource::LhsCell { .. } | InitSource::PriorDraw { .. } => true,
-        InitSource::SeededBase | InitSource::PosteriorRow { .. } | InitSource::TableRow { .. }
-        | InitSource::MlePoint { .. } | InitSource::ParamsPoint { .. } => false,
+        InitSource::UniformDraw { .. }
+        | InitSource::UnconstrainedDraw { .. }
+        | InitSource::LhsCell { .. }
+        | InitSource::PriorDraw { .. } => true,
+        InitSource::WrittenStart
+        | InitSource::PosteriorRow { .. }
+        | InitSource::TableRow { .. }
+        | InitSource::MlePoint { .. }
+        | InitSource::ParamsPoint { .. } => false,
     }
 }
 
 /// Whether any estimated value of `cs` is within rounding of an end of its
 /// domain ([`sim::inference::types::Transform::within_rounding_of_an_end`]).
-fn within_rounding_of_an_end(base_specs: &[EstimatedParam], cs: &ChainStart) -> bool {
+fn within_rounding_of_an_end(base_specs: &[EstimatedSpec], cs: &ChainStart) -> bool {
     base_specs.iter().any(|spec| {
         cs.values.get(&spec.name).is_some_and(|&v| spec.transform.within_rounding_of_an_end(v))
     })
@@ -673,18 +633,22 @@ fn within_rounding_of_an_end(base_specs: &[EstimatedParam], cs: &ChainStart) -> 
 /// from [`redraw_chain_start`]'s so the two retries never share a draw.
 const OFF_THE_ENDS_SALT: u64 = 0x5851_f42d_4c95_7f2d;
 
+/// Seed salt for the redraw of a chain whose start failed
+/// `CompiledModel::check_params`, distinct from both [`OFF_THE_ENDS_SALT`] and
+/// [`redraw_chain_start`]'s salt.
+const CHECK_PARAMS_SALT: u64 = 0x9e37_79b9_7f4a_7c15;
+
 /// Draw `n_chains` starts under `starts`.
 ///
-/// The bare spread rules fall back to the base point at one chain (there is
-/// nothing to spread); the sourced rules read every chain from their source
-/// at any chain count. Every rule yields the same shape, so one writer
-/// records the result and one provenance serializer reads it.
-///
-/// A start the rule drew that lands within rounding of a bound, which has no
-/// finite transformed coordinate, is redrawn, up to [`MAX_START_ATTEMPTS`]
-/// times: the chain takes its slot of the rule re-run at a
-/// derived seed. A start the user gave is left as given; the methods that
-/// move in the transformed coordinate refuse it if it is on a bound.
+/// Every rule operates uniformly at any `n_chains >= 1` (no 1-chain base-point
+/// fallback). A drawn start that lands within rounding of a search bound is
+/// redrawn up to [`MAX_START_ATTEMPTS`] times. When `ctx.check_model` is `Some`
+/// (and `ctx.layout.swept()` is empty), each chain's instantiated
+/// [`ChainVector`] is also checked with `CompiledModel::check_params`; under a
+/// redrawable rule, failing draws are recorded in `DrawnStarts::rejected` and
+/// redrawn up to [`MAX_START_ATTEMPTS`] times, while under a non-redrawable
+/// rule (`single`, `from_table`, `from_mle`, `from_params`) a failure is
+/// refused immediately.
 pub fn draw_chain_starts(
     ctx: &StartContext<'_>,
     starts: &ResolvedStarts,
@@ -692,19 +656,73 @@ pub fn draw_chain_starts(
     seed: u64,
 ) -> Result<DrawnStarts, InitError> {
     let mut drawn = draw_chain_starts_once(ctx, starts, n_chains, seed)?;
-    for chain_id in 0..drawn.starts.len() {
+    let base_specs = ctx.layout.estimated();
+
+    let redraw_off_ends = |chain_id: usize, initial: ChainStart, base_seed: u64| -> Result<ChainStart, InitError> {
+        let mut cs = initial;
         for attempt in 1..=MAX_START_ATTEMPTS {
-            let cs = &drawn.starts[chain_id];
-            if !(is_drawn(cs) && within_rounding_of_an_end(ctx.base_specs, cs)) {
+            if !(is_drawn(&cs) && within_rounding_of_an_end(base_specs, &cs)) {
                 break;
             }
-            let seed_k = seed ^ (attempt as u64).wrapping_mul(OFF_THE_ENDS_SALT);
+            let seed_k = base_seed ^ (attempt as u64).wrapping_mul(OFF_THE_ENDS_SALT);
             let fresh = draw_chain_starts_once(ctx, starts, n_chains, seed_k)?;
-            if let Some(cs) = fresh.starts.into_iter().nth(chain_id) {
-                drawn.starts[chain_id] = ChainStart { chain_id, ..cs };
+            if let Some(next_cs) = fresh.starts.into_iter().nth(chain_id) {
+                cs = ChainStart { chain_id, ..next_cs };
             }
         }
+        Ok(cs)
+    };
+
+    for chain_id in 0..drawn.starts.len() {
+        let initial = drawn.starts[chain_id].clone();
+        drawn.starts[chain_id] = redraw_off_ends(chain_id, initial, seed)?;
     }
+
+    if let Some(compiled) = ctx.check_model.filter(|_| ctx.layout.swept().is_empty()) {
+        let redrawable = can_redraw(&starts.rule);
+        let empty_grid = GridPoint::empty();
+        for chain_id in 0..drawn.starts.len() {
+            let mut attempt = 0usize;
+            loop {
+                let cs = &drawn.starts[chain_id];
+                let vec = ctx
+                    .layout
+                    .instantiate(cs, &empty_grid)
+                    .map_err(|e| InitError::InvalidParams { chain_id, msg: e.to_string() })?;
+                match compiled.check_params(vec.as_slice()) {
+                    Ok(()) => break,
+                    Err(err) => {
+                        let reason = err.to_string();
+                        if !redrawable || attempt + 1 >= MAX_START_ATTEMPTS {
+                            return Err(InitError::InvalidParams { chain_id, msg: reason });
+                        }
+                        drawn.rejected.push(RejectedStart {
+                            chain_id,
+                            attempt,
+                            values: cs.values.clone(),
+                            reason,
+                            ess: None,
+                        });
+                        attempt += 1;
+                        let seed_k = seed ^ (attempt as u64).wrapping_mul(CHECK_PARAMS_SALT);
+                        let fresh = draw_chain_starts_once(ctx, starts, n_chains, seed_k)?;
+                        let next_cs = fresh
+                            .starts
+                            .into_iter()
+                            .nth(chain_id)
+                            .ok_or_else(|| InitError::Unresolved { rule: starts.rule.spelled() })?;
+                        drawn.starts[chain_id] = redraw_off_ends(
+                            chain_id,
+                            ChainStart { chain_id, ..next_cs },
+                            seed_k,
+                        )?;
+                    }
+                }
+            }
+        }
+        drawn.rejected.sort_by_key(|r| (r.chain_id, r.attempt));
+    }
+
     Ok(drawn)
 }
 
@@ -725,73 +743,56 @@ fn draw_chain_starts_once(
             .as_ref()
             .ok_or_else(|| InitError::Unresolved { rule: rule.spelled() })
     };
-    if n_chains >= 2
-        && matches!(
-            rule,
-            ChainStarts::Spread(Spread::Uniform | Spread::Lhs | Spread::UniformUnconstrained)
-        )
-    {
+    if matches!(
+        rule,
+        ChainStarts::Spread(Spread::Uniform | Spread::Lhs | Spread::UniformUnconstrained)
+    ) {
         refuse_spread_without_finite_box(ctx.draw_specs)?;
     }
+    let base_specs = ctx.layout.estimated();
     let drawn = match &rule {
         ChainStarts::Point(Point::Declared) => {
-            refuse_unseeded_base(ctx.resolved, ctx.base_specs, None)?;
-            draw_single(ctx.resolved, n_chains)
+            draw_single(base_specs, n_chains)?
         }
         ChainStarts::Spread(Spread::Uniform) => {
-            refuse_unseeded_base(ctx.resolved, ctx.base_specs, None)?;
-            if n_chains < 2 {
-                draw_single(ctx.resolved, n_chains)
-            } else {
-                from_specs(
-                    super::init::build_uniform_chain_starts(ctx.draw_specs, n_chains, seed),
-                    |chain_id| InitSource::UniformDraw { seed: derive_chain_seed(seed, chain_id) },
-                )
-            }
+            from_maps(
+                super::init::build_uniform_chain_starts(ctx.draw_specs, n_chains, seed),
+                |chain_id| InitSource::UniformDraw { seed: derive_chain_seed(seed, chain_id) },
+            )
         }
         ChainStarts::Spread(Spread::Lhs) => {
-            if n_chains < 2 {
-                refuse_unseeded_base(ctx.resolved, ctx.base_specs, None)?;
-                draw_single(ctx.resolved, n_chains)
-            } else {
-                from_specs(
-                    super::init::build_lhs_chain_starts(ctx.draw_specs, n_chains, seed),
-                    |chain_id| InitSource::LhsCell { row: chain_id },
-                )
-            }
+            from_maps(
+                super::init::build_lhs_chain_starts(ctx.draw_specs, n_chains, seed),
+                |chain_id| InitSource::LhsCell { row: chain_id },
+            )
         }
         ChainStarts::Spread(Spread::UniformUnconstrained) => {
-            if n_chains < 2 {
-                refuse_unseeded_base(ctx.resolved, ctx.base_specs, None)?;
-                draw_single(ctx.resolved, n_chains)
-            } else {
-                from_specs(
-                    super::init::build_uniform_unconstrained_chain_starts(
-                        ctx.draw_specs, n_chains, seed,
-                    ),
-                    |chain_id| InitSource::UnconstrainedDraw {
-                        seed: derive_chain_seed(seed, chain_id),
-                    },
-                )
-            }
+            from_maps(
+                super::init::build_uniform_unconstrained_chain_starts(
+                    ctx.draw_specs, n_chains, seed,
+                ),
+                |chain_id| InitSource::UnconstrainedDraw {
+                    seed: derive_chain_seed(seed, chain_id),
+                },
+            )
         }
         ChainStarts::Spread(Spread::FromPrior) => {
-            draw_from_prior(ctx.resolved, ctx.base_specs, ctx.draw_specs, ctx.priors, n_chains, seed)?
+            draw_from_prior(base_specs, ctx.draw_specs, ctx.priors, n_chains, seed)?
         }
         ChainStarts::Spread(Spread::FromPosterior { chains, .. }) => {
             let source = source()?;
-            draw_from_posterior(ctx.resolved, &source.file, &source.text()?, chains.as_ref(), n_chains, seed)?
+            draw_from_posterior(base_specs, &source.file, &source.text()?, chains.as_ref(), n_chains, seed)?
         }
         ChainStarts::Spread(Spread::FromTable { .. }) => {
             let source = source()?;
-            draw_from_table(ctx.resolved, ctx.base_specs, &source.file, &source.text()?, n_chains)?
+            draw_from_table(base_specs, &source.file, &source.text()?, n_chains)?
         }
         ChainStarts::Point(Point::FromMle { .. }) => {
-            draw_from_mle(ctx.resolved, ctx.base_specs, &source()?.file, n_chains)?
+            draw_from_mle(base_specs, &source()?.file, n_chains)?
         }
         ChainStarts::Point(Point::FromParams { .. }) => {
             let source = source()?;
-            draw_from_params(ctx.resolved, ctx.base_specs, &source.file, &source.text()?, n_chains)?
+            draw_from_params(base_specs, &source.file, &source.text()?, n_chains)?
         }
     };
     Ok(DrawnStarts::fresh(drawn, rule))
@@ -799,14 +800,11 @@ fn draw_chain_starts_once(
 
 /// Refuse a box-spreading rule over a parameter with no box to spread in: a
 /// search box with an infinite end, whatever its transform (an unbounded
-/// `real` or `instant` on `(−∞, ∞)`, or a positive kind on `[0, ∞)`). The
-/// rule draws within the box, and there is none to draw within; the builders
-/// would otherwise substitute the declared start scaled by `0.5 + u`, a rule
-/// the user did not ask for.
+/// `real` or `instant` on `(−∞, ∞)`, or a positive kind on `[0, ∞)`).
 fn refuse_spread_without_finite_box(
-    base_specs: &[EstimatedParam],
+    draw_specs: &[EstimatedSpec],
 ) -> Result<(), InitError> {
-    let params: Vec<String> = base_specs
+    let params: Vec<String> = draw_specs
         .iter()
         .filter(|s| !(s.bounds().0.is_finite() && s.bounds().1.is_finite()))
         .map(|s| format!("`{}` [{}, {}]", s.name, s.bounds().0, s.bounds().1))
@@ -818,65 +816,45 @@ fn refuse_spread_without_finite_box(
     }
 }
 
-/// Refuse any estimated parameter whose base value is only a structural
-/// placeholder (`ValueSource::EstimatePlaceholder`) — i.e., an unbounded
-/// parameter with no `start`, no finite `starts`/`bounds`, and no sampleable
-/// prior — whenever a rule would read that base value as a chain start.
-/// When `only_names` is `Some(set)`, restricts the check to those names (used
-/// by `from_mle` / `from_params` when a parameter is absent from the file).
-fn refuse_unseeded_base(
-    resolved: &ResolvedParameters,
-    base_specs: &[EstimatedParam],
-    only_names: Option<&HashSet<&str>>,
-) -> Result<(), InitError> {
-    use crate::params_resolver::ValueSource;
-    let spec_bounds: HashMap<&str, (f64, f64)> =
-        base_specs.iter().map(|s| (s.name.as_str(), s.bounds())).collect();
-    let params: Vec<String> = resolved
-        .params
-        .iter()
-        .filter(|rp| {
-            resolved.estimate_set.contains(&rp.name)
-                && matches!(rp.source, ValueSource::EstimatePlaceholder)
-                && only_names.is_none_or(|set| set.contains(rp.name.as_str()))
-        })
-        .map(|rp| match spec_bounds.get(rp.name.as_str()) {
-            Some(&(lo, hi)) => format!("`{}` [{}, {}]", rp.name, lo, hi),
-            None => format!("`{}`", rp.name),
-        })
-        .collect();
-    if params.is_empty() {
-        Ok(())
-    } else {
-        Err(InitError::NoBaseStart { params })
-    }
-}
-
-/// Lift the builders' `Vec<Vec<EstimatedParam>>` into `ChainStart`s.
-fn from_specs(
-    per_chain: Vec<Vec<EstimatedParam>>,
+/// Lift per-chain value maps into `ChainStart`s.
+fn from_maps(
+    per_chain: Vec<HashMap<String, f64>>,
     source: impl Fn(usize) -> InitSource,
 ) -> Vec<ChainStart> {
     per_chain
         .into_iter()
         .enumerate()
-        .map(|(chain_id, specs)| ChainStart {
+        .map(|(chain_id, values)| ChainStart {
             chain_id,
-            values: specs.iter().map(|s| (s.name.clone(), s.initial)).collect(),
+            values,
             source: source(chain_id),
         })
         .collect()
 }
 
-fn draw_single(resolved: &ResolvedParameters, n_chains: usize) -> Vec<ChainStart> {
-    // Every chain starts at the resolved base values. The values map
-    // is restricted to `estimate_set`.
-    let base = estimate_values_from_resolved(resolved);
-    (0..n_chains).map(|chain_id| ChainStart {
-        chain_id,
-        values: base.clone(),
-        source: InitSource::SeededBase,
-    }).collect()
+fn draw_single(base_specs: &[EstimatedSpec], n_chains: usize) -> Result<Vec<ChainStart>, InitError> {
+    let missing: Vec<String> = base_specs
+        .iter()
+        .filter(|s| s.written_start.is_none())
+        .map(|s| s.name.clone())
+        .collect();
+    if !missing.is_empty() {
+        return Err(InitError::MissingWrittenStart {
+            rule: "single".to_string(),
+            params: missing,
+        });
+    }
+    let base: HashMap<String, f64> = base_specs
+        .iter()
+        .map(|s| (s.name.clone(), s.written_start.expect("checked above")))
+        .collect();
+    Ok((0..n_chains)
+        .map(|chain_id| ChainStart {
+            chain_id,
+            values: base.clone(),
+            source: InitSource::WrittenStart,
+        })
+        .collect())
 }
 
 // ─── Sourced rules ───────────────────────────────────────────────────────────
@@ -896,30 +874,27 @@ fn draw_single(resolved: &ResolvedParameters, n_chains: usize) -> Vec<ChainStart
 /// prior with almost no mass in the box falls back to a uniform draw within
 /// it, with a warning.
 fn draw_from_prior(
-    resolved: &ResolvedParameters,
-    base_specs: &[EstimatedParam],
-    draw_specs: &[EstimatedParam],
+    base_specs: &[EstimatedSpec],
+    draw_specs: &[EstimatedSpec],
     priors: &[(String, Prior)],
     n_chains: usize,
     seed: u64,
 ) -> Result<Vec<ChainStart>, InitError> {
-    let model_bounds = bounds_map_for_estimate(resolved);
     let kept = kept_boxes(base_specs);
     let fallback_boxes = kept_boxes(draw_specs);
     // The box a fall-back uniform draw uses: the parameter's start box
-    // (`[estimate.<p>] starts`) if set, else its search box, else the model's
-    // declared range.
+    // (`[estimate.<p>] starts`) if set, else its search box.
     let box_for = |name: &str| -> Option<(f64, f64)> {
         fallback_boxes
             .get(name)
             .or_else(|| kept.get(name))
-            .or_else(|| model_bounds.get(name))
             .copied()
     };
     let mut no_prior_names: Vec<String> = Vec::new();
     let mut no_prior_no_bounds: Vec<String> = Vec::new();
     let mut priors_by_name: HashMap<String, Prior> = HashMap::new();
-    for name in &resolved.estimate_set {
+    for spec in base_specs {
+        let name = &spec.name;
         let sampleable = priors
             .iter()
             .find(|(n, _)| n == name)
@@ -955,21 +930,20 @@ fn draw_from_prior(
             w = crate::out::paint::warning_tag(),
         ));
     }
-    let base = estimate_values_from_resolved(resolved);
     let mut box_fallbacks: Vec<String> = Vec::new();
     let mut starts: Vec<ChainStart> = Vec::with_capacity(n_chains);
     for chain_id in 0..n_chains {
         let chain_seed = derive_chain_seed(seed, chain_id);
         let mut rng = StatefulRng::new(chain_seed);
-        let mut values = HashMap::with_capacity(resolved.estimate_set.len());
-        for name in &resolved.estimate_set {
+        let mut values = HashMap::with_capacity(base_specs.len());
+        for spec in base_specs {
+            let name = &spec.name;
             let val = if let Some(prior) = priors_by_name.get(name) {
-                let b = base.get(name).copied();
                 match kept.get(name.as_str()) {
-                    None => sample_prior_natural(prior, &mut rng, b),
+                    None => sample_prior_natural(prior, &mut rng, None),
                     Some(&(lo, hi)) => {
                         let drawn = (0..MAX_PRIOR_BOX_REDRAWS)
-                            .map(|_| sample_prior_natural(prior, &mut rng, b))
+                            .map(|_| sample_prior_natural(prior, &mut rng, None))
                             .find(|x| (lo..=hi).contains(x));
                         match drawn {
                             Some(x) => x,
@@ -985,9 +959,7 @@ fn draw_from_prior(
             } else if let Some((lo, hi)) = box_for(name) {
                 lo + rng.uniform() * (hi - lo)
             } else {
-                // Unreachable: NoPriorAndNoBounds would have caught
-                // this above. Keep a defensive base-value fall-back.
-                base.get(name).copied().unwrap_or(0.0)
+                unreachable!("NoPriorAndNoBounds checked above")
             };
             values.insert(name.clone(), val);
         }
@@ -1018,7 +990,7 @@ const MAX_PRIOR_BOX_REDRAWS: usize = 10_000;
 /// The domain each estimated parameter's transform keeps it in. Every
 /// domain is kept, so every parameter is present; an unbounded `real` has
 /// the whole line.
-fn kept_boxes(base_specs: &[EstimatedParam]) -> HashMap<&str, (f64, f64)> {
+fn kept_boxes(base_specs: &[EstimatedSpec]) -> HashMap<&str, (f64, f64)> {
     base_specs.iter().map(|s| (s.name.as_str(), s.bounds())).collect()
 }
 
@@ -1113,7 +1085,7 @@ fn sample_gamma_shape_rate(rng: &mut StatefulRng, shape: f64, rate: f64) -> f64 
 /// TSV table. Refuses missing columns and unparseable or non-finite cells up
 /// front so an error in any row is surfaced regardless of which rows are used.
 fn parse_estimate_tsv_rows<'a>(
-    resolved: &'a ResolvedParameters,
+    base_specs: &'a [EstimatedSpec],
     path: &Path,
     header: &[String],
     rows: &[Vec<String>],
@@ -1124,14 +1096,14 @@ fn parse_estimate_tsv_rows<'a>(
         .enumerate()
         .map(|(i, h)| (h.as_str(), i))
         .collect();
-    let missing: Vec<String> = resolved
-        .estimate_set
+    let missing: Vec<String> = base_specs
         .iter()
+        .map(|s| &s.name)
         .filter(|n| !col_for.contains_key(n.as_str()))
         .cloned()
         .collect();
     if !missing.is_empty() {
-        let expected_cols: Vec<&str> = resolved.estimate_set.iter().map(String::as_str).collect();
+        let expected_cols: Vec<&str> = base_specs.iter().map(|s| s.name.as_str()).collect();
         return Err(InitError::SchemaMismatch {
             path: path.to_path_buf(),
             expected: expected_label,
@@ -1145,7 +1117,7 @@ fn parse_estimate_tsv_rows<'a>(
             ),
         });
     }
-    let names: Vec<&String> = resolved.estimate_set.iter().collect();
+    let names: Vec<&String> = base_specs.iter().map(|s| &s.name).collect();
     let mut parsed: Vec<Vec<f64>> = Vec::with_capacity(rows.len());
     for (r, row) in rows.iter().enumerate() {
         let mut vals = Vec::with_capacity(names.len());
@@ -1177,8 +1149,7 @@ fn parse_estimate_tsv_rows<'a>(
 /// chains, missing columns, non-numeric cells, or values outside a parameter's
 /// resolved bounds.
 fn draw_from_table(
-    resolved: &ResolvedParameters,
-    base_specs: &[EstimatedParam],
+    base_specs: &[EstimatedSpec],
     path: &Path,
     text: &str,
     n_chains: usize,
@@ -1193,7 +1164,7 @@ fn draw_from_table(
         });
     }
     let (names, parsed) =
-        parse_estimate_tsv_rows(resolved, &path, &header, &rows, "start-points TSV")?;
+        parse_estimate_tsv_rows(base_specs, &path, &header, &rows, "start-points TSV")?;
     if parsed.len() < n_chains {
         return Err(InitError::SchemaMismatch {
             path: path.clone(),
@@ -1251,7 +1222,7 @@ fn draw_from_table(
 /// column or an unparseable cell — is an error, not a silent bounds-uniform
 /// fallback.
 fn draw_from_posterior(
-    resolved: &ResolvedParameters,
+    base_specs: &[EstimatedSpec],
     path: &Path,
     text: &str,
     chains: Option<&crate::chain_selection::ChainSelection>,
@@ -1275,7 +1246,7 @@ fn draw_from_posterior(
         Some(subset) => select_chain_rows(&path, &header, &rows, subset)?,
     };
     let (names, parsed) =
-        parse_estimate_tsv_rows(resolved, &path, &header, &rows, "posterior draws TSV")?;
+        parse_estimate_tsv_rows(base_specs, &path, &header, &rows, "posterior draws TSV")?;
     // The literal is grouped to spell its mnemonic, not in equal-width groups.
     #[allow(clippy::unusual_byte_groupings)]
     let mut rng = StatefulRng::new(seed ^ 0xb05_e_05u64);
@@ -1360,11 +1331,10 @@ pub(crate) fn select_chain_rows(
 }
 
 /// `from_mle`: every chain at the point estimate a stored fit's
-/// `fit_state.toml` records in `start_values`. A sampler's leaf is refused
-/// before this runs ([`refuse_sampler_as_mle_source`]).
+/// `fit_state.toml` records in `start_values`. Parameters omitted by the
+/// source must carry a written `[estimate.<p>] start = X`.
 fn draw_from_mle(
-    resolved: &ResolvedParameters,
-    base_specs: &[EstimatedParam],
+    base_specs: &[EstimatedSpec],
     path: &Path,
     n_chains: usize,
 ) -> Result<Vec<ChainStart>, InitError> {
@@ -1381,22 +1351,25 @@ fn draw_from_mle(
         }
     })?;
     let values_in_file: HashMap<String, f64> = state.start_values.into_iter().collect();
-    apply_point_to_all_chains(resolved, base_specs, &path_buf, &values_in_file, n_chains,
-        |path| InitSource::MlePoint { path })
+    apply_point_to_all_chains(
+        base_specs,
+        &path_buf,
+        "from_mle",
+        &values_in_file,
+        n_chains,
+        |path| InitSource::MlePoint { path },
+    )
 }
 
 /// `from_params`: all chains at a hand-written flat params TOML, whose text
-/// is `text`, read from `path`.
+/// is `text`, read from `path`. Parameters omitted by the file must carry a
+/// written `[estimate.<p>] start = X`.
 fn draw_from_params(
-    resolved: &ResolvedParameters,
-    base_specs: &[EstimatedParam],
+    base_specs: &[EstimatedSpec],
     path: &Path,
     text: &str,
     n_chains: usize,
 ) -> Result<Vec<ChainStart>, InitError> {
-    // Reject files that look like fit-output (have `[focal]` or
-    // `[mle]` sections, or a `final_loglik` scalar) — the actionable
-    // hint redirects the user to `from_mle`.
     let path_buf: PathBuf = path.to_path_buf();
     let table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
         InitError::SchemaMismatch {
@@ -1417,106 +1390,104 @@ fn draw_from_params(
                 .into(),
         });
     }
-    // The values come from the params-TOML reader every `--params` consumer
-    // uses, so a fit's own `mle_params.toml` reads here as it does there: its
-    // `[provenance]` table is fit metadata, not parameters, and is skipped.
     let values_in_file = crate::util::parse_params_text(&path.to_string_lossy(), text)
         .map_err(|msg| InitError::SchemaMismatch {
             path: path_buf.clone(),
             expected: "flat params TOML (top-level keys = parameter names)",
             msg,
         })?;
-    apply_point_to_all_chains(resolved, base_specs, &path_buf, &values_in_file, n_chains,
-        |path| InitSource::ParamsPoint { path })
+    apply_point_to_all_chains(
+        base_specs,
+        &path_buf,
+        "from_params",
+        &values_in_file,
+        n_chains,
+        |path| InitSource::ParamsPoint { path },
+    )
 }
 
 fn apply_point_to_all_chains<F>(
-    resolved: &ResolvedParameters,
-    base_specs: &[EstimatedParam],
+    base_specs: &[EstimatedSpec],
     path: &Path,
+    rule_label: &str,
     values_in_file: &HashMap<String, f64>,
     n_chains: usize,
     make_source: F,
 ) -> Result<Vec<ChainStart>, InitError>
-where F: Fn(PathBuf) -> InitSource,
+where
+    F: Fn(PathBuf) -> InitSource,
 {
-    let bounds_map = bounds_map_for_estimate(resolved);
-    let base = estimate_values_from_resolved(resolved);
-    let needed: HashSet<&str> = resolved.estimate_set.iter()
-        .map(|s| s.as_str()).collect();
-    let missing: Vec<String> = needed.iter()
-        .filter(|n| !values_in_file.contains_key(**n))
-        .map(|s| (*s).to_string())
-        .collect();
-    let missing_unbounded: HashSet<&str> = missing
-        .iter()
-        .filter(|n| {
-            !bounds_map
-                .get(n.as_str())
-                .is_some_and(|&(lo, hi)| lo.is_finite() && hi.is_finite())
-        })
-        .map(|s| s.as_str())
-        .collect();
-    if !missing_unbounded.is_empty() {
-        refuse_unseeded_base(resolved, base_specs, Some(&missing_unbounded))?;
+    let mut missing: Vec<String> = Vec::new();
+    let mut point = HashMap::with_capacity(base_specs.len());
+    for spec in base_specs {
+        if let Some(&v) = values_in_file.get(&spec.name) {
+            point.insert(spec.name.clone(), v);
+        } else if let Some(v) = spec.written_start {
+            point.insert(spec.name.clone(), v);
+        } else {
+            missing.push(spec.name.clone());
+        }
     }
     if !missing.is_empty() {
-        crate::out::detached().say(format_args!(
-            "{w} starts source `{}` is missing \
-             parameter(s): {}. Falling back to bounds-uniform for \
-             those parameter(s).",
-            path.display(), missing.join(", "), w = crate::out::paint::warning_tag()));
+        return Err(InitError::MissingWrittenStart {
+            rule: format!("{rule_label} ({})", path.display()),
+            params: missing,
+        });
     }
-    let path_buf: PathBuf = path.to_path_buf();
-    // Build the per-chain values once — all chains share the point;
-    // the per-chain RNG only fires for the bounds-uniform fall-back
-    // on missing names, and we want that draw to vary across chains.
-    let starts: Vec<ChainStart> = (0..n_chains).map(|chain_id| {
-        let mut values = HashMap::with_capacity(resolved.estimate_set.len());
-        let mut rng = StatefulRng::new(
-            derive_chain_seed(0xfa11_bac0u64, chain_id));
-        for name in &resolved.estimate_set {
-            let val = match values_in_file.get(name) {
-                Some(&v) => v,
-                None => match bounds_map.get(name) {
-                    Some(&(lo, hi)) if lo.is_finite() && hi.is_finite() =>
-                        lo + rng.uniform() * (hi - lo),
-                    _ => base.get(name).copied().unwrap_or(0.0),
-                },
-            };
-            values.insert(name.clone(), val);
-        }
-        ChainStart {
+    let path_buf = path.to_path_buf();
+    Ok((0..n_chains)
+        .map(|chain_id| ChainStart {
             chain_id,
-            values,
+            values: point.clone(),
             source: make_source(path_buf.clone()),
+        })
+        .collect())
+}
+
+/// Which `[estimate.<p>] start` entries are unused by `starts`:
+/// - `single`: none (all written starts are read).
+/// - every `Spread` rule (`uniform`, `lhs`, `uniform_unconstrained`,
+///   `from_prior`, `from_table`, `from_posterior`): every parameter with a
+///   written `start`.
+/// - `from_mle` / `from_params`: every parameter with a written `start` that
+///   the source file already supplies (parameters omitted from the source use
+///   their written `start` and are not listed).
+pub fn unused_written_starts(
+    estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
+    starts: &ResolvedStarts,
+) -> Vec<String> {
+    let written: Vec<String> = estimate
+        .iter()
+        .filter(|(_, s)| s.start.is_some())
+        .map(|(n, _)| n.clone())
+        .collect();
+    if written.is_empty() {
+        return Vec::new();
+    }
+    match &starts.rule {
+        ChainStarts::Point(Point::Declared) => Vec::new(),
+        ChainStarts::Spread(_) => written,
+        ChainStarts::Point(Point::FromMle { .. }) => {
+            let Some(src) = &starts.source else { return Vec::new(); };
+            let dir = src.file.parent().map(Path::to_path_buf).unwrap_or_default();
+            let Ok(state) = super::state::FitState::load_input(&dir.to_string_lossy()) else {
+                return Vec::new();
+            };
+            let present: HashSet<&str> = state.start_values.keys().map(String::as_str).collect();
+            written.into_iter().filter(|n| present.contains(n.as_str())).collect()
         }
-    }).collect();
-    Ok(starts)
+        ChainStarts::Point(Point::FromParams { .. }) => {
+            let Some(src) = &starts.source else { return Vec::new(); };
+            let Ok(text) = src.text() else { return Vec::new(); };
+            let Ok(vals) = crate::util::parse_params_text(&src.file.to_string_lossy(), &text) else {
+                return Vec::new();
+            };
+            written.into_iter().filter(|n| vals.contains_key(n)).collect()
+        }
+    }
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
-
-/// Bounds map restricted to `estimate_set`. Missing bounds → omitted.
-///
-/// Reads the same search box the transform clamps to
-/// (`params_resolver::resolved_bounds`), so a `probability` that declared no
-/// `in [lo, hi]` has `[0, 1]` here and is not omitted.
-fn bounds_map_for_estimate(resolved: &ResolvedParameters) -> HashMap<String, (f64, f64)> {
-    resolved.model.parameters.iter()
-        .filter(|p| resolved.estimate_set.contains(&p.name))
-        .filter_map(|p| crate::params_resolver::resolved_bounds(p).map(|b| (p.name.clone(), b)))
-        .collect()
-}
-
-/// Resolved base-value map restricted to `estimate_set`. Built from
-/// `resolved.params` so the per-parameter `value` is always present.
-fn estimate_values_from_resolved(resolved: &ResolvedParameters) -> HashMap<String, f64> {
-    resolved.params.iter()
-        .filter(|p| resolved.estimate_set.contains(&p.name))
-        .map(|p| (p.name.clone(), p.value))
-        .collect()
-}
 
 /// A posterior draws TSV's header and rows, for the chain-subset gate
 /// ([`super::gating::check_subset_converged`]) — the same reader the starts
@@ -1583,10 +1554,9 @@ impl DrawnStarts {
     /// The rows the writer records, in (chain, attempt) order and
     /// `base_specs` order within a row: every rejected attempt, then the
     /// chain's final start as `accepted`, `refused` or `skipped`.
-    pub fn records(&self, base_specs: &[EstimatedParam]) -> Vec<ChainStartRecord> {
-        let per_chain = self.to_estimated_params(base_specs);
+    pub fn records(&self, base_specs: &[EstimatedSpec]) -> Vec<ChainStartRecord> {
         let mut rows = Vec::new();
-        for (chain_id, specs) in per_chain.iter().enumerate() {
+        for (chain_id, cs) in self.starts.iter().enumerate() {
             for r in self.rejected.iter().filter(|r| r.chain_id == chain_id) {
                 rows.push(ChainStartRecord {
                     chain_id: ChainIndex(chain_id),
@@ -1595,7 +1565,7 @@ impl DrawnStarts {
                     source: source_label(&self.rule, ChainIndex(chain_id)),
                     values: base_specs
                         .iter()
-                        .map(|s| r.values.get(&s.name).copied().unwrap_or(s.initial))
+                        .map(|s| r.values.get(&s.name).copied().unwrap_or(f64::NAN))
                         .collect(),
                     ess: r.ess,
                     reason: r.reason.clone(),
@@ -1613,7 +1583,10 @@ impl DrawnStarts {
                 attempt: self.attempts_before(chain_id),
                 status,
                 source: source_label(&self.rule, ChainIndex(chain_id)),
-                values: specs.iter().map(|s| s.initial).collect(),
+                values: base_specs
+                    .iter()
+                    .map(|s| cs.values.get(&s.name).copied().unwrap_or(f64::NAN))
+                    .collect(),
                 ess: None,
                 reason,
             });
@@ -1658,7 +1631,7 @@ pub fn source_label(rule: &ChainStarts, chain: ChainIndex) -> String {
 /// start with no arithmetic.
 pub fn write_chain_starts_tsv(
     files: &dyn crate::fit::output::RunWriter,
-    base: &[EstimatedParam],
+    base: &[EstimatedSpec],
     rule: &ChainStarts,
     records: &[ChainStartRecord],
 ) -> Result<(), String> {
@@ -1732,10 +1705,7 @@ fn format_float_for_tsv(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::params_resolver::{ParameterRole, ResolvedParameter, ValueSource};
     use sim::inference::types::Transform;
-
-    use indexmap::IndexSet;
 
     fn mk_param(name: &str, value: f64, prior: Option<ir::parameter::PriorDist>,
                 bounds: Option<(f64, f64)>) -> ir::parameter::Parameter {
@@ -1762,107 +1732,58 @@ mod tests {
         }
     }
 
-    fn mk_resolved(parameters: Vec<ir::parameter::Parameter>,
-                   estimate: &[&str]) -> ResolvedParameters {
-        let estimate_set: IndexSet<String> = estimate.iter()
-            .map(|s| s.to_string()).collect();
-        let params: Vec<ResolvedParameter> = parameters.iter().map(|p| {
-            ResolvedParameter {
-                name: p.name.clone(),
-                value: p.value.resolved_value().unwrap(),
-                source: ValueSource::ModelDefault,
-                role: if estimate_set.contains(&p.name) {
-                    ParameterRole::Estimated
-                } else {
-                    ParameterRole::Fixed {
-                        reason: crate::params_resolver::FixReason::NotInEstimate,
-                    }
-                },
-                overrides: Vec::new(),
+    struct TestFixture {
+        layout: ParameterLayout,
+        priors: Vec<(String, Prior)>,
+    }
+
+    /// A layout over `parameters` with `estimate` estimated. Each estimated
+    /// parameter's value in `parameters` is taken as its written start.
+    fn mk_resolved(
+        parameters: Vec<ir::parameter::Parameter>,
+        estimate: &[&str],
+    ) -> TestFixture {
+        let estimate_set: HashSet<&str> = estimate.iter().copied().collect();
+        let param_names: Vec<String> = parameters.iter().map(|p| p.name.clone()).collect();
+        let mut fixed = Vec::new();
+        let mut est_specs = Vec::new();
+        let mut priors = Vec::new();
+        for (i, p) in parameters.iter().enumerate() {
+            if estimate_set.contains(p.name.as_str()) {
+                let (lower, upper) = crate::params_resolver::resolved_bounds(p)
+                    .unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+                let transform = Transform::for_domain(lower, upper, false).expect("domain");
+                est_specs.push(EstimatedSpec {
+                    name: p.name.clone(),
+                    index: i,
+                    transform,
+                    written_start: p.value.resolved_value(),
+                });
+                let prior = match p.prior_dist() {
+                    Some(pd) => Prior::from_ir(pd),
+                    None => Prior::Fixed(Density::Flat),
+                };
+                priors.push((p.name.clone(), prior));
+            } else {
+                fixed.push((i, p.value.resolved_value().unwrap_or(0.0)));
             }
-        }).collect();
-        let model = ir::Model {
-            constants: vec![],
-            derived_compartments: vec![],
-            reparameterizations: vec![],
-            ic_grad: Default::default(),
-            name: "test".into(),
-            version: "0.3".into(),
-            time_unit: "days".into(),
-            description: None,
-            origin: None,
-            origin_rata_die: None,
-            compartments: vec![],
-            transitions: vec![],
-            noise_processes: vec![],
-            ode_equations: vec![],
-            time_functions: vec![],
-            tables: vec![],
-            interventions: vec![],
-            observations: vec![],
-            bindings: vec![],
-            per_eval_bindings: vec![],
-            parameters,
-            initial_conditions: ir::model::InitialConditions::default(),
-            output: ir::model::OutputConfig {
-                times: ir::model::OutputSchedule::AtTimes(vec![]),
-                trajectory: true,
-                observations: false,
-            },
-            simulation: ir::model::SimulationConfig {
-                t_start: 0.0, t_end: 1.0,
-                dt: None, rng_seed: None,
-                integrator: Default::default(),
-                t_end_anchor: None, t_start_anchor: None,
-            },
-            presets: vec![],
-            model_structure: None,
-            balance: None,
-            identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
-            lets: Vec::new(),
-        };
-        ResolvedParameters {
-            params, estimate_set, model, pinned_over_estimate: vec![], context: Default::default(),
         }
-    }
-
-    /// `EstimatedParam` specs for the resolved view's estimate set, with the
-    /// bounds the model declares, as the (non-log) map onto them.
-    fn specs_for(resolved: &ResolvedParameters) -> Vec<EstimatedParam> {
-        resolved.estimate_set.iter().enumerate().map(|(i, name)| {
-            let p = resolved.model.parameters.iter().find(|p| &p.name == name).unwrap();
-            let (lower, upper) = crate::params_resolver::resolved_bounds(p)
-                .unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
-            EstimatedParam {
-                name: name.clone(),
-                index: i,
-                initial: p.value.resolved_value().unwrap(),
-                transform: Transform::for_domain(lower, upper, false).expect("domain"),
-            }
-        }).collect()
-    }
-
-    /// The priors the model declares, resolved the way the runner does.
-    fn priors_for(resolved: &ResolvedParameters) -> Vec<(String, Prior)> {
-        resolved.estimate_set.iter().map(|name| {
-            let p = resolved.model.parameters.iter().find(|p| &p.name == name).unwrap();
-            let prior = match p.prior_dist() {
-                Some(pd) => Prior::from_ir(pd),
-                None => Prior::Fixed(Density::Flat),
-            };
-            (name.clone(), prior)
-        }).collect()
+        let layout = ParameterLayout::new(param_names, fixed, est_specs, Vec::new()).unwrap();
+        TestFixture { layout, priors }
     }
 
     fn draw(
-        resolved: &ResolvedParameters,
+        fx: &TestFixture,
         starts: &ResolvedStarts,
         n_chains: usize,
         seed: u64,
     ) -> Result<DrawnStarts, InitError> {
-        let base_specs = specs_for(resolved);
-        let priors = priors_for(resolved);
-        let ctx = StartContext { resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
+        let ctx = StartContext {
+            layout: &fx.layout,
+            draw_specs: fx.layout.estimated(),
+            priors: &fx.priors,
+            check_model: None,
+        };
         draw_chain_starts(&ctx, starts, n_chains, seed)
     }
 
@@ -2078,26 +1999,25 @@ mod tests {
 
     // ─── The bounded retry ───────────────────────────────────────────────
 
-    /// A point rule has nothing to redraw; the bounds-based spread rules fall
-    /// back to the base point at one chain, so there is nothing new there
-    /// either; every other spread rule admits a fresh draw.
+    /// A point rule or `from_table` never redraws; every drawing spread rule
+    /// admits a fresh draw at any chain count.
     #[test]
-    fn can_redraw_is_a_property_of_the_rule_and_the_chain_count() {
-        assert!(!can_redraw(&ChainStarts::Point(Point::Declared), 4));
-        assert!(!can_redraw(&ChainStarts::Point(Point::FromMle { source: super::super::starts::Handle("@a".into()) }), 4));
-        assert!(!can_redraw(&ChainStarts::Spread(Spread::Lhs), 1));
-        assert!(!can_redraw(&ChainStarts::Spread(Spread::UniformUnconstrained), 1));
-        assert!(can_redraw(&ChainStarts::Spread(Spread::UniformUnconstrained), 2));
-        assert!(can_redraw(&ChainStarts::Spread(Spread::Lhs), 2));
-        assert!(can_redraw(&ChainStarts::Spread(Spread::FromPrior), 1));
-        assert!(can_redraw(&ChainStarts::Spread(Spread::FromPosterior { source: super::super::starts::Handle("d.tsv".into()), chains: None }), 1));
+    fn can_redraw_is_a_property_of_the_rule() {
+        assert!(!can_redraw(&ChainStarts::Point(Point::Declared)));
+        assert!(!can_redraw(&ChainStarts::Point(Point::FromMle { source: super::super::starts::Handle("@a".into()) })));
+        assert!(!can_redraw(&ChainStarts::Spread(Spread::FromTable { path: "s.tsv".into() })));
+        assert!(can_redraw(&ChainStarts::Spread(Spread::Uniform)));
+        assert!(can_redraw(&ChainStarts::Spread(Spread::Lhs)));
+        assert!(can_redraw(&ChainStarts::Spread(Spread::UniformUnconstrained)));
+        assert!(can_redraw(&ChainStarts::Spread(Spread::FromPrior)));
+        assert!(can_redraw(&ChainStarts::Spread(Spread::FromPosterior { source: super::super::starts::Handle("d.tsv".into()), chains: None })));
     }
 
     /// A redraw is a fresh draw under the same rule — a different point,
     /// reproducible from `(seed, attempt)`, and a different one per attempt.
     #[test]
     fn redraw_gives_a_fresh_reproducible_point_under_the_same_rule() {
-        let resolved = mk_resolved(
+        let fx = mk_resolved(
             vec![
                 mk_param("beta", 0.3, Some(ir::parameter::PriorDist::LogNormal(
                     ir::parameter::LogNormalPrior { mu: -1.0, sigma: 0.5 })), Some((0.01, 5.0))),
@@ -2106,9 +2026,12 @@ mod tests {
             ],
             &["beta", "gamma"],
         );
-        let base_specs = specs_for(&resolved);
-        let priors = priors_for(&resolved);
-        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
+        let ctx = StartContext {
+            layout: &fx.layout,
+            draw_specs: fx.layout.estimated(),
+            priors: &fx.priors,
+            check_model: None,
+        };
         for rule in [
             ChainStarts::Spread(Spread::FromPrior),
             ChainStarts::Spread(Spread::UniformUnconstrained),
@@ -2138,12 +2061,12 @@ mod tests {
     /// order, and the writer spells the columns a reader joins on.
     #[test]
     fn records_and_the_writer_carry_every_attempt() {
-        let resolved = mk_resolved(
+        let fx = mk_resolved(
             vec![mk_param("beta", 0.3, None, Some((0.0, 1.0)))],
             &["beta"],
         );
-        let base_specs = specs_for(&resolved);
-        let mut drawn = draw(&resolved, &ResolvedStarts::bare(ChainStarts::Spread(Spread::Lhs)), 2, 1)
+        let base_specs = fx.layout.estimated();
+        let mut drawn = draw(&fx, &ResolvedStarts::bare(ChainStarts::Spread(Spread::Lhs)), 2, 1)
             .unwrap();
         let redrawn = ChainStart {
             chain_id: 1,
@@ -2182,10 +2105,11 @@ mod tests {
         assert!(text.contains("1\t1\taccepted\tlhs:chain-1\t0.42\t\t\n"), "{text}");
         std::fs::remove_dir_all(&dir).ok();
 
-        // A chain whose last attempt failed too is `refused`.
+        // A chain whose last attempt failed too is `refused`, preserving any
+        // earlier rejected attempts on that chain.
         let refused = drawn.clone().with_retry_outcome(vec![None, None], vec![], vec![1]);
         let rows = refused.records(&base_specs);
-        assert_eq!(rows.iter().find(|r| r.chain_id == ChainIndex(1)).unwrap().status, "refused");
+        assert_eq!(rows.iter().rev().find(|r| r.chain_id == ChainIndex(1)).unwrap().status, "refused");
 
         // A chain the run dropped after it started is `skipped`, with the
         // reason; the rejected attempts before it are unchanged.
@@ -2387,16 +2311,20 @@ mod tests {
         // resolver) is Uniform(0.4, 0.5). Every draw must land in it: the
         // draw reads the prior the sampler scores against, not the model
         // alone.
-        let resolved = mk_resolved(
+        let fx = mk_resolved(
             vec![mk_param("beta", 0.42, None, Some((0.0, 1.0)))],
             &["beta"],
         );
-        let base_specs = specs_for(&resolved);
         let priors = vec![(
             "beta".to_string(),
             Prior::Fixed(Density::Uniform { lower: 0.4, upper: 0.5 }),
         )];
-        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
+        let ctx = StartContext {
+            layout: &fx.layout,
+            draw_specs: fx.layout.estimated(),
+            priors: &priors,
+            check_model: None,
+        };
         let starts = draw_chain_starts(
             &ctx, &ResolvedStarts::bare(ChainStarts::from_prior()), 32, 7,
         ).unwrap();
@@ -2413,16 +2341,21 @@ mod tests {
     /// none of 32 chains is left there (each has 0.32^11 ≈ 4e-6 of staying).
     #[test]
     fn from_prior_redraws_a_start_within_rounding_of_a_bound() {
-        let resolved = mk_resolved(
+        let fx = mk_resolved(
             vec![mk_param("beta", 0.42, None, Some((0.0, 1.0)))],
             &["beta"],
         );
-        let base_specs = specs_for(&resolved);
+        let base_specs = fx.layout.estimated();
         let priors = vec![(
             "beta".to_string(),
             Prior::Fixed(Density::Beta { alpha: 0.05, beta: 1.0 }),
         )];
-        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
+        let ctx = StartContext {
+            layout: &fx.layout,
+            draw_specs: base_specs,
+            priors: &priors,
+            check_model: None,
+        };
         let rule = ResolvedStarts::bare(ChainStarts::from_prior());
         let once = draw_chain_starts_once(&ctx, &rule, 32, 7).unwrap();
         let on_end = |d: &DrawnStarts| d.starts.iter()
@@ -2440,32 +2373,34 @@ mod tests {
         }
     }
 
-    /// A start the user gave is not redrawn: `uniform`'s chain 0 is the
-    /// declared start, here on the bound, and is left for the refusal.
+    /// A start the user gave (`single`) is not redrawn when on a bound — it is
+    /// left for the refusal. `uniform` draws chain 0 too, so it does not use
+    /// the written start on the bound.
     #[test]
     fn a_given_start_on_a_bound_is_not_redrawn() {
-        let resolved = mk_resolved(
+        let fx = mk_resolved(
             vec![mk_param("beta", 0.0, None, Some((0.0, 1.0)))],
             &["beta"],
         );
-        let base_specs = specs_for(&resolved);
-        let priors = priors_for(&resolved);
-        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
-        for rule in [ChainStarts::Spread(Spread::Uniform), ChainStarts::Point(Point::Declared)] {
-            let drawn = draw_chain_starts(&ctx, &ResolvedStarts::bare(rule), 4, 3).unwrap();
-            assert_eq!(drawn.starts[0].values["beta"], 0.0);
-        }
+        let ctx = StartContext {
+            layout: &fx.layout,
+            draw_specs: fx.layout.estimated(),
+            priors: &fx.priors,
+            check_model: None,
+        };
+        let drawn = draw_chain_starts(&ctx, &ResolvedStarts::bare(ChainStarts::Point(Point::Declared)), 4, 3).unwrap();
+        assert_eq!(drawn.starts[0].values["beta"], 0.0);
     }
 
     /// An estimated `real` parameter `shift` declaring no range, with
     /// `prior ~ normal(-1, 1)`, and the spec the runner builds for it: the
     /// runner's own search box and transform, not a test-local choice.
-    fn unbounded_real() -> (ResolvedParameters, Vec<EstimatedParam>) {
+    fn unbounded_real() -> TestFixture {
         unbounded(ir::parameter::ParamKind::Real)
     }
 
     /// As [`unbounded_real`], for a parameter of `kind`.
-    fn unbounded(kind: ir::parameter::ParamKind) -> (ResolvedParameters, Vec<EstimatedParam>) {
+    fn unbounded(kind: ir::parameter::ParamKind) -> TestFixture {
         let mut p = mk_param("shift", 0.5,
             Some(ir::parameter::PriorDist::Normal(
                 ir::parameter::NormalPrior { mean: -1.0, sd: 1.0 })),
@@ -2473,38 +2408,50 @@ mod tests {
         p.param_kind = Some(kind);
         let (lower, upper) = crate::fit::runner::resolve_search_box("shift", None, &p).unwrap();
         let transform = crate::fit::runner::derive_transform_with_bounds(kind, (lower, upper)).unwrap();
-        let resolved = mk_resolved(vec![p], &["shift"]);
-        let spec = EstimatedParam {
-            name: "shift".into(), index: 0, initial: 0.5, transform,
+        let spec = EstimatedSpec {
+            name: "shift".into(), index: 0, transform, written_start: Some(0.5),
         };
-        (resolved, vec![spec])
+        let layout = ParameterLayout::new(vec!["shift".into()], vec![], vec![spec], vec![]).unwrap();
+        let priors = vec![(
+            "shift".into(),
+            Prior::Fixed(Density::Normal { mean: -1.0, sd: 1.0 }),
+        )];
+        TestFixture { layout, priors }
     }
 
     #[test]
     fn a_box_spreading_rule_refuses_an_unbounded_real_parameter() {
-        let (resolved, base_specs) = unbounded_real();
-        let priors = priors_for(&resolved);
-        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
+        let fx = unbounded_real();
+        let ctx = StartContext {
+            layout: &fx.layout,
+            draw_specs: fx.layout.estimated(),
+            priors: &fx.priors,
+            check_model: None,
+        };
         for rule in [Spread::Uniform, Spread::Lhs, Spread::UniformUnconstrained] {
             let rule = ChainStarts::Spread(rule);
-            let err = draw_chain_starts(&ctx, &ResolvedStarts::bare(rule.clone()), 4, 1)
-                .expect_err("no box to draw within")
-                .to_string();
-            assert!(err.contains("these parameters have no finite one: `shift` [-inf, inf]."),
-                "{}: {err}", rule.spelled());
-            assert!(err.contains("`from_prior`") && err.contains("bounds = [lo, hi]"),
-                "{}: {err}", rule.spelled());
-            // One chain draws nothing, so there is nothing to refuse.
-            assert!(draw_chain_starts(&ctx, &ResolvedStarts::bare(rule), 1, 1).is_ok());
+            for n_chains in [1, 4] {
+                let err = draw_chain_starts(&ctx, &ResolvedStarts::bare(rule.clone()), n_chains, 1)
+                    .expect_err("no box to draw within")
+                    .to_string();
+                assert!(err.contains("these parameters have no finite one: `shift` [-inf, inf]."),
+                    "{} (n={n_chains}): {err}", rule.spelled());
+                assert!(err.contains("`from_prior`") && err.contains("bounds = [lo, hi]"),
+                    "{} (n={n_chains}): {err}", rule.spelled());
+            }
         }
     }
 
     #[test]
     fn a_box_spreading_rule_refuses_an_unbounded_rate_parameter() {
-        let (resolved, base_specs) = unbounded(ir::parameter::ParamKind::Rate);
-        assert!(matches!(base_specs[0].transform, Transform::LowerBounded { .. }));
-        let priors = priors_for(&resolved);
-        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
+        let fx = unbounded(ir::parameter::ParamKind::Rate);
+        assert!(matches!(fx.layout.estimated()[0].transform, Transform::LowerBounded { .. }));
+        let ctx = StartContext {
+            layout: &fx.layout,
+            draw_specs: fx.layout.estimated(),
+            priors: &fx.priors,
+            check_model: None,
+        };
         for rule in [Spread::Uniform, Spread::Lhs, Spread::UniformUnconstrained] {
             let rule = ChainStarts::Spread(rule);
             let err = draw_chain_starts(&ctx, &ResolvedStarts::bare(rule.clone()), 4, 1)
@@ -2517,9 +2464,13 @@ mod tests {
 
     #[test]
     fn from_prior_starts_an_unbounded_real_parameter_below_zero() {
-        let (resolved, base_specs) = unbounded_real();
-        let priors = priors_for(&resolved);
-        let ctx = StartContext { resolved: &resolved, base_specs: &base_specs, draw_specs: &base_specs, priors: &priors };
+        let fx = unbounded_real();
+        let ctx = StartContext {
+            layout: &fx.layout,
+            draw_specs: fx.layout.estimated(),
+            priors: &fx.priors,
+            check_model: None,
+        };
         let starts = draw_chain_starts(
             &ctx, &ResolvedStarts::bare(ChainStarts::from_prior()), 32, 7,
         ).unwrap();
@@ -2728,7 +2679,7 @@ mod tests {
             (from_mle(&state), "mle_point"),
             (from_posterior(&post), "posterior_row"),
             (ResolvedStarts::bare(ChainStarts::from_prior()), "prior_draw"),
-            (ResolvedStarts::bare(ChainStarts::Point(Point::Declared)), "seeded_base"),
+            (ResolvedStarts::bare(ChainStarts::Point(Point::Declared)), "written_start"),
             (ResolvedStarts::bare(ChainStarts::Spread(Spread::Lhs)), "lhs_cell"),
             (ResolvedStarts::bare(ChainStarts::Spread(Spread::Uniform)), "uniform_draw"),
             (ResolvedStarts::bare(ChainStarts::uniform_unconstrained()), "unconstrained_draw"),
@@ -2743,7 +2694,7 @@ mod tests {
     }
 
     #[test]
-    fn single_puts_every_chain_at_the_seeded_base() {
+    fn single_puts_every_chain_at_the_written_starts() {
         let resolved = mk_resolved(
             vec![mk_param("beta", 0.3, None, Some((0.0, 1.0)))],
             &["beta"],
@@ -2753,26 +2704,42 @@ mod tests {
         ).unwrap();
         for cs in &starts.starts {
             assert!((cs.values["beta"] - 0.3).abs() < 1e-12);
-            assert!(matches!(cs.source, InitSource::SeededBase));
+            assert!(matches!(cs.source, InitSource::WrittenStart));
         }
     }
 
     #[test]
-    fn spread_rules_degrade_to_the_base_point_at_one_chain() {
-        let resolved = mk_resolved(
+    fn spread_rules_draw_at_one_chain() {
+        let fx = mk_resolved(
             vec![mk_param("beta", 0.3, None, Some((0.0, 1.0)))],
             &["beta"],
         );
-        for rule in [
-            ChainStarts::Spread(Spread::Lhs),
-            ChainStarts::Spread(Spread::Uniform),
-            ChainStarts::uniform_unconstrained(),
-        ] {
-            let starts = draw(&resolved, &ResolvedStarts::bare(rule.clone()), 1, 7).unwrap();
-            assert_eq!(starts.starts.len(), 1);
-            assert!((starts.starts[0].values["beta"] - 0.3).abs() < 1e-12, "{}", rule.tag());
-            assert!(matches!(starts.starts[0].source, InitSource::SeededBase));
-        }
+        let specs = fx.layout.estimated();
+        // Each drawing spread rule at n_chains = 1 calls its sampler directly
+        // rather than collapsing to one point.
+        let uniform = draw(&fx, &ResolvedStarts::bare(ChainStarts::Spread(Spread::Uniform)), 1, 7).unwrap();
+        assert_eq!(uniform.starts.len(), 1);
+        assert!(matches!(uniform.starts[0].source, InitSource::UniformDraw { .. }));
+        assert_eq!(
+            uniform.starts[0].values["beta"],
+            super::super::init::build_uniform_chain_starts(specs, 1, 7)[0]["beta"],
+        );
+
+        let lhs = draw(&fx, &ResolvedStarts::bare(ChainStarts::Spread(Spread::Lhs)), 1, 7).unwrap();
+        assert_eq!(lhs.starts.len(), 1);
+        assert!(matches!(lhs.starts[0].source, InitSource::LhsCell { .. }));
+        assert_eq!(
+            lhs.starts[0].values["beta"],
+            super::super::init::build_lhs_chain_starts(specs, 1, 7)[0]["beta"],
+        );
+
+        let uu = draw(&fx, &ResolvedStarts::bare(ChainStarts::uniform_unconstrained()), 1, 7).unwrap();
+        assert_eq!(uu.starts.len(), 1);
+        assert!(matches!(uu.starts[0].source, InitSource::UnconstrainedDraw { .. }));
+        assert_eq!(
+            uu.starts[0].values["beta"],
+            super::super::init::build_uniform_unconstrained_chain_starts(specs, 1, 7)[0]["beta"],
+        );
     }
 
     #[test]
@@ -2825,9 +2792,10 @@ mod tests {
     fn the_writer_records_one_row_per_chain_in_spec_order() {
         let dir = tempfile::tempdir().unwrap();
         let base = vec![
-            EstimatedParam {
-                name: "beta".into(), index: 0, initial: 0.3,
+            EstimatedSpec {
+                name: "beta".into(), index: 0,
                 transform: Transform::Identity,
+                written_start: Some(0.3),
             },
         ];
         let rule = ChainStarts::Point(Point::FromMle {
@@ -2864,9 +2832,10 @@ mod tests {
     fn the_file_numbers_chains_the_way_every_other_artifact_does() {
         let dir = tempfile::tempdir().unwrap();
         let base = vec![
-            EstimatedParam {
-                name: "beta".into(), index: 0, initial: 0.3,
+            EstimatedSpec {
+                name: "beta".into(), index: 0,
                 transform: Transform::Identity,
+                written_start: Some(0.3),
             },
         ];
         let rule = ChainStarts::uniform_unconstrained();
@@ -2915,7 +2884,7 @@ mod tests {
              p3\t1.25\t0.75\t0.6\n",
         );
         let rule = ChainStarts::Spread(Spread::FromTable { path: path.clone() });
-        assert!(!can_redraw(&rule, 3), "from_table never silently replaces a chain's row");
+        assert!(!can_redraw(&rule), "from_table never silently replaces a chain's row");
         let rs = resolve_starts(&rule, false, None).unwrap();
         let a = draw(&resolved, &rs, 3, 1).unwrap();
         let b = draw(&resolved, &rs, 3, 99999).unwrap();

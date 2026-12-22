@@ -338,7 +338,6 @@ impl ParameterPlan {
             let mut model_slots = Vec::with_capacity(rp.targets.len());
             let mut target_kinds = Vec::with_capacity(rp.targets.len());
             let mut target_boxes = Vec::with_capacity(rp.targets.len());
-            let mut start_vals = Vec::with_capacity(rp.targets.len());
 
             for target in &rp.targets {
                 let (fi, ep) = free_by_name[target.as_str()];
@@ -349,7 +348,6 @@ impl ParameterPlan {
                     .unwrap_or(&ParamKind::Real);
                 target_kinds.push(kind);
                 target_boxes.push(ep.bounds());
-                start_vals.push(ep.initial);
             }
 
             let compiled = CompiledJointMap::compile(rp, &constants, target_kinds, target_boxes)?;
@@ -382,15 +380,11 @@ impl ParameterPlan {
                 }
             }
 
-            // Include the initial point in runtime validation when finite and
-            // inside every target's kind domain.
-            let extra = if compiled.within_kind_domains(&start_vals) {
-                vec![start_vals]
-            } else {
-                Vec::new()
-            };
+            // Validate on the design points generated from the target domains
+            // and boxes; realised chain starts are checked after drawing via
+            // `ParameterPlan::validate_starts`.
             let stats = compiled
-                .validate_runtime(&extra)
+                .validate_runtime(&[])
                 .map_err(|e| e.to_string())?;
 
             joints.push(PendingJoint {
@@ -464,6 +458,29 @@ impl ParameterPlan {
     /// round-trip error) in canonical block order.
     pub fn validation_stats(&self) -> &[super::reparam::MapValidationStats] {
         &self.validation_stats
+    }
+
+    /// Validate each realised chain start vector against every joint
+    /// reparameterization block (conditions 1–6 and round-trip accuracy).
+    /// Returns updated per-map validation statistics covering both the design
+    /// points and every supplied chain start.
+    pub fn validate_starts(
+        &self,
+        chain_vecs: &[&[f64]],
+    ) -> Result<Vec<super::reparam::MapValidationStats>, String> {
+        let mut out = Vec::with_capacity(self.selected_maps.len());
+        for block in &self.blocks {
+            if let BlockPlan::Joint { map, outputs, .. } = block {
+                let extra: Vec<Vec<f64>> = chain_vecs
+                    .iter()
+                    .map(|vec| outputs.iter().map(|slot| vec[slot.0]).collect::<Vec<f64>>())
+                    .filter(|vals| map.within_kind_domains(vals))
+                    .collect();
+                let stats = map.validate_runtime(&extra).map_err(|e| e.to_string())?;
+                out.push(stats);
+            }
+        }
+        Ok(out)
     }
 
     /// Whether this plan contains at least one joint reparameterization block.

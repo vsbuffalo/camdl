@@ -397,13 +397,11 @@ gamma = 0.2
         && err.contains("swept"), "a swept member is refused by name:\n{err}");
 }
 
-/// `fit run` records an estimated parameter's `[estimate].start` as
-/// `estimate_start`, not `model_default`: the model gives the parameter no
-/// value, and under the default `from_prior` starts the number is not any
-/// chain's start either. A parameter with neither a value nor a start gets an
-/// in-bounds draw, recorded `estimate_start_drawn`.
+/// `fit run` records no value and no source in `fit.meta.json` for estimated
+/// parameters — whether `[estimate].start` is written or absent — because
+/// chain starts live in `chain_starts.tsv`, not in parameter resolution.
 #[test]
-fn fit_run_records_estimate_start_as_its_own_source() {
+fn fit_run_records_estimated_parameters_without_value_or_source() {
     let tmp = tempdir("fit_start_source");
     let ir = compile(tmp.path(), "m", MODEL);
     let data = tmp.path().join("cases.tsv");
@@ -433,9 +431,12 @@ cooling = 0.9
     ok(camdl(&cwd, &["fit", "run", fit.to_str().unwrap()]));
     let run = fit_store_support::the_run(&tmp.path().join("store"));
     let prov = &json(&run.join("fit.meta.json"))["parameters_provenance"];
-    assert_eq!((prov["beta"]["source"].as_str(), prov["beta"]["value"].as_f64()),
-        (Some("estimate_start"), Some(0.3)), "{prov}");
-    assert_eq!(prov["gamma"]["source"].as_str(), Some("estimate_start_drawn"), "{prov}");
+    assert_eq!(prov["beta"]["role"].as_str(), Some("estimated"), "{prov}");
+    assert!(prov["beta"].get("value").is_none(), "estimated beta has no value: {prov}");
+    assert!(prov["beta"].get("source").is_none(), "estimated beta has no source: {prov}");
+    assert_eq!(prov["gamma"]["role"].as_str(), Some("estimated"), "{prov}");
+    assert!(prov["gamma"].get("value").is_none(), "estimated gamma has no value: {prov}");
+    assert!(prov["gamma"].get("source").is_none(), "estimated gamma has no source: {prov}");
     assert_eq!(prov["rho"]["source"].as_str(), Some("fit_toml_fixed"), "{prov}");
 }
 

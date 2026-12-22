@@ -631,11 +631,25 @@ fn profile_starts_from_params_is_recorded_as_the_file_not_the_model_default() {
     profile_fit_file(dir, &["beta", "gamma", "N0"], &[]);
     let (stderr, provs) = profile_run(dir, "out", &["--starts", "from_params=start.toml"]);
     assert!(override_lines(&stderr).is_empty(), "{stderr}");
+    // Estimated nuisance parameters stay unbound in `parameters_provenance` (no
+    // invented or seeded value/source); their realised start values from
+    // `start.toml` live in each point's `identity.json` start vector.
     for prov in provs {
-        for (name, v) in [("gamma", 0.2), ("N0", 1000.0)] {
-            assert_eq!(prov[name]["value"], v, "{name}");
-            assert_eq!(prov[name]["source"], "starts_from_params", "{name}");
+        for name in ["gamma", "N0"] {
+            assert_eq!(prov[name]["role"], "estimated", "{name}");
+            assert!(prov[name].get("value").is_none(), "{name}: {}", prov[name]);
+            assert!(prov[name].get("source").is_none(), "{name}: {}", prov[name]);
         }
+    }
+    let pts = fit_store_support::folders_of(&dir.join("out/camdl-store"), "profile_point");
+    assert!(!pts.is_empty());
+    for pt in pts {
+        let id = fit_store_support::json(&pt.join("identity.json"));
+        assert_eq!(id["identity"]["start"]["gamma"], 0.2);
+        assert_eq!(id["identity"]["start"]["N0"], 1000.0);
+        let p = fit_store_support::json(&pt.join("provenance.json"));
+        assert_eq!(p["provenance"]["init_provenance"]["chains"][0]["gamma"]["source"], "params_point");
+        assert_eq!(p["provenance"]["init_provenance"]["chains"][0]["N0"]["source"], "params_point");
     }
 }
 
@@ -673,6 +687,7 @@ starts = \"single\"
     let state: toml::Value = toml::from_str(&read(
         &fit_store_support::the_run(&dir.join("out/camdl-store")).join("fit_state.toml"))).unwrap();
     let gamma_mle = state["start_values"]["gamma"].as_float().expect("the source fit's gamma");
+    let n0_mle = state["start_values"]["N0"].as_float().expect("the source fit's N0");
     let handle = "@src";
     let starts = format!("from_mle={handle}");
     profile_fit_file(dir, &["beta", "gamma", "N0"], &[]);
@@ -686,7 +701,15 @@ starts = \"single\"
             { "replaced": { "source": "starts_from_mle", "value": gamma_mle, "fit": handle },
               "by": { "source": "fixed_cli", "value": 0.15 } },
         ]));
-        assert_eq!(prov["N0"]["source"], "starts_from_mle");
+        assert_eq!(prov["N0"]["role"], "estimated");
+        assert!(prov["N0"].get("value").is_none());
+        assert!(prov["N0"].get("source").is_none());
+    }
+    let pts = fit_store_support::folders_of(&dir.join("out/camdl-store"), "profile_point");
+    assert!(!pts.is_empty());
+    for pt in pts {
+        let id = fit_store_support::json(&pt.join("identity.json"));
+        assert!((id["identity"]["start"]["N0"].as_f64().unwrap() - n0_mle).abs() < 1e-12);
     }
 }
 

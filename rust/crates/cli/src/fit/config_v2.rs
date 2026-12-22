@@ -642,11 +642,11 @@ pub struct EstimateSpecV2 {
     #[serde(default)]
     pub prior: Option<EstimatePriorSpec>,
 
-    /// Starting value: the base point a `starts = "single"` rule puts every
-    /// chain at, and the point `"uniform"` keeps for chain 1. Omitted: the
-    /// model's declared value, else a transform-aware draw within the bounds.
-    /// It belongs to the run, not the problem: `fit_store::StartSource`
-    /// keys it.
+    /// Written start: the point a `starts = "single"` rule puts every chain
+    /// at, and the point `from_mle` and `from_params` use for a parameter
+    /// their source omits. The rules that draw do not read it. Omitted, the
+    /// parameter has no written start and no value stands in for one. It
+    /// belongs to the run, not the problem: `fit_store::StartSource` keys it.
     #[serde(default)]
     pub start: Option<f64>,
 
@@ -3656,12 +3656,10 @@ impl FitConfig {
     /// that is, to resolve a parametric `at [t_seed]` fire time. That is a
     /// question about the model's structure, not about where the optimizer
     /// will end up, and a fire time that reads an *estimated* parameter is
-    /// refused by name whatever its value, so any finite value serves an
-    /// estimated parameter here: its `start`, the midpoint of its fit or
-    /// model box, else a placeholder. The gate is not skipped for want of a
-    /// value: a fit that restates no `bounds` or `start` for a parameter the
-    /// model declares with `in [lo, hi]` is the common case, and skipping the
-    /// gate would push the refusal into every chain at run time.
+    /// refused by name before any fire time is placed, so an estimated
+    /// parameter needs no value here: the model is built with the estimated
+    /// parameters unbound (`CompiledModel::with_unbound`) and their slots of
+    /// `params` are never read.
     ///
     /// *What it leaves to others.* It does not re-report parameter-resolution
     /// problems. If a value is still missing, or the model does not compile,
@@ -3702,39 +3700,37 @@ impl FitConfig {
             return Ok(());
         }
         let fixed = self.problem.fixed.resolve().unwrap_or_default();
-        for p in &mut seeded.parameters {
-            if p.value.resolved_value().is_some() {
+        let mut unbound: Vec<usize> = Vec::new();
+        let mut fixed_params: Vec<f64> = Vec::with_capacity(seeded.parameters.len());
+        for (i, p) in seeded.parameters.iter_mut().enumerate() {
+            if self.problem.estimate.contains_key(&p.name) {
+                unbound.push(i);
+                fixed_params.push(f64::NAN);
                 continue;
             }
-            let spec = self.problem.estimate.get(&p.name);
             let v = fixed
                 .get(&p.name)
                 .copied()
-                .or_else(|| spec.and_then(|s| s.start))
-                .or_else(|| spec.and_then(|s| s.bounds).map(|(lo, hi)| 0.5 * (lo + hi)))
-                // The model's own `in [lo, hi]`, which a fit.toml need not restate.
-                .or_else(|| p.value.bounds().map(|(lo, hi)| 0.5 * (lo + hi)))
-                // An estimated parameter with no box anywhere: the value only
-                // places fire times, and a fire time that reads an estimated
-                // parameter is refused by name whatever the value is.
-                .or_else(|| spec.map(|_| 0.5));
+                .or_else(|| p.value.resolved_value());
             match v {
-                Some(v) => p.value = p.value.with_value(v),
-                // A fixed parameter the resolver has not placed: its error to
-                // report, in its own words.
+                Some(v) => {
+                    p.value = p.value.with_value(v);
+                    fixed_params.push(v);
+                }
+                // A fixed parameter the resolver has not placed (e.g.
+                // `from_scenario`): its error to report, in its own words.
                 None => return Ok(()),
             }
         }
-        let Ok(compiled) = sim::CompiledModel::new(seeded) else {
+        let Ok(compiled) = sim::CompiledModel::with_unbound(seeded, &unbound) else {
             return Ok(());
         };
         let compiled = compiled.with_eval_settings(self.problem.config.eval_settings());
         let estimated: std::collections::HashSet<&str> =
             self.problem.estimate.keys().map(|s| s.as_str()).collect();
-        let default_params = compiled.default_params.clone();
         match sim::inference::gradient_capability::preflight_gradient_ode(
             &compiled,
-            &default_params,
+            &fixed_params,
             &estimated,
         ) {
             Ok(()) => Ok(()),

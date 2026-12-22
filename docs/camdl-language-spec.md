@@ -7084,7 +7084,9 @@ estimated set is the config's `[estimate]` less the swept and pinned
 parameters, each with the step in z of its `[method.perturbation]` entry (an
 IF2 `--fit` file) or the default step, and a list given with `--fit` must name
 every such parameter. A `--rw-sd` scale is on the natural scale and is
-converted to z once, at the parameter's base value. In a fit, IF2 takes each
+converted to z once, at the parameter's written `[estimate].start` when given,
+else at the midpoint of its finite bounds (refused for an open-ended parameter
+with no written `start`). In a fit, IF2 takes each
 parameter's step in z from `[method.perturbation]`, or the default step when
 the table leaves it out (`camdl docs fit-toml`, "Step sizes"). Cooling follows pomp's `cooling.fraction.50`: the perturbation SD
 reaches `cooling` times its initial value after `cooling_target_iters`

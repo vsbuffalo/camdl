@@ -10,7 +10,6 @@ use crate::fit::state::FitState;
 use crate::fit::loglik::LoglikType;
 use crate::fit::runner::{FitRunConfig, MethodConvergence};
 use sim::inference::{
-    if2::EstimatedParam,
     pmmh::Prior,
     prior::Density,
     pgas::{PGASConfig, ChainResumeState, run_pgas_with_plan, PGASSweep, PGASTrajectory, PgasEvent, RENEWAL_BINS},
@@ -340,7 +339,6 @@ pub fn run_method(
         1.0,
         1,
         seed,
-        false,
     )?;
     if !method.reparameterizations.is_empty() {
         out.say(format_args!(
@@ -360,7 +358,7 @@ pub fn run_method(
     // source-level scan is the only place that classifies it — refuse it here.
     if use_nuts {
         let estimated: std::collections::HashSet<String> =
-            config.estimated_params.iter().map(|s| s.name.clone()).collect();
+            config.layout.estimated().iter().map(|s| s.name.clone()).collect();
         let offenders = super::coeff_guard::ic_coefficient_only_estimated(&config.model, &estimated);
         if !offenders.is_empty() {
             return Err(super::coeff_guard::nuts_guard_error(&offenders));
@@ -372,10 +370,10 @@ pub fn run_method(
     // rescaled likelihood profile, and a reader acting on it would take it
     // for a posterior. Resolve priors with their source labels so the run can
     // refuse when any estimated parameter has no prior.
-    let resolved: Vec<(Prior, &'static str)> = config.estimated_params.iter()
+    let resolved: Vec<(Prior, &'static str)> = config.layout.estimated().iter()
         .map(|spec| super::runner::resolve_prior(&spec.name, estimate, &config.model))
         .collect();
-    let missing_priors: Vec<&str> = config.estimated_params.iter()
+    let missing_priors: Vec<&str> = config.layout.estimated().iter()
         .zip(&resolved)
         .filter(|(_, (_, src))| *src == "flat (default)")
         .map(|(spec, _)| spec.name.as_str())
@@ -405,7 +403,7 @@ pub fn run_method(
     let any_non_flat = priors.iter().any(|p| !matches!(p, Prior::Fixed(Density::Flat)));
     if any_non_flat {
         out.say("  priors:");
-        for (spec, prior) in config.estimated_params.iter().zip(&priors) {
+        for (spec, prior) in config.layout.estimated().iter().zip(&priors) {
             match prior {
                 Prior::Fixed(Density::Flat) => {},
                 Prior::Fixed(Density::Uniform { lower, upper }) => {
@@ -493,8 +491,9 @@ pub fn run_method(
                         }
                         out.say(format_args!("  chain {}: resuming from sweep {}", chain, state.completed_sweeps));
                         if !config.parameter_plan.has_joint_blocks() {
+                            let structural = config.layout.structural_estimated_params();
                             if let Some(gap) = sim::inference::types::z_restore_gaps(
-                                &state.param_names, &state.transformed, &config.estimated_params)
+                                &state.param_names, &state.transformed, &structural)
                             {
                                 out.say(format_args!("{gap}"));
                             }
@@ -538,15 +537,21 @@ pub fn run_method(
     let drawn = super::runner::draw_chain_starts_for(&config, estimate, starts, n_chains, seed)
         .map_err(|e| format!("pgas: {e}"))?;
     super::runner::refuse_starts_on_an_end(&config, &drawn).map_err(|e| format!("pgas: {e}"))?;
-    let chain_starts: Vec<Vec<f64>> =
-        drawn.to_param_vecs(&config.estimated_params, &config.base_params);
+    let chain_vecs = drawn
+        .instantiate_all(&config.layout, &super::layout::GridPoint::empty())
+        .map_err(|e| format!("pgas: {e}"))?;
+    let chain_slices: Vec<&[f64]> = chain_vecs.iter().map(|v| v.as_slice()).collect();
+    let reparam_validation = config.parameter_plan
+        .validate_starts(&chain_slices)
+        .map_err(|e| format!("pgas: {e}"))?;
+    let structural_est = config.layout.structural_estimated_params();
 
     out.say(format_args!("\npgas: {} chains × {} sweeps × {} particles, burn_in={}, thin={}",
         n_chains, n_sweeps, n_particles, burn_in, thin));
     out.say(format_args!("  chain starts: starts = {} (per-parameter ranges below)",
         starts.rule.spelled()));
-    for spec in &config.estimated_params {
-        let vals: Vec<f64> = chain_starts.iter().map(|p| p[spec.index]).collect();
+    for spec in config.layout.estimated() {
+        let vals: Vec<f64> = chain_vecs.iter().map(|p| p.as_slice()[spec.index]).collect();
         out.say(format_args!("    {:12} [{:.4} .. {:.4}]", spec.name,
             vals.iter().cloned().fold(f64::INFINITY, f64::min),
             vals.iter().cloned().fold(f64::NEG_INFINITY, f64::max)));
@@ -576,7 +581,7 @@ pub fn run_method(
     let retry_rejected: std::sync::Mutex<Vec<super::chain_starts::RejectedStart>> =
         std::sync::Mutex::new(Vec::new());
     let retry_refused: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
-    let can_redraw = super::chain_starts::can_redraw(&starts.rule, n_chains);
+    let can_redraw = super::chain_starts::can_redraw(&starts.rule);
 
     let t0 = std::time::Instant::now();
 
@@ -631,7 +636,7 @@ pub fn run_method(
         std::sync::Mutex::new(vec![(0, 0); n_chains]);
     // The columns of every chain's `restart_states.tsv`, chain-invariant.
     let restart_layout = super::restart_states::RestartLayout {
-        params: config.estimated_params.iter().map(|s| s.name.clone()).collect(),
+        params: config.layout.estimated().iter().map(|s| s.name.clone()).collect(),
         compartments: config.compiled.int_local_to_global.iter()
             .map(|&g| config.compiled.model.compartments[g].name.clone())
             .collect(),
@@ -747,7 +752,7 @@ pub fn run_method(
             // Streaming trace file — append when resuming, create when fresh
             let trace_name = format!("{}/trace.tsv", chain.dir_name());
             let is_resuming = resume_states[chain_id].is_some();
-            let param_names: Vec<String> = config.estimated_params.iter()
+            let param_names: Vec<String> = config.layout.estimated().iter()
                 .map(|s| s.name.clone()).collect();
             // `renewal_b0 … renewal_b9` carry `trajectory_renewal`
             // resolved in time — bin `b` is renewal over the `b`-th tenth of
@@ -901,14 +906,14 @@ pub fn run_method(
 
             let progress_cb = |sweep: usize, result: &PGASSweep, traj: &PGASTrajectory| {
                 // Stream trace row via shared TraceWriter
-                let log_prior: f64 = config.estimated_params.iter().zip(priors.iter())
+                let log_prior: f64 = config.layout.estimated().iter().zip(priors.iter())
                     .map(|(spec, prior)| {
                         let z = spec.to_transformed(result.params[spec.index]);
                         prior.log_density(&spec.prior_point(z))
                     })
                     .sum();
                 let log_posterior = result.log_complete_data_ll + log_prior;
-                let param_vals: Vec<f64> = config.estimated_params.iter()
+                let param_vals: Vec<f64> = config.layout.estimated().iter()
                     .map(|s| result.params[s.index]).collect();
                 let renewal = format!("{:.4}", result.csmc_diag.trajectory_renewal);
                 // Renewal per time bin. `NA` for a bin holding no
@@ -1101,14 +1106,14 @@ pub fn run_method(
             // A spread start the sampler refuses at its first sweep
             // is redrawn, up to MAX_START_ATTEMPTS; every attempt is recorded.
             // A resumed chain's start is its resume state, not a draw.
-            let mut start_vec = chain_starts[chain_id].clone();
+            let mut start_vec = chain_vecs[chain_id].clone();
             let mut attempt = 0usize;
             let result = loop { match run_pgas_with_plan(
                 compiled,
-                &config.estimated_params,
+                &structural_est,
                 &config.parameter_plan,
                 &priors,
-                &start_vec,
+                start_vec.as_slice(),
                 &pgas_config,
                 &observations,
                 &obs_model,
@@ -1130,8 +1135,8 @@ pub fn run_method(
                          ivp {:.4}; log prior {:.4}); {}",
                         log_posterior, transition, observation, ivp, log_prior, init);
                     let values: std::collections::HashMap<String, f64> = config
-                        .estimated_params.iter()
-                        .map(|spec| (spec.name.clone(), start_vec[spec.index]))
+                        .layout.estimated().iter()
+                        .map(|spec| (spec.name.clone(), start_vec.as_slice()[spec.index]))
                         .collect();
                     retry_rejected.lock().unwrap().push(super::chain_starts::RejectedStart {
                         chain_id, attempt, values, reason: reason.clone(), ess: None,
@@ -1144,7 +1149,8 @@ pub fn run_method(
                     let cs = super::runner::redraw_chain_start_for(
                         &config, estimate, starts, n_chains, chain_id, seed, attempt,
                     )?;
-                    start_vec = cs.to_param_vec(&config.estimated_params, &config.base_params);
+                    start_vec = config.layout.instantiate(&cs, &super::layout::GridPoint::empty())
+                        .map_err(|e| format!("pgas chain {}: {e}", chain))?;
                     retry_accepted.lock().unwrap()[chain_id] = Some(cs);
                     continue;
                 }
@@ -1201,10 +1207,10 @@ pub fn run_method(
                     // and the retry outcome rewrites `chain_starts.tsv` with
                     // it, so the diagnostic and the file name the same numbers.
                     let params: std::collections::BTreeMap<String, f64> =
-                        config.estimated_params.iter()
+                        config.layout.estimated().iter()
                             .map(|spec| (
                                 spec.name.clone(),
-                                start_vec[spec.index],
+                                start_vec.as_slice()[spec.index],
                             ))
                             .collect();
                     collector.push(DiagnosticKind::BadInit {
@@ -1328,7 +1334,7 @@ pub fn run_method(
             out.say(format_args!("  chain {} done: {:.1}s, acceptance: [{}]",
                 chain,
                 chain_elapsed.as_secs_f64(),
-                config.estimated_params.iter().zip(&result.acceptance_rates)
+                config.layout.estimated().iter().zip(&result.acceptance_rates)
                     .map(|(p, &r)| format!("{}={:.0}%", p.name, r * 100.0))
                     .collect::<Vec<_>>().join(", ")));
 
@@ -1439,7 +1445,7 @@ pub fn run_method(
     // leaf's own trace (`resumed_chain`): R̂, ESS, `draws.tsv` and the
     // saved-path counts are over the whole chain the leaf holds, not the
     // sweeps this call ran. `None` for a chain that did not resume.
-    let param_names: Vec<String> = config.estimated_params.iter().map(|s| s.name.clone()).collect();
+    let param_names: Vec<String> = config.layout.estimated().iter().map(|s| s.name.clone()).collect();
     let inherited: Vec<Option<super::resumed_chain::InheritedDraws>> = all_results.iter()
         .map(|(chain_id, _, _)| -> Result<_, String> {
             if resume_states[*chain_id].is_none() {
@@ -1453,7 +1459,7 @@ pub fn run_method(
         .collect::<Result<_, String>>()?;
 
     // Compute diagnostics
-    let diagnostics = compute_diagnostics(&all_results, &inherited, &config.estimated_params);
+    let diagnostics = compute_diagnostics(&all_results, &inherited, config.layout.estimated());
 
     // Report. The healthy band is kernel-specific: NUTS targets ~0.8, so the
     // random-walk band would report every well-tuned NUTS fit as unhealthy —
@@ -1501,7 +1507,7 @@ pub fn run_method(
                 out.finding(d);
             }
         } else {
-            for (p, &r) in config.estimated_params.iter().zip(rates) {
+            for (p, &r) in config.layout.estimated().iter().zip(rates) {
                 if let Some(d) = sim::inference::diagnostic::acceptance_diagnostic(
                     Some(chain_id), r, Some(p.name.clone()), kernel)
                 {
@@ -1749,7 +1755,7 @@ pub fn run_method(
     if !any_new_sweeps {
         out.say("\npgas: --resume found all chains at the target sweep \
             count. Nothing to do.");
-        return Ok((boundary, config.parameter_plan.validation_stats().to_vec()));
+        return Ok((boundary, reparam_validation));
     }
 
     // Write fit_state.toml with best params
@@ -1794,15 +1800,11 @@ pub fn run_method(
     }
 
     let mut start_values = std::collections::BTreeMap::new();
-    for spec in &config.estimated_params {
+    for spec in config.layout.estimated() {
         start_values.insert(spec.name.clone(), best_sweep.params[spec.index]);
     }
-    for p in &config.model.parameters {
-        if !start_values.contains_key(&p.name) {
-            if let Some(&idx) = config.compiled.param_index.get(p.name.as_str()) {
-                start_values.insert(p.name.clone(), config.base_params[idx]);
-            }
-        }
+    for (name, val) in config.layout.fixed_named() {
+        start_values.insert(name.to_string(), val);
     }
     let mut best_loglik = best_sweep.log_complete_data_ll;
     let mut best_chain_id = best_chain.0;
@@ -1875,11 +1877,11 @@ pub fn run_method(
         );
 
         // Header: all model parameter names (estimated first, then fixed)
-        let mut all_names: Vec<String> = config.estimated_params.iter()
+        let mut all_names: Vec<String> = config.layout.estimated().iter()
             .map(|s| s.name.clone()).collect();
-        let fixed_names: Vec<String> = config.model.parameters.iter()
-            .filter(|p| !config.estimated_params.iter().any(|e| e.name == p.name))
-            .map(|p| p.name.clone())
+        let fixed_pairs = config.layout.fixed_named();
+        let fixed_names: Vec<String> = fixed_pairs.iter()
+            .map(|(n, _)| (*n).to_string())
             .collect();
         all_names.extend(fixed_names.iter().cloned());
         // Leading `chain` `draw` key columns so each posterior draw is
@@ -1889,11 +1891,7 @@ pub fn run_method(
         writeln!(f, "chain\tdraw\t{}", all_names.join("\t")).unwrap();
 
         // Fixed values (constant across all draws)
-        let fixed_vals: Vec<f64> = fixed_names.iter().map(|name| {
-            config.compiled.param_index.get(name.as_str())
-                .map(|&idx| config.base_params[idx])
-                .unwrap_or(0.0)
-        }).collect();
+        let fixed_vals: Vec<f64> = fixed_pairs.iter().map(|(_, v)| *v).collect();
 
         let mut n_draws = 0usize;
         for ((chain_id, sweeps, _), base) in all_results.iter().zip(&inherited) {
@@ -1920,7 +1918,7 @@ pub fn run_method(
             // true 0-based sweep index (recorded on the draw, not re-derived), so
             // it joins to the same (chain, sweep) in `trajectories.tsv`.
             for sweep in sweeps {
-                let mut vals: Vec<String> = config.estimated_params.iter()
+                let mut vals: Vec<String> = config.layout.estimated().iter()
                     .map(|spec| format!("{:.17e}", sweep.params[spec.index]))
                     .collect();
                 vals.extend(fixed_vals.iter().map(|v| format!("{:.17e}", v)));
@@ -1963,7 +1961,7 @@ pub fn run_method(
 
     Ok((
         if resume { boundary } else { Vec::new() },
-        config.parameter_plan.validation_stats().to_vec(),
+        reparam_validation,
     ))
 }
 
@@ -2272,7 +2270,7 @@ fn count_weighted(base: (f64, usize), new: (f64, usize)) -> f64 {
 fn compute_diagnostics(
     results: &[(usize, Vec<PGASSweep>, Vec<f64>)],
     inherited: &[Option<super::resumed_chain::InheritedDraws>],
-    estimated_params: &[EstimatedParam],
+    estimated_params: &[super::layout::EstimatedSpec],
 ) -> MethodConvergence {
     let chain_ids: Vec<ChainIndex> = results.iter().map(|(c, _, _)| ChainIndex(*c)).collect();
     MethodConvergence::compute(&chain_ids, estimated_params.iter().enumerate().map(|(p, spec)| {

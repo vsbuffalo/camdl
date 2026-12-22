@@ -199,7 +199,7 @@ stored fit records the model with its start, so `camdl predict` and
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `bounds = [lo, hi]` | search range (hard wall; also truncates priors on Bayesian fits — `fit run` warns when resolved bounds cut off >5% of a fixed prior's mass). _Optional_ — defaults to the model's `parameters { p : rate in [lo,hi] }` domain; a `fit.toml` `bounds` may only **narrow** it, never loosen.                                                                                                                               |
 | `starts = [lo, hi]` | per-parameter starting box for spread rules (`lhs`, `uniform`, `uniform_unconstrained`, and `from_prior`'s no-prior fallback), separate from `bounds`. _Optional_ — defaults to `bounds`; must be finite with `lo < hi` and lie inside resolved `bounds`. Lets you draw starts in a finite box on an unbounded parameter (e.g. `R0 = { starts = [10, 189] }`) without walling the search or triggering `ParamNearBound`. |
-| `start = X`         | the base starting value. Optional — defaults to a draw within `starts` (else `bounds`; a model carries no parameter value to start from). See "Where a chain starts" below.                                                                                                                                                                                                                                              |
+| `start = X`         | optional written starting value. Read by `starts = "single"` (required for every estimated parameter) and by `from_mle` / `from_params` for parameters the source omits; ignored by spread rules and by complete `from_mle` / `from_params` sources. Also sets θ₀ when converting natural-scale step equivalents. See "Where a chain starts" below.                                                                      |
 | `prior = { … }`     | prior distribution. **Required** for a `pgas`/`pmmh`/`mh` method. It also picks the default chain starts under every method, `if2` included: `from_prior` when every estimated parameter has one. See "Priors" below.                                                                                                                                                                                                    |
 
 A parameter's step is not an `[estimate]` key: it is a setting of the method
@@ -390,8 +390,8 @@ depends on the box: widening the bounds of a `LogInterval` parameter increases
 ln(hi/lo), and with it the natural-scale step of the same z. After changing
 bounds, read the natural-scale step the launch table prints beside each
 parameter (`step(z)=0.050 ≈ 0.0093 natural at start 0.25`). It is the step
-converted at θ₀, the parameter's `start`, else the model's value, else the
-middle of its box; `run_inputs.json` records the same value under `steps`.
+converted at θ₀, the parameter's written `start` when given, else the middle of
+its finite box; `run_inputs.json` records the same value under `steps`.
 
 **`initial_state`.** A parameter that enters the model only through its initial
 state (`init { I = I0 }`) is selected by the data only through the state it sets
@@ -580,7 +580,7 @@ starts = "from_prior" # one independent draw per chain
 starts = "uniform_unconstrained"
 starts = "lhs"
 starts = "uniform"
-starts = "single" # every chain at the base point
+starts = "single" # every chain at the written `[estimate].start` values
 starts = { from_posterior = "@base" } # one row of @base's posterior per chain
 starts = { from_posterior = "@base", chains = [0, 1, 3] } # rows of those chains only
 starts = { from_table = "starts.tsv" } # row i of starts.tsv for chain i (no shuffle, no redraw)
@@ -595,10 +595,10 @@ whether the chains found the same posterior:
 
 | `starts`                          | where the chains start                                                                                                                                      |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `from_prior`                      | one draw from the declared priors per chain, restricted to `bounds`; base point unused                                                                      |
-| `uniform_unconstrained`           | Stan-style boundary-avoiding draws on the unconstrained scale over `starts` (else `bounds`); base point unused                                              |
-| `lhs`                             | Latin-hypercube stratified over `starts` (else `bounds`); base point unused                                                                                 |
-| `uniform`                         | chain 0 at the base point; the rest uniform within `starts` (else `bounds`)                                                                                 |
+| `from_prior`                      | one draw from the declared priors per chain, restricted to `bounds`; `[estimate].start` unused                                                              |
+| `uniform_unconstrained`           | Stan-style boundary-avoiding draws on the unconstrained scale over `starts` (else `bounds`); `[estimate].start` unused                                      |
+| `lhs`                             | Latin-hypercube stratified over `starts` (else `bounds`); `[estimate].start` unused                                                                         |
+| `uniform`                         | per-chain uniform draw within `starts` (else `bounds`) for every chain, chain 0 included; `[estimate].start` unused                                         |
 | `{ from_posterior = "<handle>" }` | a distinct row of a stored fit's posterior per chain (or of a draws TSV named directly); a source that lacks a column for an estimated parameter is refused |
 | `{ from_table = "<tsv>" }`        | analyst-supplied start-points TSV: chain `i` starts at row `i` (0-based, no shuffle and no redraw); fewer rows than chains or a missing column is refused   |
 
@@ -622,9 +622,9 @@ reporting a pass:
 
 | `starts`                     | where the chains start                                                                                                                                                                                                               |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `single`                     | every chain at the base point                                                                                                                                                                                                        |
-| `{ from_mle = "<handle>" }`  | every chain at a stored optimizer fit's point estimate (`if2`, `nl-*`; a `pgas`/`pmmh`/`mh` source is refused, since a sampler writes no MLE: use `from_posterior`); a parameter absent from the source falls back to bounds-uniform |
-| `{ from_params = "<toml>" }` | every chain at the values in a flat params TOML                                                                                                                                                                                      |
+| `single`                     | every chain at the written `[estimate].start` values; refused if any estimated parameter omits `start`                                                                                                                               |
+| `{ from_mle = "<handle>" }`  | every chain at a stored optimizer fit's point estimate (`if2`, `nl-*`; a `pgas`/`pmmh`/`mh` source is refused, since a sampler writes no MLE: use `from_posterior`); any parameter absent from the source requires a written `start` |
+| `{ from_params = "<toml>" }` | every chain at the values in a flat params TOML; any parameter absent from the file requires a written `start`                                                                                                                       |
 
 A **handle** names one stored fit run: `@label`, a prefix of the run's `run_id`,
 or the run's folder. A `fit.toml` never names a run and is refused, with the
@@ -661,13 +661,15 @@ bounds-uniform draw at province scale is routinely a start the filter cannot
 score, because a fixed relative error in a rate is a standardised residual that
 grows with the square root of the population; a prior carries the scale.
 
-**`[estimate].start` sets the base point** — one θ. It is load-bearing under
-`single` and `uniform` (and for a parameter a `from_mle` / `from_params` source
-does not name); the other rules ignore it on purpose, and `fit run` notes when a
-declared `start` was unused. The three spreading rules — `uniform`, `lhs`,
-`uniform_unconstrained` — fall back to the base point at `chains = 1`, since
-with one chain there is nothing to spread. The source-reading rules do not: they
-read from their source however many chains you asked for.
+**`[estimate].start` is an explicit starting value**, never invented when
+omitted. It is read only by `single` (where every estimated parameter must
+declare one) and by `from_mle` / `from_params` for parameters the source does
+not name. Every spread rule — `from_prior`, `uniform_unconstrained`, `lhs`,
+`uniform`, `from_posterior` and `from_table` — and any complete `from_mle` /
+`from_params` source ignore written `start` values at every chain count
+(including `chains = 1`), and `fit run` notes when a written `start` was unused.
+Under `pmmh` and `mh`, the pre-run likelihood check evaluates at chain 0's first
+valid start rather than at `[estimate].start`.
 
 `starts` is part of the method's identity: the same method under a different
 rule is a different run, and a sourced rule folds the source file's content into

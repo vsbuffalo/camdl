@@ -360,6 +360,7 @@ struct TableExport {
 fn resolution_matches_problem(
     estimated: &indexmap::IndexSet<String>,
     resolved_value: impl Fn(&str) -> Option<f64>,
+    focal_names: &[String],
     problem_estimate: &indexmap::IndexMap<String, crate::fit::config_v2::EstimateSpecV2>,
     problem_fixed: &indexmap::IndexMap<String, f64>,
 ) -> Result<(), String> {
@@ -370,6 +371,12 @@ fn resolution_matches_problem(
             problem_estimate.keys().cloned().collect::<Vec<_>>().join(", ")));
     }
     for (name, &value) in problem_fixed {
+        // A parameter named in both `--sweep` and `[fixed]` / `--fixed` stays
+        // unbound in the resolver so the user-facing focal-vs-fixed refusal
+        // below can report both sources.
+        if focal_names.contains(name) {
+            continue;
+        }
         let resolved = resolved_value(name);
         if resolved.map(f64::to_bits) != Some(value.to_bits()) {
             return Err(format!(
@@ -481,10 +488,7 @@ fn run_profile(
     };
 
     // The model before parameter resolution: the stored problem's compile,
-    // or for `nl-lbfgs` the compile with the state Jacobian. `mut` because
-    // the `[estimate]` start fall-back below (`seed_estimate_starts`, as
-    // `fit run` applies it) writes values into `model_pre.parameters[i].value`
-    // before the resolver runs.
+    // or for `nl-lbfgs` the compile with the state Jacobian.
     let (mut model_pre, _) = crate::util::load_ir(&ir_path)
         .unwrap_or_else(|e| { out.fail(format!("error: {}", e)); });
     // Every point runs this model, so it must be the stored compile the
@@ -666,28 +670,9 @@ fn run_profile(
             .map(Option::flatten)
             .unwrap_or_else(|e| { out.fail(format!("error: {}", e)); });
 
-    // The `[estimate]` start fall-back, by the function `fit run` uses
-    // (run-spec §1.4): an entry with a `start` carries it, one without
-    // (`beta = {}`) gets a draw within its bounds, recorded as
-    // `estimate_start_drawn`. Applied before the resolver, which refuses a
-    // parameter with no value. A swept parameter takes its value from the
-    // sweep at every point, so it needs no start of its own: it is never
-    // drawn from a prior, and a swept parameter still without a value
-    // afterwards is held at the first grid value, only so the resolver has
-    // one to carry.
-    let swept: std::collections::HashSet<String> =
-        sweep.iter().map(|s| s.name.clone()).collect();
-    let seeded = crate::fit::runner::seed_estimate_starts(
-        &mut model_pre, &fit_estimate, seed_base, &swept);
-    for sw in &sweep {
-        if let Some(p) = model_pre.parameters.iter_mut().find(|p| p.name == sw.name) {
-            if p.value.resolved_value().is_none() {
-                if let Some(&first) = sw.grid.expand().first() {
-                    p.value = p.value.with_value(first);
-                }
-            }
-        }
-    }
+    // Estimated and swept parameters stay unbound through parameter resolution:
+    // nuisance starts are drawn once via `chain_starts::draw_chain_starts`, and
+    // swept parameters take their grid values in `ParameterLayout::instantiate`.
 
     // ── The observation data the fit config binds ──
     //
@@ -696,9 +681,9 @@ fn run_profile(
     //
     // This sits before the resolver and the compile because the observation
     // anchors below fold over exactly these bindings, and
-    // `CompiledModel::new` refuses a model that still carries one. Binding is a
-    // pure read of the fit config plus `model.observations`, which neither the
-    // `[estimate].start` seeding above nor the resolver below touches.
+    // `CompiledModel::with_unbound` refuses a model that still carries one.
+    // Binding is a pure read of the fit config plus `model.observations`, which
+    // the resolver below does not touch.
     //
     // `None` means nothing was bound. That is reported after the compile, so
     // the capability gate keeps first say on an invocation that has a more
@@ -711,14 +696,15 @@ fn run_profile(
     });
 
     // Profile binds observation data, so it resolves a model's observation
-    // anchors, which `CompiledModel::new` would otherwise refuse. The window is
-    // folded from the bindings just resolved, so it is the same window every
-    // profile point scores.
+    // anchors, which `CompiledModel::with_unbound` would otherwise refuse. The
+    // window is folded from the bindings just resolved, so it is the same
+    // window every profile point scores.
     //
     // Everything downstream reads the substituted model: `model_pre` is the
     // resolver's input and `resolved.model` is what compiles, and this path
-    // loads the model once and calls `CompiledModel::new` once. A second fresh
-    // load of the compiled IR would bring back the unresolved anchor marker.
+    // loads the model once and calls `CompiledModel::with_unbound` once. A
+    // second fresh load of the compiled IR would bring back the unresolved
+    // anchor marker.
     //
     // With nothing bound, an anchored model is refused here rather than
     // deferred: it has no horizon at all, so nothing later can be computed from
@@ -798,12 +784,10 @@ fn run_profile(
         starts_values.as_ref().map(|(origin, values)|
             crate::params_resolver::StartsValues { origin, values }),
     ).unwrap_or_else(|e| { out.fail(format!("error: {}", e)); });
-    let mut resolved = resolved;
     let resolved_value = |name: &str| resolved.model.parameters.iter().find(|p| p.name == name).and_then(|p| p.value.resolved_value());
-    if let Err(e) = resolution_matches_problem(&resolved.estimate_set, resolved_value, &fit_estimate, &fit_toml_fixed_indexmap) {
+    if let Err(e) = resolution_matches_problem(&resolved.estimate_set, resolved_value, &focal_names, &fit_estimate, &fit_toml_fixed_indexmap) {
         out.fail(format!("error: internal: {e}"));
     }
-    resolved.attribute_seeded_starts(&seeded);
     crate::params_resolver::emit_notices(out, &[&resolved]);
     // The grid writes each focal value straight over the parameter, so a
     // scenario's value for a focal parameter is replaced at every point: said
@@ -826,10 +810,12 @@ fn run_profile(
     let fit_toml_fixed: HashMap<String, f64> = fit_toml_fixed_indexmap
         .iter().map(|(k, &v)| (k.clone(), v)).collect();
 
-    let compiled = Arc::new(CompiledModel::new(model.clone())
+    let initial_unbound: Vec<usize> = model.parameters.iter().enumerate()
+        .filter_map(|(i, p)| p.value.resolved_value().is_none().then_some(i))
+        .collect();
+    let mut compiled = Arc::new(CompiledModel::with_unbound(model.clone(), &initial_unbound)
         .unwrap_or_else(|e| { out.fail(format!("{:?}", e)); })
         .with_eval_settings(crate::env::eval_settings(allow_degenerate_rates)));
-    let base_params = compiled.default_params.clone();
 
     // Reject overdispersed models on the ODE backend (and any other
     // backend / model-capability mismatch). The (algorithm, backend) check
@@ -1172,19 +1158,57 @@ fn run_profile(
         ).map_err(|e| e.to_string()));
 
     // Specs honour the fit config's `[estimate]` bounds when it gives them,
-    // through `build_if2_params_from_specs`; a fit may not loosen the model's
-    // range.
+    // through `build_estimated_specs_from_specs`; a fit may not loosen the
+    // model's range. No start values are invented here.
     let specs: Vec<crate::fit::runner::ParamSpec> = param_names_to_estimate.iter().map(|name| {
         let from_fit = fit_estimate.get(name);
         crate::fit::runner::ParamSpec {
             name: name.clone(),
             bounds: from_fit.and_then(|e| e.bounds),
+            written_start: from_fit.and_then(|e| e.start),
         }
     }).collect();
 
-    let if2_params: Vec<sim::inference::if2::EstimatedParam> = crate::fit::runner::build_if2_params_from_specs(
-        &model, &compiled, &base_params, &specs,
-    ).unwrap_or_else(|e| { out.fail(format!("error: {}", e)); });
+    let if2_params: Vec<crate::fit::layout::EstimatedSpec> =
+        crate::fit::runner::build_estimated_specs_from_specs(
+            &model, &compiled, &specs,
+        ).unwrap_or_else(|e| { out.fail(format!("error: {}", e)); });
+
+    let layout = {
+        let param_names: Vec<String> = model.parameters.iter().map(|p| p.name.clone()).collect();
+        let swept_specs: Vec<crate::fit::layout::SweptSpec> = focal_grids
+            .iter()
+            .map(|fg| crate::fit::layout::SweptSpec { name: fg.name.clone(), index: fg.param_idx })
+            .collect();
+        let est_indices: std::collections::HashSet<usize> =
+            if2_params.iter().map(|p| p.index).collect();
+        let swept_indices: std::collections::HashSet<usize> =
+            swept_specs.iter().map(|p| p.index).collect();
+        let mut fixed_pairs: Vec<(usize, f64)> = Vec::new();
+        for (i, p) in model.parameters.iter().enumerate() {
+            if est_indices.contains(&i) || swept_indices.contains(&i) {
+                continue;
+            }
+            let Some(val) = p.value.resolved_value() else {
+                out.fail(format!(
+                    "error: fixed parameter '{}' has no resolved value", p.name));
+            };
+            fixed_pairs.push((i, val));
+        }
+        Arc::new(
+            crate::fit::layout::ParameterLayout::new(
+                param_names, fixed_pairs, if2_params.clone(), swept_specs,
+            )
+            .unwrap_or_else(|e| out.fail(format!("error: {e}"))),
+        )
+    };
+    let layout_unbound = layout.unbound_indices();
+    if layout_unbound != initial_unbound {
+        compiled = Arc::new(CompiledModel::with_unbound(model.clone(), &layout_unbound)
+            .unwrap_or_else(|e| { out.fail(format!("{:?}", e)); })
+            .with_eval_settings(crate::env::eval_settings(allow_degenerate_rates)));
+    }
+
     // The steps an IF2 cell takes: `--rw-sd NAME=SD` (natural scale) when
     // given, else the `--fit` config's `[method.perturbation]` SD in z when
     // its method is IF2, else the map's default. The timing is the table's
@@ -1205,7 +1229,7 @@ fn run_profile(
     }
     let (fit_perturbation, written_steps): (indexmap::IndexMap<_, _>, Vec<crate::fit::runner::WrittenStep>) =
         if matches!(profile_algo, ProfileAlgo::If2) {
-            let steps = if2_params.iter().map(|p| {
+            let steps: Vec<crate::fit::runner::WrittenStep> = if2_params.iter().map(|p| {
                 use crate::fit::runner::{WrittenSd, WrittenStep};
                 let table = fit_perturbation.get(&p.name);
                 let sd = match (rw_sd_map_raw.get(&p.name).and_then(|v| *v), table.and_then(|t| t.sd)) {
@@ -1219,7 +1243,15 @@ fn run_profile(
                     sim::inference::types::PerturbAt::EveryObservation
                 };
                 WrittenStep::of(p, sd, at)
-            }).collect();
+            }).collect::<Result<Vec<_>, String>>()
+                .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+            for (p, s) in if2_params.iter().zip(&steps) {
+                if let (Some(nat), Some(t0)) = (s.natural_sd, s.conversion_point) {
+                    out.say(format_args!(
+                        "profile: --rw-sd {}={} -> z_sd={:.4} ({})",
+                        p.name, nat, s.z_sd, t0.describe()));
+                }
+            }
             (fit_perturbation, steps)
         } else {
             (indexmap::IndexMap::new(), Vec::new())
@@ -1247,8 +1279,17 @@ fn run_profile(
     ) {
         let estimated: std::collections::HashSet<&str> =
             if2_params.iter().map(|p| p.name.as_str()).collect();
+        let mut preflight_params = vec![f64::NAN; layout.n_params()];
+        for &(idx, val) in layout.fixed() {
+            preflight_params[idx] = val;
+        }
+        for fg in &focal_grids {
+            if let Some(&first) = fg.values.first() {
+                preflight_params[fg.param_idx] = first;
+            }
+        }
         if let Err(e) = sim::inference::gradient_capability::preflight_gradient_ode(
-            &compiled, &base_params, &estimated,
+            &compiled, &preflight_params, &estimated,
         ) {
             out.fail(format!(
                 "error: --algorithm nl-lbfgs takes each cell's optimum with the ODE \
@@ -1403,27 +1444,27 @@ fn run_profile(
             .iter()
             .map(|s| (s.name.clone(), crate::fit::runner::resolve_prior(&s.name, &fit_estimate, &resolved.model).0))
             .collect();
-        // The rules bind the resolver's `estimate_set`, which here is the fit
-        // config's [estimate] keys: it still holds a swept name (pinned per
-        // cell, so a source need not carry it). A cell estimates
-        // `if2_params`, so that is the set the starts bind.
-        let mut starts_view = resolved.clone();
-        starts_view.estimate_set = if2_params.iter().map(|p| p.name.clone()).collect();
-        let draw_specs = crate::fit::runner::build_start_draw_specs(&if2_params, &fit_estimate, &resolved.model)
+        let draw_specs = crate::fit::runner::build_start_draw_specs(layout.estimated(), &fit_estimate, &resolved.model)
             .unwrap_or_else(|e| out.fail(format!("error: {e}")));
         let ctx = crate::fit::chain_starts::StartContext {
-            resolved: &starts_view,
-            base_specs: &if2_params,
+            layout: &layout,
             draw_specs: &draw_specs,
             priors: &priors,
+            // Swept parameters are unbound here; `check_params` runs per grid
+            // point on the instantiated `ChainVector`.
+            check_model: None,
         };
         crate::fit::chain_starts::draw_chain_starts(&ctx, &resolved_starts, n_starts, seed_base)
             .unwrap_or_else(|e| {
                 out.fail(format!("error: profile --starts {}: {}", init_method, e));
             })
     };
-    let per_start_params: Arc<Vec<Vec<sim::inference::if2::EstimatedParam>>> =
-        Arc::new(drawn_starts.to_estimated_params(&if2_params));
+    let per_start_params: Arc<Vec<Vec<sim::inference::if2::EstimatedParam>>> = Arc::new(
+        drawn_starts
+            .to_estimated_params(&layout)
+            .unwrap_or_else(|e| out.fail(format!("error: {e}"))),
+    );
+    let drawn_starts = Arc::new(drawn_starts);
 
     let process = Arc::new(ChainBinomialProcess::new(compiled.clone()));
     // The multi-stream observation model, built from the loaded `ObsStream`s.
@@ -1521,6 +1562,27 @@ fn run_profile(
     // provenance file no identity holds: per-parameter resolution provenance,
     // the notices, per-chain init provenance, the prior sources and the
     // training partition.
+    let step_conversions: std::collections::BTreeMap<String, serde_json::Value> = if2_params
+        .iter()
+        .zip(&written_steps)
+        .filter_map(|(p, s)| {
+            let (nat, t0) = (s.natural_sd?, s.conversion_point?);
+            let source = match t0.from {
+                crate::fit::steps::Theta0From::Start => "start",
+                crate::fit::steps::Theta0From::ModelValue => "model_value",
+                crate::fit::steps::Theta0From::BoxMidpoint => "box_midpoint",
+            };
+            Some((
+                p.name.clone(),
+                serde_json::json!({
+                    "natural_sd": nat,
+                    "z_sd": s.z_sd,
+                    "theta0": t0.value,
+                    "theta0_from": source,
+                }),
+            ))
+        })
+        .collect();
     let run_provenance_json = serde_json::json!({
         "parameters_provenance":
             serde_json::to_value(&parameters_provenance).unwrap_or(serde_json::Value::Null),
@@ -1533,6 +1595,7 @@ fn run_profile(
                 .unwrap_or(serde_json::Value::Null),
         "init_provenance":
             serde_json::to_value(&init_provenance).unwrap_or(serde_json::Value::Null),
+        "step_conversions": step_conversions,
         // Where each estimated parameter's prior came from, and the model
         // prior a `--fit` prior displaced.
         "resolved_priors": resolved_priors_entries,
@@ -1763,7 +1826,7 @@ fn run_profile(
     // computes on a model compiled for it alone.
     let compile_per_point = forcing.allowed() && compiled.time_func_cache.iter().any(|f| f.range.is_some());
     let compile_point = || -> Result<(Arc<CompiledModel>, Arc<ChainBinomialProcess>, Arc<MultiStreamObsModel>), String> {
-        let compiled = Arc::new(CompiledModel::new(model.clone())
+        let compiled = Arc::new(CompiledModel::with_unbound(model.clone(), &layout.unbound_indices())
             .map_err(|e| format!("{e:?}"))?
             .with_eval_settings(crate::env::eval_settings(allow_degenerate_rates)));
         let specs = crate::fit::runner::stream_specs_from_obs_streams(&streams);
@@ -1804,11 +1867,32 @@ fn run_profile(
         let if2_params = Arc::clone(&if2_params);
         let focal_values: Vec<f64> = grid_points[grid_idx].iter().map(|&(_, v)| v).collect();
 
-        // Pin focal parameters
-        let mut params = base_params.clone();
-        for &(idx, val) in &grid_points[grid_idx] {
-            params[idx] = val;
+        // A point a structural error stopped was not scored: it is failed
+        // with that error, and the profile ends with no table.
+        let fail_point = |run: store::Run<crate::profile_store::ProfilePoint>, reason: String| {
+            let _ = run.fail("evaluating", &reason);
+            point_failures.lock().unwrap_or_else(|e| e.into_inner())
+                .push(format!("profile grid point {grid_idx} (start {start_idx}): {reason}"));
+        };
+
+        // Instantiate the complete parameter vector for this (grid_point, start)
+        // pair and run per-point model parameter checks (e.g. Fourier periods).
+        let grid_point = crate::fit::layout::GridPoint::from_pairs(
+            focal_grids.iter().zip(grid_points[grid_idx].iter())
+                .map(|(fg, &(_, val))| (fg.name.clone(), val)),
+        );
+        let chain_vec = match layout.instantiate(&drawn_starts.starts[start_idx], &grid_point) {
+            Ok(v) => v,
+            Err(e) => {
+                fail_point(run, e.to_string());
+                return;
+            }
+        };
+        if let Err(e) = compiled.check_params(chain_vec.as_slice()) {
+            fail_point(run, e.to_string());
+            return;
         }
+        let params = chain_vec.into_vec();
 
         let job_seed = run.identity().seed.seed;
         let job_t0 = std::time::Instant::now();
@@ -1828,13 +1912,6 @@ fn run_profile(
         // start produced (the cooling end state for IF2, the completion flag
         // for both), written to the point's `[diagnostics]` block.
         let mut diag = crate::profile_diagnostics::PerStartDiagnostics::default();
-        // A point a structural error stopped was not scored: it is failed
-        // with that error, and the profile ends with no table.
-        let fail_point = |run: store::Run<crate::profile_store::ProfilePoint>, reason: String| {
-            let _ = run.fail("evaluating", &reason);
-            point_failures.lock().unwrap_or_else(|e| e.into_inner())
-                .push(format!("profile grid point {grid_idx} (start {start_idx}): {reason}"));
-        };
         // The error a stage stopped with, when the point is stored at -inf.
         let mut cause: Option<NonFiniteCause> = None;
         let (final_loglik, mle_params): (f64, Vec<f64>) = match profile_algo {
@@ -2263,7 +2340,7 @@ fn starts_values_from_init_method(
 /// It ends with a `[diagnostics]` block holding the per-start convergence
 /// record.
 fn render_mle_toml(
-    if2_params: &[sim::inference::if2::EstimatedParam],
+    if2_params: &[crate::fit::layout::EstimatedSpec],
     focal_values: &[f64],
     focal_names: &[&str],
     mle: &[f64],
@@ -2500,12 +2577,12 @@ mod tests {
         let fixed: indexmap::IndexMap<String, f64> = [("N0".to_string(), 1000.0)].into_iter().collect();
         let model = |n0: f64| move |name: &str| match name { "beta" => Some(0.5), "N0" => Some(n0), _ => None };
         let estimated: indexmap::IndexSet<String> = ["beta".to_string()].into_iter().collect();
-        assert_eq!(resolution_matches_problem(&estimated, model(1000.0), &estimate, &fixed), Ok(()));
+        assert_eq!(resolution_matches_problem(&estimated, model(1000.0), &[], &estimate, &fixed), Ok(()));
         let off_by_a_bit = f64::from_bits(1000.0f64.to_bits() + 1);
-        let e = resolution_matches_problem(&estimated, model(off_by_a_bit), &estimate, &fixed).unwrap_err();
+        let e = resolution_matches_problem(&estimated, model(off_by_a_bit), &[], &estimate, &fixed).unwrap_err();
         assert!(e.starts_with("N0 resolved to"), "{e}");
         let none: indexmap::IndexSet<String> = indexmap::IndexSet::new();
-        let e = resolution_matches_problem(&none, model(1000.0), &estimate, &fixed).unwrap_err();
+        let e = resolution_matches_problem(&none, model(1000.0), &[], &estimate, &fixed).unwrap_err();
         assert!(e.contains("not the stored problem's [estimate] (beta)"), "{e}");
     }
 
@@ -2565,11 +2642,11 @@ mod tests {
 
     // ── render_mle_toml: the per-start leaf body ──────────────────────
 
-    fn estimated_param(name: &str, index: usize) -> sim::inference::if2::EstimatedParam {
-        sim::inference::if2::EstimatedParam {
+    fn estimated_param(name: &str, index: usize) -> crate::fit::layout::EstimatedSpec {
+        crate::fit::layout::EstimatedSpec {
             name: name.into(), index,
-            initial: 0.5,
             transform: sim::inference::types::Transform::Interval { lo: 0.0, hi: 1.0 },
+            written_start: Some(0.5),
         }
     }
 

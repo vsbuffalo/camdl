@@ -1285,7 +1285,9 @@ fn run_pfilter(
                     .map(|rows| rows.iter().map(|(n, c)| (n.clone(), *c as u64)).collect()),
                 binomial: smc_config.binomial.into(),
             },
-            params: crate::camdl_store::ResolvedParams::new(resolved.params.iter().map(|p| (p.name.clone(), p.value)))
+            params: crate::camdl_store::ResolvedParams::new(
+                resolved.params.iter().filter_map(|p| p.bound_value().map(|v| (p.name.clone(), v)))
+            )
                 .unwrap_or_else(|e| out.fail(format!("error: the scored point: {e}"))),
             scenario: crate::camdl_store::ActiveInterventions::of(&model),
             seed: crate::camdl_store::ProcessSeed { seed },

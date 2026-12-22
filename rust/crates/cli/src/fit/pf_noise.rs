@@ -30,7 +30,7 @@
 //! the true `λ → 0` ceiling and the check can warn where a root does exist —
 //! a false alarm, which is why the disposition is warn-and-proceed rather than
 //! refuse. The direction is the usual one and not a guarantee: a θ' that lands
-//! somewhere quieter than the base point pushes the reported number above the
+//! somewhere quieter than the checked point pushes the reported number above the
 //! limit instead. [`report`] says this in the output rather than leaving the
 //! number to read as the limit itself.
 //!
@@ -66,11 +66,13 @@
 //!    is taken at a `θ'` drawn from the initial proposal rather than at `θ`
 //!    (see [`draw_proposed_theta`]).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
-use sim::inference::if2::EstimatedParam;
 use sim::rng::StatefulRng;
 
+use super::layout::EstimatedSpec;
 use super::runner::{self, FitRunConfig};
 
 /// Evaluation pairs the preflight measures.
@@ -93,15 +95,27 @@ const GAUSSIAN_OBS_FLOOR: usize = 20;
 /// collide with any particle-filter seed derived from the same method seed.
 const THETA_PRIME_STREAM: u64 = 0x9E37_79B9_7F4A_7C15;
 
+/// Seed for the pre-run likelihood-noise check, derived from the fit's seed
+/// with a dedicated domain tag so it never coincides with any chain's seed
+/// (`crate::util::derive_chain_seed(fit_seed, chain_id)`).
+pub fn preflight_seed(fit_seed: u64) -> u64 {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"camdl/pmmh/preflight-noise-check/v1");
+    h.update(fit_seed.to_le_bytes());
+    let digest = h.finalize();
+    u64::from_le_bytes(digest[..8].try_into().unwrap())
+}
+
 /// The measured likelihood noise for one pseudo-marginal method, persisted with
 /// the method artifact.
 ///
 /// Everything here is needed to read `sigma` and `s`: the particle count
 /// because `sigma ∝ 1/sqrt(N)`, and the pair count because it sets the
 /// standard error of both spreads.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PfNoiseCheck {
-    /// Standard deviation of a single `log L̂` at the base θ.
+    /// Standard deviation of a single `log L̂` at the checked θ.
     pub sigma: f64,
     /// Standard deviation of `log L̂(θ') − log L̂(θ)` over independent
     /// evaluations.
@@ -110,11 +124,16 @@ pub struct PfNoiseCheck {
     pub n_particles: usize,
     /// Evaluation pairs behind both spreads.
     pub pairs: usize,
-    /// Mean of the `log L̂` evaluations at the base θ — the `log L̂ mean` the
+    /// Mean of the `log L̂` evaluations at the checked θ — the `log L̂ mean` the
     /// check prints. NaN in a `fit_state.toml` written before it was recorded,
     /// so an old record cannot show a mean it never had.
     #[serde(default = "f64_nan")]
     pub ll_mean: f64,
+    /// The estimated parameter vector at which the pre-run check evaluated
+    /// (chain 0's first start passing `check_params`). Empty in records
+    /// written before this field existed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub theta: BTreeMap<String, f64>,
 }
 
 fn f64_nan() -> f64 {
@@ -243,6 +262,7 @@ pub fn summarize(
         n_particles,
         pairs: n,
         ll_mean: base_lls.iter().sum::<f64>() / n as f64,
+        theta: BTreeMap::new(),
     })
 }
 
@@ -272,7 +292,7 @@ fn sample_sd(xs: &[f64]) -> f64 {
 /// persisted.
 pub fn draw_proposed_theta(
     base: &[f64],
-    specs: &[EstimatedParam],
+    specs: &[EstimatedSpec],
     proposal_sd: &[f64],
     seed: u64,
 ) -> Vec<f64> {
@@ -290,10 +310,10 @@ pub fn draw_proposed_theta(
 /// [`draw_proposed_theta`] for scalar plans, and proposes in active coordinate
 /// `z` space when joint reparameterization maps are selected. Returns `Err`
 /// on a map fault or if no in-box proposal can be drawn at the initial scales
-/// (never silently falling back to the unmoved base point).
+/// (never silently falling back to the unmoved checked point).
 pub fn draw_proposed_theta_with_plan(
     base: &[f64],
-    specs: &[EstimatedParam],
+    specs: &[EstimatedSpec],
     plan: &sim::inference::parameter_plan::ParameterPlan,
     proposal_sd: &[f64],
     seed: u64,
@@ -343,11 +363,11 @@ pub fn measure(
     // Base-θ seeds are `seed + i`, and the mean of these evaluations is the
     // method's `initial_loglik`. The θ' evaluations take the block above.
     let base_lls = (0..pairs)
-        .map(|i| runner::run_quick_pfilter(config, base, n_particles, seed + i as u64))
+        .map(|i| runner::run_quick_pfilter(config, base, n_particles, seed.wrapping_add(i as u64)))
         .collect::<Result<Vec<f64>, _>>()?;
     let proposed_lls = (0..pairs)
         .map(|i| runner::run_quick_pfilter(
-            config, proposed, n_particles, seed + (pairs + i) as u64))
+            config, proposed, n_particles, seed.wrapping_add((pairs + i) as u64)))
         .collect::<Result<Vec<f64>, _>>()?;
     Ok((base_lls, proposed_lls))
 }
@@ -584,7 +604,7 @@ mod tests {
     }
 
     fn check_at(s: f64, sigma: f64) -> PfNoiseCheck {
-        PfNoiseCheck { sigma, s, n_particles: 19_200, pairs: NOISE_PAIRS, ll_mean: -100.0 }
+        PfNoiseCheck { sigma, s, n_particles: 19_200, pairs: NOISE_PAIRS, ll_mean: -100.0, theta: BTreeMap::new() }
     }
 
     /// The defect this replaces: `σ = 2` printed a green "PF variance OK
@@ -592,7 +612,7 @@ mod tests {
     #[test]
     fn a_sigma_of_two_is_reported_as_below_the_target_not_as_ok() {
         let c = check_at(2.0 * std::f64::consts::SQRT_2, 2.0);
-        let out = report(&PfNoiseCheck { ll_mean: -1234.5, ..c }, 17, 84);
+        let out = report(&PfNoiseCheck { ll_mean: -1234.5, ..c.clone() }, 17, 84);
         assert!(!out.contains("OK"), "must not bless the run: {out}");
         assert!(out.contains("2·Φ(-s/2) = 15.7%"), "ceiling missing: {out}");
         assert!(out.contains("24.6%"), "target missing: {out}");
@@ -608,7 +628,7 @@ mod tests {
     #[test]
     fn a_quiet_filter_clears_the_target_and_states_the_assumption() {
         let c = check_at(0.5 * std::f64::consts::SQRT_2, 0.5);
-        let out = report(&PfNoiseCheck { ll_mean: -1234.5, ..c }, 17, 84);
+        let out = report(&PfNoiseCheck { ll_mean: -1234.5, ..c.clone() }, 17, 84);
         assert!(out.contains("ceiling above target"), "{out}");
         assert!(out.contains("approximately Gaussian"), "{out}");
         assert!(out.contains("84 observation"), "{out}");
@@ -719,13 +739,15 @@ mod tests {
     fn theta_prime_is_one_deterministic_draw_from_the_initial_proposal() {
         use sim::inference::types::Transform;
         let specs = vec![
-            EstimatedParam {
-                name: "beta".into(), index: 0, initial: 0.4,
+            EstimatedSpec {
+                name: "beta".into(), index: 0,
                 transform: Transform::for_domain(0.001, 5.0, true).expect("domain"),
+                written_start: Some(0.4),
             },
-            EstimatedParam {
-                name: "gamma".into(), index: 1, initial: 0.2,
+            EstimatedSpec {
+                name: "gamma".into(), index: 1,
                 transform: Transform::for_domain(0.01, 1.0, true).expect("domain"),
+                written_start: Some(0.2),
             },
         ];
         let base = vec![0.4, 0.2, 999.0];
@@ -742,5 +764,50 @@ mod tests {
         for (x, b) in still.iter().zip(&base) {
             assert!((x - b).abs() <= 1e-14 * b.abs(), "zero step moved {b} to {x}");
         }
+    }
+
+    /// Proposal test 15: the pre-run check's seed (and every seed derived from
+    /// it for θ' and paired filter evaluations) differs from every chain's seed
+    /// (`derive_chain_seed(fit_seed, chain_id)`) for chain counts up to 1024,
+    /// and changing the number of pre-run draws leaves every chain's seed
+    /// (and therefore its RNG stream) unchanged.
+    #[test]
+    fn preflight_seed_never_coincides_with_any_chain_seed() {
+        for fit_seed in [0u64, 1, 2, 7, 42, 999_999, u64::MAX - 1, u64::MAX] {
+            let pf_seed = preflight_seed(fit_seed);
+            let theta_prime_seed = pf_seed ^ THETA_PRIME_STREAM;
+            let chain_seeds: std::collections::HashSet<u64> = (0..1024usize)
+                .map(|c| crate::util::derive_chain_seed(fit_seed, c))
+                .collect();
+            assert!(
+                !chain_seeds.contains(&pf_seed),
+                "fit_seed={fit_seed}: preflight_seed collided with a chain seed"
+            );
+            assert!(
+                !chain_seeds.contains(&theta_prime_seed),
+                "fit_seed={fit_seed}: theta_prime_seed collided with a chain seed"
+            );
+            for i in 0..(4 * NOISE_PAIRS) {
+                let eval_seed = pf_seed.wrapping_add(i as u64);
+                assert!(
+                    !chain_seeds.contains(&eval_seed),
+                    "fit_seed={fit_seed} pair_idx={i}: preflight eval seed collided with a chain seed"
+                );
+            }
+        }
+        // Varying the number of preflight pairs uses only `preflight_seed` and
+        // cannot affect `derive_chain_seed(fit_seed, chain_id)` or any
+        // StatefulRng initialized from it.
+        let fit_seed = 42u64;
+        let mut chain0_a = StatefulRng::new(crate::util::derive_chain_seed(fit_seed, 0));
+        let mut pf_rng = StatefulRng::new(preflight_seed(fit_seed));
+        for _ in 0..500 {
+            let _ = pf_rng.normal();
+        }
+        let mut chain0_b = StatefulRng::new(crate::util::derive_chain_seed(fit_seed, 0));
+        assert_eq!(
+            (chain0_a.normal().to_bits(), chain0_a.normal().to_bits()),
+            (chain0_b.normal().to_bits(), chain0_b.normal().to_bits()),
+        );
     }
 }

@@ -627,8 +627,8 @@ impl Arm {
         let resolved = resolve_arm(model, &self.fit_base, "contrast arm", run, &overrides)?;
         let mut pvec = self.compiled.default_params.clone();
         for rp in &resolved.params {
-            if let Some(&idx) = self.compiled.param_index.get(rp.name.as_str()) {
-                pvec[idx] = rp.value;
+            if let (Some(&idx), Some(v)) = (self.compiled.param_index.get(rp.name.as_str()), rp.bound_value()) {
+                pvec[idx] = v;
             }
         }
 

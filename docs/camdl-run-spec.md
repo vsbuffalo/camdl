@@ -95,8 +95,10 @@ backend or integrator runs with a note naming both.
 Parameter resolution for the simulate-side commands (`simulate`, `pfilter`,
 `profile`, `eval`) is a single function, `params_resolver::resolve_parameters`
 (`fit run` calls it too), which is the only writer of
-`model.parameters[i].value` outside the IR layer. It layers six tiers, last
-wins:
+`model.parameters[i].value` outside the IR layer. On a fit or profile, it binds
+fixed parameters through the six tiers below and leaves estimated and swept
+parameters **unbound** (clearing any IR value on them); no implicit starting
+value is invented. Fixed parameters resolve last-wins:
 
 ```
 1.  compiled-in value        (`p.value` already in the IR; see below)
@@ -340,15 +342,14 @@ neither-and-not-in-the-model is a hard error before the fit starts. On the
 simulate side the rule is weaker: the resolver walks the tiers above and errors
 only if _no_ tier supplied a value. Because a `.camdl` declaration carries no
 value, a simulate-side run needs a value for every parameter from a params file,
-a scenario, a draw or sweep, or `--param`. An `[estimate]` parameter the model
-gives no value is seeded with its `[estimate].start`, or a draw within its
-bounds when the entry has none, and recorded as `estimate_start` or
-`estimate_start_drawn`: a reference point, not any chain's start, which
-`init_provenance` records. `fit run` and `profile --fit` seed through the same
-function, so `beta = {}` means the same in both; a profile's swept parameter
-takes its value from the sweep and needs no start. A refusal names the flags the
-command has (`--params`/`--param` on `simulate`, `pfilter` and `eval`;
-`--fixed-file`/`--fixed` on `fit` and `profile`).
+a scenario, a draw or sweep, or `--param`. An `[estimate]` parameter or a
+profile's swept parameter has no value at resolution time: it stays unbound in
+the compiled model (`CompiledModel::with_unbound`) and carries no `value` or
+`source` in `fit.meta.json` or `provenance.json`. Realised starting values for
+each chain come only from the starts rule (`chain_starts.tsv`), and a profile's
+swept parameter takes its value from the grid and needs no start. A refusal
+names the flags the command has (`--params`/`--param` on `simulate`, `pfilter`
+and `eval`; `--fixed-file`/`--fixed` on `fit` and `profile`).
 
 **Sweeps are orthogonal to everything.** A sweep is "run this thing at multiple
 parameter values," and it works on both sides. `simulate --sweep NAME=GRID`
@@ -5313,12 +5314,12 @@ scored.
 Each entry is `[estimate.<param>]` (or an inline table under `[estimate]`).
 `EstimateSpecV2` (`config_v2.rs`):
 
-| key      | type         | default                     | meaning                                                                                                                                                                                                                                                                                                                                                                                 |
-| -------- | ------------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bounds` | `[lo, hi]`   | the model's `in [lo, hi]`   | Search box. May only **narrow** the model's declared range; loosening is an error.                                                                                                                                                                                                                                                                                                      |
-| `starts` | `[lo, hi]`   | `bounds`                    | Finite box `[lo, hi]` (`lo < hi`, inside the resolved `bounds`) from which box-spreading start rules (`lhs`, `uniform`, `uniform_unconstrained`, and `from_prior`'s no-prior fallback) draw initial values. Does not wall the search or truncate the prior, and belongs to the run's start identity rather than the scientific problem.                                                 |
-| `start`  | float        | a draw within the start box | The base point: where `starts = "single"` puts every chain, and where `uniform` puts chain 1; the other spread rules read it only at one chain, and the sourced rules not at all. Under `pmmh`/`mh` it is also the point of the pre-run likelihood check. A written `start` is θ₀, the point at which the launch table and `run_inputs.json` give each step's natural-scale equivalent. |
-| `prior`  | inline table | the model's `~` declaration | See the wire format below. Required in some form for `pgas`/`pmmh`/`mh`.                                                                                                                                                                                                                                                                                                                |
+| key      | type         | default                     | meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| -------- | ------------ | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bounds` | `[lo, hi]`   | the model's `in [lo, hi]`   | Search box. May only **narrow** the model's declared range; loosening is an error.                                                                                                                                                                                                                                                                                                                                                                                |
+| `starts` | `[lo, hi]`   | `bounds`                    | Finite box `[lo, hi]` (`lo < hi`, inside the resolved `bounds`) from which box-spreading start rules (`lhs`, `uniform`, `uniform_unconstrained`, and `from_prior`'s no-prior fallback) draw initial values. Does not wall the search or truncate the prior, and belongs to the run's start identity rather than the scientific problem.                                                                                                                           |
+| `start`  | float        | none                        | Optional written starting value. Read by `starts = "single"` (required for every estimated parameter) and by `from_mle` / `from_params` for any estimated parameter the source omits; ignored by every spread rule (`from_prior`, `uniform_unconstrained`, `lhs`, `uniform`, `from_posterior`, `from_table`) and by complete `from_mle` / `from_params` sources. When given, also sets θ₀ where natural-scale steps are converted (else the finite box midpoint). |
+| `prior`  | inline table | the model's `~` declaration | See the wire format below. Required in some form for `pgas`/`pmmh`/`mh`.                                                                                                                                                                                                                                                                                                                                                                                          |
 
 An entry with no fields at all (`beta = {}`) is legal: it means "estimate this,
 take the bounds and the prior from the model." A step is not an `[estimate]`
@@ -5612,20 +5613,23 @@ explored.
 | `from_prior`                      | spread | One draw per chain from each parameter's resolved prior (`fit.toml` `prior` over the model's `~`, §12.1). The default whenever every estimated parameter has one.                |
 | `uniform_unconstrained`           | spread | i.i.d. `U(-2, 2)` on the unconstrained scale, squashed and mapped into bounds. Boundary-avoiding and scale-invariant; Stan's default. The fallback default.                      |
 | `lhs`                             | spread | Latin-hypercube stratified over bounds, log-scale-aware for `Log` parameters. Best full-bounds coverage at low chain counts.                                                     |
-| `uniform`                         | spread | Per-chain uniform draw within natural-scale bounds. Clumps for `Log` parameters.                                                                                                 |
+| `uniform`                         | spread | Per-chain uniform draw within `starts` (else `bounds`) for every chain, chain 0 included. Clumps for `Log` parameters.                                                           |
 | `{ from_posterior = "<handle>" }` | spread | One row per chain, drawn without replacement from a fit's `draws.tsv` (or a draws TSV path) in a seed-determined order. Refused on a source that wrote no `draws.tsv`.           |
 | `{ from_table = "<path>" }`       | spread | Analyst-supplied start-points TSV: chain `i` starts at row `i` (0-based, no shuffle, no redraw). Fewer rows than chains, a missing column, or an out-of-bounds value is refused. |
-| `single`                          | point  | Every chain at the base point (`[estimate].start`, else the model's value).                                                                                                      |
-| `{ from_mle = "<handle>" }`       | point  | Every chain at a stored fit's estimate (its leaf's `fit_state.toml`).                                                                                                            |
-| `{ from_params = "<path>" }`      | point  | Every chain at the point in a hand-written flat params TOML.                                                                                                                     |
+| `single`                          | point  | Every chain at the written `[estimate].start` values. Refused if any estimated parameter omits `start`, even when the IR carries a value for it.                                 |
+| `{ from_mle = "<handle>" }`       | point  | Every chain at a stored fit's estimate (its leaf's `fit_state.toml`); any estimated parameter absent from the source requires a written `[estimate].start`.                      |
+| `{ from_params = "<path>" }`      | point  | Every chain at the point in a hand-written flat params TOML; any estimated parameter absent from the file requires a written `[estimate].start`.                                 |
 
-`uniform`, `lhs`, and `uniform_unconstrained` collapse to the base point at
-`chains = 1`; the source-reading rules do not. At two or more chains they refuse
-a parameter with no finite box to draw within (an unbounded `real` or `instant`
-on `(−∞, ∞)`, or an unbounded `rate`, `positive`, `count` or `duration` on
-`[0, ∞)`), asking for bounds or a different rule; `from_prior` draws such a
-parameter from its prior. A rule applies only to parameters in `[estimate]`;
-anything in `[fixed]` takes its declared value.
+`uniform`, `lhs`, and `uniform_unconstrained` draw from their own rule at every
+chain count, `chains = 1` included; they never fall back to `[estimate].start`.
+They refuse a parameter with no finite box to draw within (an unbounded `real`
+or `instant` on `(−∞, ∞)`, or an unbounded `rate`, `positive`, `count` or
+`duration` on `[0, ∞)`), asking for `bounds`, `starts` or a different rule;
+`from_prior` draws such a parameter from its prior. A rule applies only to
+parameters in `[estimate]`; anything in `[fixed]` takes its declared value.
+Under `pmmh` and `mh`, the pre-run likelihood check evaluates at chain 0's first
+start that passes model parameter validation, using its own domain-tagged seed
+distinct from every chain's seed.
 
 **The default.** With no `starts` in the file and no `--starts` on the command
 line, `fit run` resolves the rule against the problem before the identity is
@@ -5663,18 +5667,17 @@ one draw, so a start the filter cannot score is one unlucky draw rather than a
 verdict on the chain: it is redrawn under the same rule, at a seed derived from
 the run's seed and the attempt index, up to `MAX_START_ATTEMPTS = 10` per chain,
 and the chain is refused only when every attempt fails. A point rule has nothing
-to redraw and gets one try; so do `from_table` (whose rows are analyst-assigned
-one-to-one with chains — a failed row is dropped and recorded, not silently
-replaced) and `uniform`, `lhs` and `uniform_unconstrained` at one chain, whose
-single draw is the base point. IF2 scores every chain's start with one
-particle-filter pass before the swarm is perturbed
-(`runner::preflight_spread_starts`); PGAS retries on a start whose complete-data
-log-posterior is still non-finite after the first trajectory update; PMMH
-retries on the init-eval's `PFDegenerate`. Each attempt is announced
-(`chain 0: start 3 of 10 refused (…); drawing another`) and the refusal, when it
-comes, says how many were tried: `none of 10 starts drawn
-under`starts =
-from_posterior
+to redraw and gets one try; so does `from_table` (whose rows are
+analyst-assigned one-to-one with chains — a failed row is dropped and recorded,
+not silently replaced). Spread rules redraw at every chain count, `chains = 1`
+included. IF2 scores every chain's start with one particle-filter pass before
+the swarm is perturbed (`runner::preflight_spread_starts`); PGAS retries on a
+start whose complete-data log-posterior is still non-finite after the first
+trajectory update; PMMH retries on the init-eval's `PFDegenerate`. Each attempt
+is announced (`chain 0: start 3 of 10 refused (…); drawing another`) and the
+refusal, when it comes, says how many were tried:
+`none of 10 starts drawn
+under`starts = from_posterior
 <file>`could be scored by the filter; the
 last: EssCollapsed at obs_window=…`.
 Skip-and-continue after a refusal is unchanged (§10.7).
@@ -6174,7 +6177,7 @@ rules §6.6 lists — a bare name, or `name=source` for a sourced rule:
 | `lhs`                     | Latin-hypercube stratified inside bounds                                                         |
 | `uniform`                 | per-chain uniform draw inside `[estimate]` bounds                                                |
 | `from_posterior=<handle>` | one row per chain from a fit's `draws.tsv` (or a draws TSV path)                                 |
-| `single`                  | every chain at the seeded base point                                                             |
+| `single`                  | every chain at the written `[estimate].start` values                                             |
 | `from_mle=<handle>`       | every chain at a fit's estimate                                                                  |
 | `from_params=<toml>`      | every chain at the point in a flat params TOML                                                   |
 
@@ -6408,7 +6411,7 @@ fit: fits/01_mle.toml (method=if2)
   output:   fits/../camdl-store
 
 ── method: if2 ──
-  note: `starts = "uniform_unconstrained"` draws every chain's start, so `[estimate].start` is unused here for: beta, gamma. Use `starts = "single"` to start every chain at the declared values, or drop the `start` entries.
+  note: `starts = "uniform_unconstrained"` does not read `[estimate].start` for: beta, gamma. Use `starts = "single"` to start every chain at the declared values.
 running 4 chains × 200 particles × 10 iterations, cooling=0.7, dt=1
 
 transforms (chain 1 of 4; chains start at different points — see chain_starts.tsv):
@@ -9525,7 +9528,9 @@ part of the leaf's identity, and the full objective leaves the key unchanged.
                             config's [estimate] less swept and pinned names,
                             each IF2 step the --fit file's [method.perturbation]
                             entry (an if2 --fit) or the default; a --rw-sd SD
-                            is natural-scale, converted to z at the base value;
+                            is natural-scale, converted to z at `[estimate].start`
+                            (else the finite box midpoint; refused for an
+                            open-ended parameter with no written `start`);
                             a list given with --fit must name every such
                             [estimate] parameter. Required without --fit
 --algorithm NAME            per-cell algorithm (default if2); pair with --backend

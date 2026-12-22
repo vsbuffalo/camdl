@@ -95,7 +95,7 @@ pub enum Spread {
     UniformUnconstrained,
     /// Latin-hypercube stratified within the bounds, transform-aware.
     Lhs,
-    /// Chain 1 at the declared start; chains 2..N uniform within the bounds.
+    /// Chain 0..N uniform within the bounds.
     Uniform,
     /// One draw per chain from each parameter's prior. The default when every
     /// estimated parameter declares one.
@@ -278,36 +278,6 @@ impl ChainStarts {
                 format!("{} (one independent draw per chain)", self.spelled())
             }
             ChainStartsKind::Point => format!("{} (every chain at one point)", self.spelled()),
-        }
-    }
-
-    /// Does this rule discard the base point — and with it `[estimate].start`?
-    ///
-    /// `start` sets a chain's starting value under some rules and is unused
-    /// under others. Declaring a start the rule then ignores is not an error
-    /// (the spread rules ignore it on purpose), but a user who wrote the value
-    /// would otherwise not learn that it had no effect. `n_chains` matters because
-    /// the spread rules that draw within the bounds fall back to the base
-    /// point at one chain: there is nothing to spread.
-    ///
-    /// Per rule, not per parameter: a name missing from a `from_mle` /
-    /// `from_params` source falls back to bounds-uniform (or to the base point
-    /// when the model declares no range), so for *that* parameter the declared
-    /// `start` is still used. The note this drives is therefore
-    /// conservative — it can say "unused" about a start that one parameter out
-    /// of several still used.
-    pub fn ignores_base_point(&self, n_chains: usize) -> bool {
-        match self {
-            ChainStarts::Point(Point::Declared) => false,
-            ChainStarts::Spread(Spread::Uniform) => false,
-            ChainStarts::Spread(Spread::Lhs) | ChainStarts::Spread(Spread::UniformUnconstrained) => {
-                n_chains >= 2
-            }
-            ChainStarts::Spread(Spread::FromPrior)
-            | ChainStarts::Spread(Spread::FromPosterior { .. })
-            | ChainStarts::Spread(Spread::FromTable { .. })
-            | ChainStarts::Point(Point::FromMle { .. })
-            | ChainStarts::Point(Point::FromParams { .. }) => true,
         }
     }
 
@@ -740,17 +710,5 @@ mod tests {
             ChainStarts::Point(Point::FromMle { source: Handle("@mle".into()) }).describe(),
             "from_mle @mle (every chain at one point)"
         );
-    }
-
-    #[test]
-    fn ignores_base_point_matches_the_rules_documented() {
-        assert!(!ChainStarts::Point(Point::Declared).ignores_base_point(4));
-        assert!(!ChainStarts::Spread(Spread::Uniform).ignores_base_point(4));
-        assert!(ChainStarts::Spread(Spread::Lhs).ignores_base_point(2));
-        assert!(!ChainStarts::Spread(Spread::Lhs).ignores_base_point(1));
-        assert!(ChainStarts::uniform_unconstrained().ignores_base_point(2));
-        assert!(!ChainStarts::uniform_unconstrained().ignores_base_point(1));
-        assert!(ChainStarts::from_prior().ignores_base_point(1));
-        assert!(ChainStarts::Point(Point::FromMle { source: Handle("@a".into()) }).ignores_base_point(1));
     }
 }

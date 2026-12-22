@@ -257,13 +257,15 @@ pub(crate) enum StartInput {
 /// Where a run's chains start: the rule, what it reads, and the starts
 /// `[estimate]` writes.
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "fit_starts", version = 3)]
+#[identity(tag = "fit_starts", version = 4)]
 pub(crate) struct StartSource {
     /// The rule's identity value (`ChainStarts::identity_value`), as
     /// canonical JSON.
     pub rule: String,
     pub input: StartInput,
-    /// `[estimate].start`, by name: the base point the rule draws around.
+    /// `[estimate].start`, by name: the written starts `single` begins every
+    /// chain at, and `from_mle` and `from_params` use for a parameter their
+    /// source omits.
     /// It sits in `[estimate]` in the file and changes only where a run
     /// begins, so two runs that differ only in it share a problem.
     pub written: BTreeMap<String, Finite>,

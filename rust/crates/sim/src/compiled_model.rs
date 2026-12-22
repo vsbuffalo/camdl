@@ -919,6 +919,17 @@ impl StructuralEvalError {
     }
 }
 
+/// The condition on a Fourier forcing's period: finite and above zero. Checked
+/// when the model is built for a period that reads no unbound parameter, and by
+/// [`CompiledModel::check_params`] on each complete parameter vector.
+fn check_fourier_period(period: f64) -> Result<(), SimError> {
+    if period.is_finite() && period > 0.0 {
+        Ok(())
+    } else {
+        Err(SimError::Validation(format!("fourier forcing period must be positive, got {period}")))
+    }
+}
+
 /// Evaluate an expression that has a value when the model is built: numbers,
 /// model constants, parameters (read from `params`), and arithmetic over them.
 ///
@@ -1429,7 +1440,14 @@ pub struct CompiledModel {
     pub global_to_real: Vec<Option<usize>>,
 
     /// Default parameter values extracted from model.parameters, in param_index order.
+    /// Slots listed in `unbound_params` hold `f64::NAN` as a diagnostic marker;
+    /// callers must use [`Self::bound_params`] or pass an explicit parameter vector.
     pub default_params: Vec<f64>,
+
+    /// Per-parameter unbound flag (parallel to `model.parameters`). `true` for
+    /// slots passed to [`Self::with_unbound`] (estimated or swept parameters);
+    /// all `false` for models built with [`Self::new`].
+    pub unbound_params: Vec<bool>,
 
     /// For each transition, pre-computed stoichiometry as (int_local_idx, delta).
     /// Real compartments cannot appear in stoichiometry (validator enforces this).
@@ -2352,7 +2370,32 @@ impl CompiledModel {
             .get_or_init(|| crate::lineage::DemeMap::build(&self.model, &self.comp_index))
     }
 
+    /// Build a runtime model with every parameter bound.
     pub fn new(model: Model) -> Result<Self, SimError> {
+        Self::with_unbound(model, &[])
+    }
+
+    /// Build a runtime model with the listed parameter indices left unbound
+    /// (estimated or swept parameters whose values are supplied later per
+    /// chain or per grid point).
+    ///
+    /// Unbound slots hold `f64::NAN` in `default_params` as a diagnostic
+    /// marker, and [`Self::bound_params`] refuses any model that carries an
+    /// unbound slot. Build-time parameter-value checks (such as a Fourier
+    /// forcing's positive period) run immediately when they read only fixed
+    /// parameters, and defer to [`Self::check_params`] when they read an
+    /// unbound parameter.
+    pub fn with_unbound(model: Model, unbound: &[usize]) -> Result<Self, SimError> {
+        let mut unbound_params = vec![false; model.parameters.len()];
+        for &idx in unbound {
+            if idx >= model.parameters.len() {
+                return Err(SimError::Validation(format!(
+                    "unbound parameter index {idx} out of range (model has {} parameter(s))",
+                    model.parameters.len()
+                )));
+            }
+            unbound_params[idx] = true;
+        }
         // An unresolved observation anchor is refused here, where every path
         // that runs a model passes, rather than at each entry point.
         //
@@ -2426,14 +2469,14 @@ impl CompiledModel {
         let mut default_params = Vec::with_capacity(model.parameters.len());
         for (i, p) in model.parameters.iter().enumerate() {
             param_index.insert(p.name.clone(), i);
-            // A `Fixed` parameter carries its value, an `Estimated` one its
-            // start once the fit layer has set it, and a `Required` one none
-            // until an override supplies it. A parameter with no value here is
-            // still unresolved, and a model cannot be built without one.
-            let v = p.value.resolved_value().ok_or_else(|| SimError::Validation(
-                format!("parameter '{}' has no value; supply it via --params or --param", p.name)
-            ))?;
-            default_params.push(v);
+            if unbound_params[i] {
+                default_params.push(f64::NAN);
+            } else {
+                let v = p.value.resolved_value().ok_or_else(|| SimError::Validation(
+                    format!("parameter '{}' has no value; supply it via --params or --param", p.name)
+                ))?;
+                default_params.push(v);
+            }
         }
 
         let mut time_func_index = HashMap::with_capacity(model.time_functions.len());
@@ -2682,13 +2725,19 @@ impl CompiledModel {
                     CompiledTimeFuncKind::Periodic { period, values: vals? }
                 }
                 TimeFuncKind::Fourier(f) => {
-                    // `period <= 0` checked early at the default parameters;
-                    // at run time a non-positive period evaluates to 0.
-                    let period_at_default = eval_table_expr(&f.period, &param_index, &const_values, &default_params)
-                        .map_err(|e| e.at_default_params(&tf.name, "fourier period", &f.period, &param_index, &default_params))?;
-                    if period_at_default <= 0.0 {
-                        return Err(SimError::Validation(format!(
-                            "fourier forcing period must be positive, got {}", period_at_default)));
+                    // Check `period <= 0` at build time when `period` reads no
+                    // unbound parameter (constants and fixed parameters only).
+                    // When it reads an unbound parameter, `check_params` runs
+                    // the check on each complete parameter vector instead.
+                    let mut pnames = Vec::new();
+                    collect_param_names(&f.period, &mut pnames);
+                    let reads_unbound = pnames.iter().any(|n| {
+                        param_index.get(n.as_str()).is_some_and(|&idx| unbound_params[idx])
+                    });
+                    if !reads_unbound {
+                        let period_at_default = eval_table_expr(&f.period, &param_index, &const_values, &default_params)
+                            .map_err(|e| e.at_default_params(&tf.name, "fourier period", &f.period, &param_index, &default_params))?;
+                        check_fourier_period(period_at_default)?;
                     }
                     let harmonics: Result<Vec<(ResolvedExpr, ResolvedExpr)>, SimError> = f.harmonics.iter()
                         .map(|(a, b)| Ok((
@@ -3503,6 +3552,7 @@ impl CompiledModel {
             global_to_int,
             global_to_real,
             default_params,
+            unbound_params,
             transition_stoich,
             fast_stoich,
             flat_stoich_entries,
@@ -3528,6 +3578,54 @@ impl CompiledModel {
             has_deterministic_transitions,
             resolved,
         })
+    }
+
+    /// The model's complete parameter vector when every parameter is
+    /// bound, or an error naming the unbound slots when the model was built
+    /// with [`Self::with_unbound`].
+    pub fn bound_params(&self) -> Result<&[f64], SimError> {
+        let missing: Vec<&str> = self
+            .model
+            .parameters
+            .iter()
+            .zip(&self.unbound_params)
+            .filter_map(|(p, &u)| u.then_some(p.name.as_str()))
+            .collect();
+        if !missing.is_empty() {
+            return Err(SimError::Validation(format!(
+                "model has unbound parameter(s): {}; pass a complete parameter vector instead",
+                missing.join(", ")
+            )));
+        }
+        Ok(&self.default_params)
+    }
+
+    /// The validity conditions that depend on parameter values, checked for one
+    /// complete parameter vector (such as a Fourier forcing's positive period).
+    pub fn check_params(&self, params: &[f64]) -> Result<(), SimError> {
+        if params.len() != self.model.parameters.len() {
+            return Err(SimError::Validation(format!(
+                "parameter vector length {} does not match model parameter count {}",
+                params.len(),
+                self.model.parameters.len()
+            )));
+        }
+        for (p, &v) in self.model.parameters.iter().zip(params) {
+            if !v.is_finite() {
+                return Err(SimError::Validation(format!(
+                    "parameter '{}' has non-finite value {}",
+                    p.name, v
+                )));
+            }
+        }
+        for tf in &self.model.time_functions {
+            if let ir::time_func::TimeFuncKind::Fourier(f) = &tf.kind {
+                let period = eval_table_expr(&f.period, &self.param_index, &self.const_values, params)
+                    .map_err(|e| e.at_default_params(&tf.name, "fourier period", &f.period, &self.param_index, params))?;
+                check_fourier_period(period)?;
+            }
+        }
+        Ok(())
     }
 
     /// Initial per-transition fractional carry buffer for `chain_binomial::step_one`

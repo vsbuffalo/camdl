@@ -95,7 +95,7 @@ I0 = 10
 }
 
 const IF2: &str = "algorithm = \"if2\"\nbackend = \"chain_binomial\"\nchains = 1\n\
-                   particles = 50\niterations = 2\ncooling = 0.7";
+                   particles = 50\niterations = 2\ncooling = 0.7\nstarts = \"single\"";
 const PMMH: &str = "algorithm = \"pmmh\"\nbackend = \"chain_binomial\"\nchains = 1\n\
                     particles = 50\niterations = 20\nburn_in = 5\nstarts = \"single\"";
 

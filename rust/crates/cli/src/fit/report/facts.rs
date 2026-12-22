@@ -464,21 +464,12 @@ impl RefusedChains {
     }
 }
 
-/// The note a starts rule that discards declared starts prints, for the
-/// parameters in `params`. `still_read` is said for the methods (PMMH, `mh`)
-/// whose pre-run likelihood check and initial proposal still read the
-/// declared values.
-pub fn unused_starts_note(rule_tag: &str, params: &[String], still_read: bool) -> String {
-    let still = if still_read {
-        " It still sets the point of the pre-run likelihood check and the \
-         scale of the initial proposal."
-    } else {
-        ""
-    };
+/// The note a starts rule that does not read declared starts prints, for the
+/// parameters in `params`.
+pub fn unused_starts_note(rule_tag: &str, params: &[String]) -> String {
     format!(
-        "`starts = \"{rule_tag}\"` draws every chain's start, so `[estimate].start` does \
-         not set where the chains begin for: {}.{still} Use `starts = \"single\"` to \
-         start every chain at the declared values.",
+        "`starts = \"{rule_tag}\"` does not read `[estimate].start` for: {}. \
+         Use `starts = \"single\"` to start every chain at the declared values.",
         params.join(", "))
 }
 

@@ -206,8 +206,10 @@ pub fn cmd_eval(a: &crate::args::EvalArgs, compile: crate::util::CompileSettings
     emit_notices(&out, &[&resolved]);
     if log::log_enabled!(log::Level::Debug) {
         for p in &resolved.params {
-            log::debug!("eval: param `{}` = {} ({})",
-                p.name, p.value, p.source.tag());
+            if let crate::params_resolver::ResolvedValue::Bound { value, source } = &p.binding {
+                log::debug!("eval: param `{}` = {} ({})",
+                    p.name, value, source.tag());
+            }
         }
         log::debug!("eval: {} parameter(s) in [estimate]: {:?}",
             resolved.estimate_set.len(),

@@ -180,8 +180,8 @@ fn resolve(
         let resolved = crate::fit::contrasts::resolve_arm(i.model, i.fit_base, "forecast arm", run, &overrides)?;
         let mut p = i.baseline_params[d].clone();
         for rp in &resolved.params {
-            if let Some(&k) = i.baseline.param_index.get(rp.name.as_str()) {
-                p[k] = rp.value;
+            if let (Some(&k), Some(v)) = (i.baseline.param_index.get(rp.name.as_str()), rp.bound_value()) {
+                p[k] = v;
             }
         }
         sets.push(p);

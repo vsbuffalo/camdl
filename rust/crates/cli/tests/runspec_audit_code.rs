@@ -183,14 +183,21 @@ fn profile_fit_needs_no_start_for_the_swept_or_the_nuisance_parameter() {
     let mut points = Vec::new();
     profile_points(&dir.join("out"), &mut points);
     assert!(!points.is_empty(), "premise: the profile stored points");
-    let drawn: Vec<_> = points.iter()
+    let unbound: Vec<_> = points.iter()
         .filter_map(|p| serde_json::from_str::<serde_json::Value>(
             &std::fs::read_to_string(p.join("provenance.json")).unwrap()).ok())
-        .filter(|v| v["provenance"]["parameters_provenance"]["gamma"]["source"]
-            == "estimate_start_drawn")
+        .filter(|v| {
+            let pp = &v["provenance"]["parameters_provenance"];
+            pp["gamma"]["role"] == "estimated"
+                && pp["gamma"].get("value").is_none()
+                && pp["gamma"].get("source").is_none()
+                && pp["beta"]["role"] == "focal"
+                && pp["beta"].get("value").is_none()
+                && pp["beta"].get("source").is_none()
+        })
         .collect();
-    assert!(!drawn.is_empty(),
-        "a drawn nuisance start is recorded as `estimate_start_drawn` in a point's provenance.json");
+    assert_eq!(unbound.len(), points.len(),
+        "every point's provenance.json records unbound estimated/focal params without invented values");
 }
 
 // ─── C: the resolver's refusals name real flags and fixes ───────────────────

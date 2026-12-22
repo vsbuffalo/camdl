@@ -1,8 +1,8 @@
 //! gh#881: a declared `[estimate].start` that the method's `starts` rule
 //! discards is announced for every method kind, not just IF2.
 //!
-//! The defect was at the call site: the check (`ChainStarts::ignores_base_point`
-//! in `fit/starts.rs`, whose rules its own unit tests pin) was reached only from
+//! The defect was at the call site: the check (now `chain_starts::unused_written_starts`
+//! in `fit/chain_starts.rs`) was reached only from
 //! the IF2 arm of the `fit run` dispatch, so PMMH, PGAS, MH, NUTS and the NLopt
 //! methods discarded the declared start in silence. In gh#876 the modeller
 //! declared `start = 0.0001`, the true value, ran a `pmmh` method under the
@@ -20,8 +20,7 @@ use std::process::Command;
 
 /// The half of the note that identifies it, ANSI-free and independent of which
 /// init mode drew the starts.
-const NOTE: &str =
-    "draws every chain's start, so `[estimate].start` does not set where the chains begin for";
+const NOTE: &str = "does not read `[estimate].start` for:";
 
 fn binary() -> PathBuf {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
@@ -133,18 +132,15 @@ fn a_pmmh_method_says_that_it_discarded_the_declared_start() {
     assert_eq!(note_count(&run.stderr), 1,
         "a pmmh method whose `init` draws every start must say that \
          `[estimate].start` was unused, exactly once.\nstderr:\n{}", run.stderr);
-    assert!(run.stderr.contains("`starts = \"from_prior\"` draws"),
+    assert!(run.stderr.contains("`starts = \"from_prior\"` does not read"),
         "and must name the rule that discarded it — the default here, since beta \
          declares a prior.\nstderr:\n{}", run.stderr);
     assert!(run.stderr.contains("beta"),
         "and the parameter whose start was discarded.\nstderr:\n{}", run.stderr);
-    // PMMH still reads the declared start: the pre-run likelihood check is
-    // evaluated there, and the initial proposal scale is set at it, so the note
-    // does not call it unused.
-    assert!(run.stderr.contains(
-        "It still sets the point of the pre-run likelihood check and the scale of the \
-         initial proposal."),
-        "the note says what the start still does under pmmh.\nstderr:\n{}", run.stderr);
+    // PMMH evaluates its pre-run check at chain 0's first valid start, not at
+    // `[estimate].start`, so the note carries no pre-run-check sentence.
+    assert!(!run.stderr.contains("pre-run likelihood check"),
+        "the note must not claim `[estimate].start` sets the pre-run check.\nstderr:\n{}", run.stderr);
 }
 
 /// IF2 prints the note exactly once: the check runs once, above the method

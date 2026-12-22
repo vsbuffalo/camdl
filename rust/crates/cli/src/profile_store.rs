@@ -476,7 +476,7 @@ impl EstimatedSetting {
     /// The setting of `p`, whose IF2 step is `step`; `None` for a cell that
     /// takes no step.
     pub fn of(
-        p: &sim::inference::if2::EstimatedParam,
+        p: &crate::fit::layout::EstimatedSpec,
         step: Option<&crate::fit::runner::WrittenStep>,
     ) -> Result<Self, String> {
         use sim::inference::types::Transform as T;

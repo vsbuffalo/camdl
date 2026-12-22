@@ -95,7 +95,7 @@ S0 = {}
 E0 = {}
 I0 = {}
 
-# Optional: a starting value (default: a draw within the bounds)
+# Optional: a written start, read by `starts = "single"` (no default)
 # sigma = { start = 0.1 }
 
 # Optional: narrow the search region (default: full model bounds). Where the

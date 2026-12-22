@@ -440,6 +440,25 @@ at `predict/`. Its identity is the run and its problem, the stored data the
 filter conditions on, and the predict options as canonical JSON, a new option
 included unless it is named as left out.
 
+### Runtime invariant: estimated parameters stay unbound
+
+Building the runtime model (`CompiledModel`) and answering its structural
+questions — required capabilities, gradient pre-flight, parameter dependencies,
+and step resolution — never depend on values of estimated or swept parameters
+(`docs/dev/proposals/2026-12-21-no-invented-starts.md`). Fitting, profiling and
+design code compile the model via `CompiledModel::with_unbound` with every
+estimated and swept slot marked unbound (`NaN` in the stored parameter vector;
+`CompiledModel::bound_params` refuses a model that still has an unbound slot).
+Realised parameter vectors are assembled only through
+`ParameterLayout::instantiate` once the starts rule has drawn starts (and, for
+`profile`, once a grid point is bound), and value-dependent checks such as
+positive Fourier periods run per realised vector via
+`CompiledModel::check_params`. The non-test modules under `cli/src/fit/`,
+`cli/src/fit_command.rs`, `cli/src/profile.rs` and `cli/src/design.rs` are
+pinned by source-level and end-to-end tests in
+`rust/crates/cli/tests/no_invented_starts.rs` and
+`rust/crates/sim/tests/no_invented_starts.rs`.
+
 ## Versions
 
 A change that alters the bytes being hashed re-keys some set of stored leaves.

@@ -1091,14 +1091,14 @@ fn load_method_facts(
         .unwrap_or_default();
     if !params.is_empty() {
         let mode = unused.and_then(|u| u.get("rule")).and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let note = crate::fit::report::unused_starts_note(&mode, &params, matches!(method, "pmmh" | "mh"));
+        let note = crate::fit::report::unused_starts_note(&mode, &params);
         checks.push(Check::Starts { mode, params, note });
     }
     if caveat_after_starts {
         checks.extend(caveat);
     }
     if let MethodResult::Pmmh(r) = &result {
-        if let Some(check) = r.pf_noise {
+        if let Some(check) = r.pf_noise.clone() {
             checks.push(Check::FilterNoise { check });
         }
     }

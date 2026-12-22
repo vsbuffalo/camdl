@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 use sim::compiled_model::CompiledModel;
-use sim::inference::types::EstimatedParam;
 
+use crate::fit::layout::EstimatedSpec;
 use crate::fit_store::FitArg as FitProblem;
 
 /// A Latin-hypercube design: `points[i][d]` is the natural-scale value of
@@ -66,7 +66,7 @@ impl LhsDesign {
 /// an infinite end. For such a parameter the sampler returns the declared
 /// start scaled by a factor in `[0.5, 1.5)`, which stratifies nothing.
 pub(crate) fn lhs_design(
-    estimated: &[EstimatedParam],
+    estimated: &[EstimatedSpec],
     n: usize,
     seed: u64,
 ) -> Result<LhsDesign, String> {
@@ -92,7 +92,7 @@ pub(crate) fn lhs_design(
         params: estimated.iter().map(|p| p.name.clone()).collect(),
         points: drawn
             .iter()
-            .map(|point| point.iter().map(|p| p.initial).collect())
+            .map(|point| estimated.iter().map(|p| point[&p.name]).collect())
             .collect(),
     })
 }
@@ -113,9 +113,8 @@ fn resolve_estimated(
     model_path: &str,
     fit: &FitProblem,
     compile: crate::util::CompileSettings,
-    seed: u64,
-) -> Result<Vec<EstimatedParam>, String> {
-    use crate::fit::runner::{build_if2_params_from_specs, ParamSpec};
+) -> Result<Vec<EstimatedSpec>, String> {
+    use crate::fit::runner::{build_estimated_specs_from_specs, ParamSpec};
 
     let config = &fit.config.problem;
     let (mut model, _ir_json) = crate::util::load_model(model_path, compile)?;
@@ -138,12 +137,6 @@ fn resolve_estimated(
     )?;
     let dt = simulator.dt().get();
     crate::obs_anchor::resolve_from_config(out, &mut model, config, dt)?;
-
-    // Every parameter needs a value before the resolver runs; an `[estimate]`
-    // entry without a `start` is given one here. The values do not reach the
-    // design.
-    crate::fit::runner::seed_estimate_starts(
-        &mut model, &config.estimate, seed, &std::collections::HashSet::new());
 
     let mut fixed_cfg = config.fixed.clone();
     fixed_cfg.expand_from_scenario(&model, &config.estimate)?;
@@ -197,15 +190,19 @@ fn resolve_estimated(
     let model = resolved.model;
     crate::util::validate_parameter_values(&model)?;
 
-    let compiled = Arc::new(CompiledModel::new(model.clone())
+    let unbound: Vec<usize> = model.parameters.iter().enumerate()
+        .filter_map(|(i, p)| fit_toml_estimate.contains(&p.name).then_some(i))
+        .collect();
+    let compiled = Arc::new(CompiledModel::with_unbound(model.clone(), &unbound)
         .map_err(|e| format!("compile error: {:?}", e))?);
     let specs: Vec<ParamSpec> = config.estimate.iter()
         .map(|(name, spec)| ParamSpec {
             name: name.clone(),
             bounds: spec.bounds,
+            written_start: spec.start,
         })
         .collect();
-    let mut estimated: Vec<_> = build_if2_params_from_specs(&model, &compiled, &compiled.default_params, &specs)?;
+    let mut estimated: Vec<EstimatedSpec> = build_estimated_specs_from_specs(&model, &compiled, &specs)?;
     // The sampler draws parameter by parameter, so this order decides every
     // point. Name order, as `fit run` sorts, keeps the design independent of
     // the order the `[estimate]` table lists its entries in.
@@ -223,7 +220,7 @@ pub fn cmd_design_lhs(a: &crate::args::DesignLhsArgs, compile: crate::util::Comp
     let fit_store = crate::camdl_store::open_existing(&crate::camdl_store::read_root());
     let fit_problem = FitProblem::read(&fit.to_string_lossy(), fit_store.as_ref())
         .unwrap_or_else(|e| out.fail(format!("error: --fit {}: {e}", fit.display())));
-    let design = resolve_estimated(&out, &model.to_string_lossy(), &fit_problem, compile, *seed)
+    let design = resolve_estimated(&out, &model.to_string_lossy(), &fit_problem, compile)
         .and_then(|estimated| lhs_design(&estimated, *n, *seed))
         .unwrap_or_else(|e| out.fail(format!("error: {e}")));
     let text = design.to_tsv();
@@ -254,18 +251,18 @@ mod tests {
     use super::*;
     use sim::inference::types::Transform;
 
-    fn ep(name: &str, index: usize, transform: Transform) -> EstimatedParam {
-        EstimatedParam {
+    fn ep(name: &str, index: usize, transform: Transform) -> EstimatedSpec {
+        EstimatedSpec {
             name: name.into(),
             index,
-            initial: 1.0,
             transform,
+            written_start: None,
         }
     }
 
     /// Three parameters, not in name order: a log-spaced rate, a linear
     /// interval that crosses zero, and a linear probability.
-    fn estimated() -> Vec<EstimatedParam> {
+    fn estimated() -> Vec<EstimatedSpec> {
         vec![
             ep("rho", 0, Transform::Interval { lo: 0.0, hi: 1.0 }),
             ep("beta", 1, Transform::LogInterval { lo: 1e-4, hi: 10.0 }),
@@ -325,10 +322,11 @@ mod tests {
         for (i, (point_id, point)) in read.points.iter().enumerate() {
             assert_eq!(*point_id, i, "point_id is the 0-based row");
             assert_eq!(point.len(), est.len());
-            for spec in &drawn[i] {
+            for spec in &est {
+                let expected = drawn[i][&spec.name];
                 let (_, v) = point.iter().find(|(name, _)| *name == spec.name).unwrap();
-                assert_eq!(v.to_bits(), spec.initial.to_bits(),
-                    "point {i}, `{}`: read {v}, drawn {}", spec.name, spec.initial);
+                assert_eq!(v.to_bits(), expected.to_bits(),
+                    "point {i}, `{}`: read {v}, drawn {}", spec.name, expected);
             }
         }
     }

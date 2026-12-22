@@ -198,7 +198,7 @@ fn a_deliberate_one_chain_if2_fit_is_not_assessed_and_accepted() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     setup(dir);
-    fit_toml(dir, "one", 1, 50, "\"single\"");
+    fit_toml(dir, "one", 1, 50, "\"uniform_unconstrained\"");
     let out = camdl(dir, &["fit", "run", "one.toml", "--seed", "1", "--progress", "none"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let leaf = leaf(&dir.join("store"));

@@ -348,8 +348,8 @@ impl Partition {
                         job_role: None,
                         special: e.special,
                         declared,
-                        value: rp.map(|rp| rp.value),
-                        value_from: rp.map(|rp| ValueFrom::from_source(&rp.source)),
+                        value: rp.and_then(|rp| rp.bound_value()),
+                        value_from: rp.and_then(|rp| rp.bound_source()).map(ValueFrom::from_source),
                     }
                 }
                 (Role::Design, Some(point)) => {
@@ -1454,12 +1454,11 @@ mod tests {
     // ── The record ──────────────────────────────────────────────────────────
 
     fn values(pairs: &[(&str, f64)]) -> ResolvedParameters {
-        use crate::params_resolver::{FixReason, ParameterRole, ResolvedParameter, ValueSource};
+        use crate::params_resolver::{FixReason, ParameterRole, ResolvedParameter, ResolvedValue, ValueSource};
         ResolvedParameters {
             params: pairs.iter().map(|(n, v)| ResolvedParameter {
                 name: n.to_string(),
-                value: *v,
-                source: ValueSource::FitTomlFixed,
+                binding: ResolvedValue::Bound { value: *v, source: ValueSource::FitTomlFixed },
                 role: ParameterRole::Fixed { reason: FixReason::NotInEstimate },
                 overrides: vec![],
             }).collect(),

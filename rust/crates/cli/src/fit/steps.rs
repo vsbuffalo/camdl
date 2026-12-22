@@ -154,8 +154,9 @@ pub fn domain_of(name: &str, bounds: Option<(f64, f64)>, model: &ir::Model) -> R
 pub enum Theta0From {
     /// The entry's `[estimate]` `start`.
     Start,
-    /// The model's value for the parameter, the base point the chains start
-    /// around when no start is written.
+    /// The value the model declares for the parameter, when no start is
+    /// written. It sets where the launch table converts a step for display;
+    /// no chain starts there.
     ModelValue,
     /// The middle of the box: arithmetic on the interval map, geometric on
     /// the log-interval map.

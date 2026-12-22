@@ -551,7 +551,6 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
             1.0,
             1,
             fit_seeds[0],
-            false,
         )
         .ok();
         if let Some(w) = &window {
@@ -968,12 +967,9 @@ fn compute_run(out: &mut Out, rc: RunCompute<'_>) -> Result<(), String> {
     }
     let _refusal_deferred = forcing.defer_while_claimed();
 
-    // The declared `start` values a spread rule discards.
-    let unused_starts: Vec<String> = if record.starts_rule.ignores_base_point(method.algorithm.chains()) {
-        problem.estimate.iter().filter(|(_, s)| s.start.is_some()).map(|(n, _)| n.clone()).collect()
-    } else {
-        Vec::new()
-    };
+    // The declared `start` values the starts rule does not read.
+    let unused_starts: Vec<String> =
+        crate::fit::chain_starts::unused_written_starts(&problem.estimate, starts);
     let mut attempt = crate::fit::execution::Execution::begin();
     attempt.write(files.as_ref()).unwrap_or_else(|e| out.fail(format!("error: {e}")));
     let method_t0 = std::time::Instant::now();
@@ -1016,8 +1012,7 @@ fn compute_run(out: &mut Out, rc: RunCompute<'_>) -> Result<(), String> {
         }
     }
     if !unused_starts.is_empty() {
-        let note = crate::fit::report::unused_starts_note(record.starts_rule.tag(), &unused_starts,
-            crate::fit::still_reads_declared_starts(&method.algorithm));
+        let note = crate::fit::report::unused_starts_note(record.starts_rule.tag(), &unused_starts);
         out.say(format_args!("  {} {}", crate::out::paint::note_tag(), note));
         out.check(crate::fit::report::Check::Starts {
             mode: record.starts_rule.tag().to_string(), params: unused_starts.clone(), note,
@@ -1028,7 +1023,6 @@ fn compute_run(out: &mut Out, rc: RunCompute<'_>) -> Result<(), String> {
         problem,
         method,
         steps,
-        model,
         files: files.as_ref(),
         seed,
         starts,
@@ -1111,7 +1105,6 @@ fn compute_run(out: &mut Out, rc: RunCompute<'_>) -> Result<(), String> {
         data: data_digests,
         roles: record.roles,
         sweep_point: record.sweep_point,
-        seed,
         partition: record.partition.clone(),
         forcing_interpolation: record.forcing_interpolation.to_vec(),
     }, out)

@@ -12,7 +12,6 @@ use crate::fit::report::{ChainWarmup, SamplingCost, SamplingPlan};
 use crate::fit::loglik::LoglikType;
 use crate::fit::runner::{self, FitRunConfig, MethodConvergence};
 use sim::inference::{
-    if2::EstimatedParam,
     pmmh::{run_pmmh, Prior, PMMHConfig, PMMHResult, PMMHResumeState},
     diagnostic::{DiagnosticKind, FrozenSampler},
 };
@@ -123,6 +122,32 @@ pub fn run_method(
     // it, and its findings go to the collector it holds.
     out: &mut crate::out::Out,
 ) -> Result<(Vec<ChainWarmup>, Vec<usize>, Vec<sim::inference::reparam::MapValidationStats>), String> {
+    run_method_with_noise_pairs(
+        fit, method, steps, files, pmmh_opts, seed, force, resume_base,
+        resume_guard, starts, base_warmup, dt_check_opt, heartbeat, out,
+        pf_noise::NOISE_PAIRS,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[expect(clippy::disallowed_methods, reason = "reads back from the running run's folder each chain's `resume_state.bin`, carried in from the base run through the run's `resumed_from` dependency, and the `trace.tsv` files this process wrote there")]
+fn run_method_with_noise_pairs(
+    fit: &super::config_v2::Problem,
+    method: &super::config_v2::Method,
+    steps: &super::steps::ResolvedSteps,
+    files: &dyn super::output::RunWriter,
+    pmmh_opts: PmmhMethodOpts,
+    seed: u64,
+    force: bool,
+    resume_base: Option<&Path>,
+    resume_guard: &str,
+    starts: &super::chain_starts::ResolvedStarts,
+    base_warmup: &[ChainWarmup],
+    dt_check_opt: Option<super::config_v2::DtCheckConfig>,
+    heartbeat: &io::HeartbeatGuard,
+    out: &mut crate::out::Out,
+    noise_pairs: usize,
+) -> Result<(Vec<ChainWarmup>, Vec<usize>, Vec<sim::inference::reparam::MapValidationStats>), String> {
     // This runner serves `pmmh` and `mh` + `ode`; every label it prints or
     // records is the method that ran, never the runner's name.
     let method_name = method.algorithm.method_name();
@@ -161,7 +186,7 @@ pub fn run_method(
         sim::inference::parameter_plan::PlanCapabilities::PMMH_OR_MH,
         n_chains, n_particles, 1,
         1.0, 1,
-        seed, false,
+        seed,
     )?;
 
     // The registry caveat, with the series length it is about: the data are
@@ -228,31 +253,33 @@ pub fn run_method(
     // Build proposal SDs in active variable order.
     let proposal_sd = build_proposal_sd_for_plan(&config, &active_names)?;
 
-    // Preflight: likelihood-noise check (skipped for ODE-MH — deterministic,
-    // no PF). Measures the spread that governs acceptance and reports it
-    // against this run's own target; see `pf_noise`.
-    if is_ode_mh {
-        out.say("\nODE marginal-likelihood check at base θ (deterministic)...");
-    } else {
-        out.say(format_args!("\npfilter noise check ({} particles, {} evaluation pairs)...",
-            n_particles, pf_noise::NOISE_PAIRS));
-    }
-    let base = config.base_params.clone();
-
     // Per-chain starting parameters under the resolved `starts` rule
-    // (`chain_starts::draw_chain_starts`).
+    // (`chain_starts::draw_chain_starts`). `draw_chain_starts_for` runs
+    // `check_params` on every chain and redraws where allowed before any
+    // pre-run check evaluates.
     let drawn = super::runner::draw_chain_starts_for(&config, estimate, starts, n_chains, seed)
         .map_err(|e| format!("{method_name}: {e}"))?;
     super::runner::refuse_starts_on_an_end(&config, &drawn).map_err(|e| format!("{method_name}: {e}"))?;
-    let chain_starts: Vec<Vec<f64>> = drawn.to_param_vecs(&config.estimated_params, &base);
-    // When an unbounded parameter had no base start (e.g. `beta = {}` with
-    // `starts = { from_table = ... }`), `base` only holds a placeholder in its
-    // slot; evaluate the preflight check at chain 0's real start instead.
-    let preflight_base: &[f64] = if !config.unseeded_base_params.is_empty() && !chain_starts.is_empty() {
-        &chain_starts[0]
+    let chain_vecs = drawn.instantiate_all(&config.layout, &super::layout::GridPoint::empty())
+        .map_err(|e| format!("{method_name}: {e}"))?;
+    let chain_slices: Vec<&[f64]> = chain_vecs.iter().map(|v| v.as_slice()).collect();
+    let reparam_validation = param_plan.validate_starts(&chain_slices)
+        .map_err(|e| format!("{method_name}: {e}"))?;
+
+    // Preflight: likelihood-noise check (skipped for ODE-MH — deterministic,
+    // no PF). Evaluated at chain 0's first `check_params`-passing vector using
+    // its own tagged seed distinct from every chain's seed.
+    if is_ode_mh {
+        out.say("\nODE marginal-likelihood check at chain 0 start (deterministic)...");
     } else {
-        &base
-    };
+        out.say(format_args!("\npfilter noise check ({} particles, {} evaluation pairs)...",
+            n_particles, noise_pairs));
+    }
+    let preflight_base: &[f64] = chain_vecs[0].as_slice();
+    let preflight_params: std::collections::BTreeMap<String, f64> = config.layout.estimated().iter()
+        .map(|spec| (spec.name.clone(), preflight_base[spec.index]))
+        .collect();
+    let preflight_seed = pf_noise::preflight_seed(seed);
 
     let ll_mean: f64;
     // The measured spread, carried to the method artifact as well as
@@ -260,10 +287,11 @@ pub fn run_method(
     // when an evaluation is ruled out (no spread to report).
     let mut pf_noise_check: Option<pf_noise::PfNoiseCheck> = None;
     if is_ode_mh {
-        // Deterministic ODE marginal likelihood: a single eval at base θ — no
-        // replicates, no variance (the ODE skeleton is deterministic). A
-        // structural failure aborts; any other failure is recorded as −∞, the
-        // initial loglik for the FitState, as PMMH records its mean.
+        // Deterministic ODE marginal likelihood: a single eval at chain 0's
+        // vector — no replicates, no variance (the ODE skeleton is
+        // deterministic). A structural failure aborts; any other failure is
+        // recorded as −∞, the initial loglik for the FitState, as PMMH
+        // records its mean.
         let obs_model = ode_obs_model.as_ref()
             .expect("ode_obs_model built on the is_ode_mh path");
         ll_mean = match sim::inference::compute_ode_loglik(
@@ -272,34 +300,35 @@ pub fn run_method(
             Ok(ll) => ll,
             Err(e) if e.is_structural() =>
                 return Err(format!(
-                    "mh: structural error during ODE loglik check at base θ: {}", e)),
+                    "mh: structural error during ODE loglik check at chain 0 start: {}", e)),
             Err(_) => f64::NEG_INFINITY,
         };
         out.say(format_args!("  ODE log L = {:.1} (deterministic; no PF variance)", ll_mean));
     } else {
         // What governs acceptance is the spread of the log-likelihood
         // *difference* between the two θ a Metropolis step compares, so the
-        // preflight evaluates pairs: once at the base θ, once at a θ' drawn
-        // from the initial proposal, sharing whatever randomness this method's
-        // scheme shares. One θ' is drawn and reused across the pairs so the
-        // spread is estimator noise and not the curvature of the likelihood
-        // surface — see `pf_noise::draw_proposed_theta`.
+        // preflight evaluates pairs: once at chain 0's vector, once at a θ'
+        // drawn from the initial proposal, sharing whatever randomness this
+        // method's scheme shares. One θ' is drawn and reused across the pairs
+        // so the spread is estimator noise and not the curvature of the
+        // likelihood surface — see `pf_noise::draw_proposed_theta`.
         let proposed = pf_noise::draw_proposed_theta_with_plan(
-            preflight_base, &config.estimated_params, param_plan, &proposal_sd, seed)?;
+            preflight_base, config.layout.estimated(), param_plan, &proposal_sd, preflight_seed)?;
         let (base_lls, proposed_lls) = pf_noise::measure(
-            &config, preflight_base, &proposed, n_particles, pf_noise::NOISE_PAIRS, seed,
+            &config, preflight_base, &proposed, n_particles, noise_pairs, preflight_seed,
         ).map_err(|e| format!(
-            "pmmh: structural error during PF-noise check at base θ: {}", e))?;
+            "pmmh: structural error during PF-noise check at chain 0 start: {}", e))?;
         ll_mean = base_lls.iter().sum::<f64>() / base_lls.len() as f64;
 
         match pf_noise::summarize(&base_lls, &proposed_lls, n_particles) {
-            Some(check) => {
+            Some(mut check) => {
+                check.theta = preflight_params.clone();
                 out.say_raw(format_args!("{}", pf_noise::report(
                     &check,
-                    config.estimated_params.len(),
+                    config.layout.estimated().len(),
                     config.observations.len(),
                 )));
-                out.check(super::report::Check::FilterNoise { check });
+                out.check(super::report::Check::FilterNoise { check: check.clone() });
                 pf_noise_check = Some(check);
             }
             None => {
@@ -311,8 +340,8 @@ pub fn run_method(
                 let base_bad = base_lls.iter().any(|l| !l.is_finite());
                 let proposed_bad = proposed_lls.iter().any(|l| !l.is_finite());
                 let which = match (base_bad, proposed_bad) {
-                    (true, true)  => "both the base θ and the proposed θ'",
-                    (true, false) => "the base θ",
+                    (true, true)  => "both the checked θ and the proposed θ'",
+                    (true, false) => "the checked θ",
                     _             => "the proposed θ'",
                 };
                 out.say(format_args!("  log L̂ mean = {:.1}", ll_mean));
@@ -345,10 +374,10 @@ pub fn run_method(
     let retry_rejected: std::sync::Mutex<Vec<super::chain_starts::RejectedStart>> =
         std::sync::Mutex::new(Vec::new());
     let retry_refused: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
-    let can_redraw = super::chain_starts::can_redraw(&starts.rule, n_chains);
+    let can_redraw = super::chain_starts::can_redraw(&starts.rule);
 
     // Resolve priors: fit.toml override → model IR → Flat
-    let priors: Vec<Prior> = config.estimated_params.iter()
+    let priors: Vec<Prior> = config.layout.estimated().iter()
         .map(|spec| super::runner::resolve_prior(&spec.name, estimate, &config.model).0)
         .collect();
 
@@ -388,8 +417,9 @@ pub fn run_method(
                         }
                         out.say(format_args!("  chain {}: resuming from step {}", chain, state.completed_steps));
                         if !param_plan.has_joint_blocks() {
+                            let structural = config.layout.structural_estimated_params();
                             if let Some(gap) = sim::inference::types::z_restore_gaps(
-                                &state.param_names, &state.transformed, &config.estimated_params)
+                                &state.param_names, &state.transformed, &structural)
                             {
                                 out.say(gap);
                             }
@@ -478,7 +508,7 @@ pub fn run_method(
             let chain_seed = crate::util::derive_chain_seed(seed, chain_id);
             // The start this chain runs from — the draw, or a redraw
             // the init-eval guard below accepted after refusing earlier ones.
-            let mut start_vec = chain_starts[chain_id].clone();
+            let mut start_vec = chain_vecs[chain_id].clone();
 
             // Init-eval guard. Run a single PF at the chain's
             // starting θ to verify it isn't in the PF-degenerate
@@ -500,8 +530,8 @@ pub fn run_method(
             // it here, naming the parameter, as PGAS does
             // (`SimError::NonFiniteChainStart`).
             if resume_states[chain_id].is_none() {
-                start_prior_is_finite(&config.estimated_params, &priors,
-                                      &config.param_names, &start_vec)
+                start_prior_is_finite(config.layout.estimated(), &priors,
+                                      config.layout.param_names(), start_vec.as_slice())
                     .map_err(|e| format!("chain {}: {}", ChainIndex(chain_id), e))?;
             }
             if resume_states[chain_id].is_none() && is_ode_mh {
@@ -517,7 +547,7 @@ pub fn run_method(
                     .expect("ode_obs_model built on the is_ode_mh path");
                 match sim::inference::compute_ode_loglik(
                     &config.compiled, obs_model, &ode_obs_times, ode_dt,
-                    &chain_starts[chain_id], ode_burnin_dt,
+                    start_vec.as_slice(), ode_burnin_dt,
                 ) {
                     Err(e) if e.is_structural() => {
                         return Err(format!(
@@ -560,7 +590,7 @@ pub fn run_method(
                              ({}): {}. The chain starts from -inf and moves only if a proposal \
                              reaches values where the evaluation runs.",
                             ChainIndex(chain_id),
-                            start_values(&config.estimated_params, &chain_starts[chain_id]), e,
+                            start_values(config.layout.estimated(), start_vec.as_slice()), e,
                             w = crate::out::paint::stderr().paint("warning", Style::Warn)));
                     }
                     Ok(_) => {
@@ -571,7 +601,7 @@ pub fn run_method(
             } else if resume_states[chain_id].is_none() {
                 let mut attempt = 0usize;
                 loop { match runner::run_quick_pfilter_with_dt(
-                    &config, &start_vec,
+                    &config, start_vec.as_slice(),
                     n_particles, None, chain_seed.wrapping_add(attempt as u64),
                 ) {
                     Err(e @ sim::error::SimError::PFDegenerate { .. })
@@ -586,8 +616,8 @@ pub fn run_method(
                             _ => unreachable!(),
                         };
                         let values: std::collections::HashMap<String, f64> = config
-                            .estimated_params.iter()
-                            .map(|spec| (spec.name.clone(), start_vec[spec.index]))
+                            .layout.estimated().iter()
+                            .map(|spec| (spec.name.clone(), start_vec.as_slice()[spec.index]))
                             .collect();
                         retry_rejected.lock().unwrap().push(super::chain_starts::RejectedStart {
                             chain_id, attempt, values, reason: reason.clone(),
@@ -601,7 +631,8 @@ pub fn run_method(
                         let cs = super::runner::redraw_chain_start_for(
                             &config, estimate, starts, n_chains, chain_id, seed, attempt,
                         )?;
-                        start_vec = cs.to_param_vec(&config.estimated_params, &config.base_params);
+                        start_vec = config.layout.instantiate(&cs, &super::layout::GridPoint::empty())
+                            .map_err(|e| format!("chain {}: {e}", ChainIndex(chain_id)))?;
                         retry_accepted.lock().unwrap()[chain_id] = Some(cs);
                         continue;
                     }
@@ -638,10 +669,10 @@ pub fn run_method(
                             _ => unreachable!(),
                         };
                         let params: std::collections::BTreeMap<String, f64> =
-                            config.estimated_params.iter()
+                            config.layout.estimated().iter()
                                 .map(|spec| (
                                     spec.name.clone(),
-                                    start_vec[spec.index],
+                                    start_vec.as_slice()[spec.index],
                                 ))
                                 .collect();
                         // A PF degeneracy, not a swarm that lost support at
@@ -676,7 +707,7 @@ pub fn run_method(
                         return Err(format!(
                             "chain {} init-eval failed at its start ({}): {}",
                             ChainIndex(chain_id),
-                            start_values(&config.estimated_params, &start_vec), other));
+                            start_values(config.layout.estimated(), start_vec.as_slice()), other));
                     }
                     Ok(_) => {
                         // Finite (or even -inf-but-not-degenerate)
@@ -748,7 +779,7 @@ pub fn run_method(
             // Streaming trace: use TraceWriter with append mode when resuming
             let trace_name = format!("{}/trace.tsv", ChainIndex(chain_id).dir_name());
             let is_resuming = resume_states[chain_id].is_some();
-            let param_names: Vec<String> = config.estimated_params.iter()
+            let param_names: Vec<String> = config.layout.estimated().iter()
                 .map(|s| s.name.clone()).collect();
             let trace_writer = super::trace_writer::TraceWriter::new(
                 files, &trace_name, "step", "log_likelihood", &["accepted"],
@@ -771,7 +802,7 @@ pub fn run_method(
                     step >= burn_in && (step - burn_in).is_multiple_of(thin);
                 if is_warmup || is_sampling_draw {
                     let env = sim::inference::hierarchical::NamedParams {
-                        names: &config.param_names,
+                        names: config.layout.param_names(),
                         values: params,
                     };
                     let prior_pts = param_plan.prior_points_from_model(params);
@@ -782,7 +813,7 @@ pub fn run_method(
                         .sum();
                     let log_posterior = loglik + log_prior;
                     let accepted_str = if accepted { "1" } else { "0" };
-                    let param_vals: Vec<f64> = config.estimated_params.iter()
+                    let param_vals: Vec<f64> = config.layout.estimated().iter()
                         .map(|s| params[s.index]).collect();
                     trace_writer.write_row(
                         step, loglik, log_posterior,
@@ -811,8 +842,8 @@ pub fn run_method(
             // as `Ok(−∞)` and is a rejected proposal, so `run_pmmh` `Err`s
             // only on a structural error.
             let result = run_pmmh(
-                param_plan, &priors, &start_vec,
-                &config.param_names,
+                param_plan, &priors, start_vec.as_slice(),
+                config.layout.param_names(),
                 &pmmh_config, eval_loglik.as_ref(), chain_seed,
                 Some(&progress_cb), resume_states[chain_id].clone(), config_hash.clone(),
             ).map_err(|e| format!("chain {} failed with structural error: {}", ChainIndex(chain_id), e))?;
@@ -901,7 +932,7 @@ pub fn run_method(
     // A resumed chain's retained draws from its base, read back from the
     // leaf's own trace (`resumed_chain`), so R̂ and ESS are over the whole
     // chain the leaf holds rather than the steps this call ran.
-    let param_names: Vec<String> = config.estimated_params.iter().map(|s| s.name.clone()).collect();
+    let param_names: Vec<String> = config.layout.estimated().iter().map(|s| s.name.clone()).collect();
     let inherited: Vec<Option<super::resumed_chain::InheritedDraws>> = results.iter()
         .map(|(chain_id, _)| -> Result<_, String> {
             if resume_states[*chain_id].is_none() {
@@ -915,7 +946,7 @@ pub fn run_method(
         .collect::<Result<_, String>>()?;
 
     // Compute diagnostics
-    let diagnostics = compute_diagnostics(&results, &inherited, &config.estimated_params);
+    let diagnostics = compute_diagnostics(&results, &inherited, config.layout.estimated());
 
     // Report. PMMH's θ-move is random-walk MH, so its band is the random-walk
     // one — taken from `AcceptanceKernel` rather than spelled here, so the
@@ -1068,7 +1099,7 @@ pub fn run_method(
 
     write_summary(
         files, &results, &config, &diagnostics, withheld.as_ref(), chain_logliks.as_ref(),
-        algo, &warmup, &plan, &method.reparameterizations, param_plan.validation_stats(),
+        algo, &warmup, &plan, &method.reparameterizations, &reparam_validation, &preflight_params,
     )?;
     // The cost is wall time, a property of this execution rather than of the
     // result: it goes to the execution record (`fit::execution`), outside the
@@ -1077,16 +1108,12 @@ pub fn run_method(
 
     // Write fit_state.toml
     let mut start_values = std::collections::BTreeMap::new();
-    for spec in config.estimated_params.iter() {
+    for spec in config.layout.estimated().iter() {
         start_values.insert(spec.name.clone(), map_result.map_params[spec.index]);
     }
     // Include fixed params too
-    for p in &config.model.parameters {
-        if !start_values.contains_key(&p.name) {
-            if let Some(&idx) = config.compiled.param_index.get(p.name.as_str()) {
-                start_values.insert(p.name.clone(), config.base_params[idx]);
-            }
-        }
+    for (name, val) in config.layout.fixed_named() {
+        start_values.insert(name.to_string(), val);
     }
 
     // Post-fit Richardson dt-convergence check at the MAP — only on the
@@ -1173,11 +1200,11 @@ pub fn run_method(
         );
 
         // Header: estimated params + fixed params
-        let est_names: Vec<String> = config.estimated_params.iter()
+        let est_names: Vec<String> = config.layout.estimated().iter()
             .map(|s| s.name.clone()).collect();
-        let fixed_names: Vec<String> = config.model.parameters.iter()
-            .filter(|p| !config.estimated_params.iter().any(|e| e.name == p.name))
-            .map(|p| p.name.clone())
+        let fixed_pairs = config.layout.fixed_named();
+        let fixed_names: Vec<String> = fixed_pairs.iter()
+            .map(|(n, _)| (*n).to_string())
             .collect();
         let mut all_names = est_names.clone();
         all_names.extend(fixed_names.iter().cloned());
@@ -1187,11 +1214,7 @@ pub fn run_method(
         // `draw` is just a within-chain row index — no trajectory to join.
         writeln!(f, "chain\tdraw\t{}", all_names.join("\t")).unwrap();
 
-        let fixed_vals: Vec<f64> = fixed_names.iter().map(|name| {
-            config.compiled.param_index.get(name.as_str())
-                .map(|&idx| config.base_params[idx])
-                .unwrap_or(0.0)
-        }).collect();
+        let fixed_vals: Vec<f64> = fixed_pairs.iter().map(|(_, v)| *v).collect();
 
         // Read each chain's trace.tsv and extract param columns
         let mut n_draws = 0usize;
@@ -1250,7 +1273,7 @@ pub fn run_method(
     Ok((
         warmup,
         if resume { boundary } else { Vec::new() },
-        param_plan.validation_stats().to_vec(),
+        reparam_validation,
     ))
 }
 
@@ -1293,7 +1316,7 @@ pub(crate) fn build_proposal_sd_for_plan(
 fn compute_diagnostics(
     results: &[(usize, PMMHResult)],
     inherited: &[Option<super::resumed_chain::InheritedDraws>],
-    estimated_params: &[EstimatedParam],
+    estimated_params: &[super::layout::EstimatedSpec],
 ) -> MethodConvergence {
     let chain_ids: Vec<ChainIndex> = results.iter().map(|(c, _)| ChainIndex(*c)).collect();
     MethodConvergence::compute(&chain_ids, estimated_params.iter().enumerate().map(|(p, spec)| {
@@ -1373,6 +1396,7 @@ fn write_summary(
     plan: &SamplingPlan,
     reparameterizations: &[String],
     validation_stats: &[sim::inference::reparam::MapValidationStats],
+    preflight_params: &std::collections::BTreeMap<String, f64>,
 ) -> Result<(), String> {
     let thin = plan.thin;
     let acceptance_rates: Vec<f64> = results.iter().map(|(_, r)| r.acceptance_rate).collect();
@@ -1382,7 +1406,7 @@ fn write_summary(
         .max_by(|a, b| a.1.map_log_posterior.total_cmp(&b.1.map_log_posterior))
         .unwrap();
 
-    let map_params: HashMap<String, f64> = config.estimated_params.iter()
+    let map_params: HashMap<String, f64> = config.layout.estimated().iter()
         .map(|spec| (spec.name.clone(), map_result.map_params[spec.index]))
         .collect();
 
@@ -1404,6 +1428,7 @@ fn write_summary(
         "map_loglik": map_result.map_loglik,
         "map_chain": ChainIndex(*map_chain),
         "map_params": map_params,
+        "preflight_params": preflight_params,
         // n_samples (kept) × thin = raw sampling iterations → ESS/iteration.
         "thin": thin,
         "warmup": warmup,
@@ -1460,7 +1485,7 @@ pub(crate) fn completion_line(method_name: &str, is_ode_mh: bool, cost: &Samplin
 
 /// The estimated parameters' values in the full parameter vector `start`, as
 /// `name=value, …`, for a message about a chain's start.
-fn start_values(specs: &[EstimatedParam], start: &[f64]) -> String {
+fn start_values(specs: &[super::layout::EstimatedSpec], start: &[f64]) -> String {
     specs.iter().map(|spec| format!("{}={}", spec.name, start[spec.index])).collect::<Vec<_>>().join(", ")
 }
 
@@ -1468,7 +1493,7 @@ fn start_values(specs: &[EstimatedParam], start: &[f64]) -> String {
 /// finite at `start` (a start outside the prior's support, or a hierarchical
 /// prior whose arguments evaluate out of their domain there).
 fn start_prior_is_finite(
-    specs: &[EstimatedParam],
+    specs: &[super::layout::EstimatedSpec],
     priors: &[Prior],
     names: &[String],
     start: &[f64],
@@ -1526,7 +1551,7 @@ mod tests {
     /// parameter. The same prior at s_h = 0.5 passes.
     #[test]
     fn start_with_zero_prior_density_is_refused() {
-        use sim::inference::types::{Transform, EstimatedParam};
+        use sim::inference::types::Transform;
         let expr = |j: &str| serde_json::from_str::<ir::expr::Expr>(j).unwrap();
         let hp = ir::parameter::HierarchicalPrior {
             kind: ir::parameter::HierarchicalKind::LogNormal,
@@ -1536,14 +1561,95 @@ mod tests {
             pool_over: String::new(),
         };
         let priors = vec![Prior::from_hierarchical_ir(&hp)];
-        let specs = vec![EstimatedParam {
-            name: "gamma".into(), index: 0, initial: 0.15,
+        let specs = vec![super::super::layout::EstimatedSpec {
+            name: "gamma".into(), index: 0,
             transform: Transform::LowerBounded { lo: 0.0 },
+            written_start: Some(0.15),
         }];
         let names = vec!["gamma".to_string(), "s_h".to_string()];
         let err = start_prior_is_finite(&specs, &priors, &names, &[0.15, -1.0])
             .expect_err("sigma = -1 gives zero density");
         assert!(err.contains("'gamma' = 0.15"), "{err}");
         assert!(start_prior_is_finite(&specs, &priors, &names, &[0.15, 0.5]).is_ok());
+    }
+
+    /// Proposal Test 15 (second half): changing the pre-run likelihood-noise
+    /// check's number of evaluation pairs leaves every chain's sampled traces
+    /// and combined `draws.tsv` byte-identical.
+    #[test]
+    fn pmmh_chain_samples_are_independent_of_preflight_noise_pairs() {
+        let dir = tempfile::tempdir().unwrap();
+        let obs_path = dir.path().join("obs.tsv");
+        let obs: String = (1..=5).fold("time\tweekly_cases\n".to_string(), |s, w| s + &format!("{}\t{}\n", w * 7, 5 + w * 2));
+        std::fs::write(&obs_path, obs).unwrap();
+
+        let ir_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../ocaml/golden/seir_observations.ir.json");
+        let toml = format!(
+            "[model]\ncamdl = \"{}\"\n\
+             [data.observations]\nweekly_cases = \"{}\"\n\
+             [estimate]\nbeta = {{ bounds = [0.05, 0.5], prior = {{ flat = {{}} }} }}\n\
+             [fixed]\nN0 = 1000\nI0 = 10\nsigma = 0.2\ngamma = 0.15\nrho = 0.5\nk = 5.0\np_detect = 0.5\n\
+             [method]\nalgorithm = \"pmmh\"\nbackend = \"chain_binomial\"\n\
+             chains = 2\nparticles = 20\niterations = 15\nburn_in = 5\nthin = 1\n\
+             starts = \"uniform\"\n",
+            ir_path.display(),
+            obs_path.display(),
+        );
+        let cfg = super::super::config_v2::FitConfig::from_toml_str(&toml).unwrap();
+        let method = cfg.inference.method.as_ref().unwrap();
+        let mut active = indexmap::IndexMap::new();
+        active.insert("beta".to_string(), super::super::steps::ResolvedProposal {
+            sd: sim::inference::types::ZSd::new(0.15).unwrap(),
+            from: super::super::steps::StepFrom::Written,
+        });
+        let steps = super::super::steps::ResolvedSteps::Proposal {
+            active,
+            unused: Vec::new(),
+        };
+        let starts = super::super::chain_starts::ResolvedStarts::bare(
+            super::super::starts::ChainStarts::Spread(super::super::starts::Spread::Uniform),
+        );
+
+        let run_with = |label: &str, noise_pairs: usize| -> std::path::PathBuf {
+            let out_dir = dir.path().join(label);
+            std::fs::create_dir_all(&out_dir).unwrap();
+            let writer = std::sync::Arc::new(super::super::output::DirWriter::new(&out_dir));
+            let opts = PmmhMethodOpts::from_algorithm(&method.algorithm).unwrap();
+            let hb = std::sync::Arc::new(io::HeartbeatGuard::inert());
+            let mut out = crate::out::Out::new(true);
+            let header = super::super::report::RunHeader {
+                config: "test.toml".into(),
+                method: "pmmh".into(),
+                model: "seir_observations.ir.json".into(),
+                estimate: vec!["beta".into()],
+                fixed: Vec::new(),
+                starts: "uniform".into(),
+                output: out_dir.display().to_string(),
+            };
+            let log = crate::out::events::EventLog::create(&out_dir).unwrap();
+            let _worker = out.begin_method(
+                header, "pmmh", None, std::sync::Arc::clone(&hb),
+                std::sync::Arc::clone(&writer) as std::sync::Arc<dyn super::super::output::RunWriter>,
+                log,
+            ).unwrap();
+            run_method_with_noise_pairs(
+                &cfg.problem, method, &steps, writer.as_ref(), opts, 42,
+                true, None, "", &starts, &[], None, &hb, &mut out, noise_pairs,
+            ).unwrap_or_else(|e| panic!("pmmh({noise_pairs}) failed: {e}"));
+            let _ = out.end_method();
+            let _ = out.close_events();
+            out_dir
+        };
+
+        let a = run_with("pairs_4", 4);
+        let b = run_with("pairs_20", 20);
+        for rel in ["draws.tsv", "chain_0/trace.tsv", "chain_1/trace.tsv"] {
+            assert_eq!(
+                std::fs::read(a.join(rel)).unwrap(),
+                std::fs::read(b.join(rel)).unwrap(),
+                "{rel} changed when preflight noise_pairs changed from 4 to 20",
+            );
+        }
     }
 }

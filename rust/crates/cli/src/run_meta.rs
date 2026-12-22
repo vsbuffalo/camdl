@@ -264,13 +264,16 @@ pub struct FlatPrior {}
 /// replacement of one tier's value by another's.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParameterProvenance {
-    /// Resolved value as written into `model.parameters[i].value`.
-    pub value:  f64,
-    /// [`crate::params_resolver::ValueSource::tag`] string
-    /// (`"model_default" | "starts_from_params" | "starts_from_mle" |
+    /// Resolved value for a fixed parameter; absent for an unbound estimated
+    /// or swept parameter (`chain_starts.tsv` records per-chain starts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value:  Option<f64>,
+    /// [`crate::params_resolver::ValueSource::tag`] string for a bound
+    /// parameter (`"model_default" | "starts_from_params" | "starts_from_mle" |
     /// "fit_toml_fixed" | "fixed_file" | "sweep_point" | "scenario" |
-    /// "fixed_cli" | "estimate_start" | "estimate_start_drawn"`).
-    pub source: String,
+    /// "fixed_cli"`). Absent for an unbound estimated or swept parameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// `"fixed" | "estimated"` — matches
     /// [`crate::params_resolver::ParameterRole`] — or, on a profile, `"focal"`
     /// for a swept parameter (pinned per cell at its grid value).
@@ -400,9 +403,15 @@ impl ParameterProvenance {
             replaced: SourcedValue::from_resolved(&o.replaced.0, o.replaced.1),
             by:       SourcedValue::from_resolved(&o.by.0, o.by.1),
         }).collect();
+        let (value, source) = match &rp.binding {
+            crate::params_resolver::ResolvedValue::Bound { value, source } => {
+                (Some(*value), Some(source.tag().to_string()))
+            }
+            crate::params_resolver::ResolvedValue::Unbound => (None, None),
+        };
         ParameterProvenance {
-            value:  rp.value,
-            source: rp.source.tag().to_string(),
+            value,
+            source,
             role,
             kicked_from_estimate,
             overrides,
@@ -1071,23 +1080,21 @@ mod tests {
     #[test]
     fn parameter_provenance_round_trips() {
         use crate::params_resolver::{
-            FixReason, Override, ParameterRole, ResolvedParameter,
+            FixReason, Override, ParameterRole, ResolvedParameter, ResolvedValue,
             ValueSource,
         };
-        // Build one entry per `ValueSource` variant tag — exercises
-        // every branch of `ValueSource::tag()` through the round-trip.
+        // Build one entry per `ValueSource` variant tag plus an unbound
+        // estimated parameter.
         let resolved_entries = [
             ResolvedParameter {
                 name:  "beta".into(),
-                value: 0.42,
-                source: ValueSource::ModelDefault,
+                binding: ResolvedValue::Unbound,
                 role: ParameterRole::Estimated,
                 overrides: Vec::new(),
             },
             ResolvedParameter {
                 name:  "gamma".into(),
-                value: 0.10,
-                source: ValueSource::FitTomlFixed,
+                binding: ResolvedValue::Bound { value: 0.10, source: ValueSource::FitTomlFixed },
                 role: ParameterRole::Fixed {
                     reason: FixReason::NotInEstimate,
                 },
@@ -1095,8 +1102,7 @@ mod tests {
             },
             ResolvedParameter {
                 name:  "rho".into(),
-                value: 0.50,
-                source: ValueSource::FixedCli,
+                binding: ResolvedValue::Bound { value: 0.50, source: ValueSource::FixedCli },
                 role: ParameterRole::Fixed {
                     reason: FixReason::KickedFromEstimate {
                         by: ValueSource::FixedCli,
@@ -1110,8 +1116,7 @@ mod tests {
             },
             ResolvedParameter {
                 name:  "mu".into(),
-                value: 0.05,
-                source: ValueSource::Scenario("worst_case".into()),
+                binding: ResolvedValue::Bound { value: 0.05, source: ValueSource::Scenario("worst_case".into()) },
                 role: ParameterRole::Fixed {
                     reason: FixReason::NotInEstimate,
                 },
@@ -1119,9 +1124,11 @@ mod tests {
             },
             ResolvedParameter {
                 name:  "iota".into(),
-                value: 0.01,
-                source: ValueSource::FixedFile {
-                    path: std::path::PathBuf::from("/tmp/fix.toml"),
+                binding: ResolvedValue::Bound {
+                    value: 0.01,
+                    source: ValueSource::FixedFile {
+                        path: std::path::PathBuf::from("/tmp/fix.toml"),
+                    },
                 },
                 role: ParameterRole::Fixed {
                     reason: FixReason::KickedFromEstimate {
@@ -1129,6 +1136,14 @@ mod tests {
                             path: std::path::PathBuf::from("/tmp/fix.toml"),
                         },
                     },
+                },
+                overrides: Vec::new(),
+            },
+            ResolvedParameter {
+                name:  "delta".into(),
+                binding: ResolvedValue::Bound { value: 0.02, source: ValueSource::ModelDefault },
+                role: ParameterRole::Fixed {
+                    reason: FixReason::NotInEstimate,
                 },
                 overrides: Vec::new(),
             },
@@ -1144,18 +1159,26 @@ mod tests {
             serde_json::from_str(&json).unwrap();
         // Non-empty.
         assert!(!meta.is_empty(), "parameters_provenance must be populated");
-        assert_eq!(meta.len(), 5);
-        // Every entry's `source` matches a `ValueSource` variant tag.
+        assert_eq!(meta.len(), 6);
+        // Every bound entry's `source` matches a `ValueSource` variant tag;
+        // estimated entries have no `value` and no `source`.
         let allowed_source_tags: std::collections::HashSet<&str> = [
             "model_default", "scenario", "fit_toml_fixed",
             "fixed_file", "fixed_cli",
         ].iter().copied().collect();
         for (name, prov) in &meta {
-            assert!(allowed_source_tags.contains(prov.source.as_str()),
-                "{}: source tag {} not in ValueSource variants",
-                name, prov.source);
             assert!(prov.role == "fixed" || prov.role == "estimated",
                 "role must be fixed|estimated, got {}", prov.role);
+            if prov.role == "estimated" {
+                assert!(prov.value.is_none(), "{name}: estimated param must have no value");
+                assert!(prov.source.is_none(), "{name}: estimated param must have no source");
+            } else {
+                let src = prov.source.as_deref().expect("fixed param has source");
+                assert!(allowed_source_tags.contains(src),
+                    "{}: source tag {} not in ValueSource variants",
+                    name, src);
+                assert!(prov.value.is_some(), "{name}: fixed param must have a value");
+            }
         }
         // Specific assertions: kick_from_estimate present on rho/iota;
         // overrides present on rho only.
@@ -1209,7 +1232,7 @@ mod tests {
                 vec![ChainStart {
                     chain_id: 0,
                     values: HashMap::from([("beta".into(), 0.5_f64)]),
-                    source: InitSource::SeededBase,
+                    source: InitSource::WrittenStart,
                 }],
                 method.clone(),
             );

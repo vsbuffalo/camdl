@@ -882,12 +882,14 @@ less the swept and pinned parameters, and an IF2 cell steps each by the
 `[method.perturbation]` entry of an IF2 `--fit` file, in z, or its map's
 default, as `fit run` does; an `nl-*` cell reads no step at all. A
 `--rw-sd NAME=SD` value is a natural-scale SD, converted to z once at the
-parameter's base value. The `initial_state` flag comes from the `--fit` file's
-`[method.perturbation]` either way. A swept parameter belongs in `[estimate]`:
-its entry's bounds bound the grid, and each cell pins it and estimates the rest
-(listing it in `[fixed]` is refused). Given, a `--rw-sd` list overrides the
-steps and must name every `[estimate]` parameter that is not swept or pinned,
-since one it left out would be held at its start.
+parameter's written `[estimate].start` when given, else at the midpoint of its
+finite bounds (refused for an open-ended parameter with no written `start`). The
+`initial_state` flag comes from the `--fit` file's `[method.perturbation]`
+either way. A swept parameter belongs in `[estimate]`: its entry's bounds bound
+the grid, and each cell pins it and estimates the rest (listing it in `[fixed]`
+is refused). Given, a `--rw-sd` list overrides the steps and must name every
+`[estimate]` parameter that is not swept or pinned, since one it left out would
+be held at its start.
 
 ```bash
 # Inherits nl-sbplx / ode from fit.toml's [method] (or pass --algorithm / --backend to override)
@@ -1772,30 +1774,22 @@ camdl fit summary 089bc0f3               # a run-id prefix, or the run's folder
 
 ### When `start =` is omitted in `[estimate]`
 
-Each `[estimate.X]` entry's `start =` field is optional. When you omit it (and
-the model file doesn't already declare a value for the parameter via
-`parameters { X : rate = 0.3 }` or a scenario), the runner draws a single
-Transform-aware uniform value within the parameter's bounds and uses that as the
-base point. From there the selected `init` mode perturbs per-chain as usual.
+Each `[estimate.X]` entry's `start =` field is optional, and omitting it never
+invents a value. Estimated parameters stay unbound until the starts rule runs:
 
-The draw is:
+- **Spread rules** (`from_prior`, `uniform_unconstrained`, `lhs`, `uniform`,
+  `from_posterior`, `from_table`) draw every chain — chain 0 and `chains = 1`
+  included — from their own rule and never read `[estimate].start`.
+- **`single`** starts every chain at the written `[estimate].start` values and
+  refuses any estimated parameter that omits `start` (even if an IR carries a
+  value for it).
+- **`from_mle` and `from_params`** read their source first; any estimated
+  parameter absent from the source requires a written `[estimate].start` and is
+  refused otherwise.
 
-- **Log-uniform** for `Log`-typed parameters with strictly positive bounds
-  (rates, positive quantities) — equivalent to drawing uniformly in
-  `[ln(lo), ln(hi)]` and exponentiating, so a parameter with bounds
-  `[1e-6, 1.0]` doesn't collapse to a value near `0.5`.
-- **Linear-uniform** for `Logit`/`None` parameters and for any parameter whose
-  bounds aren't strictly positive.
-
-The draw is deterministic per `(seed, parameter_name)`: re-running with the same
-`--seed` gives the same fallback values, and two parameters with identical
-bounds at the same seed get _different_ values (their names hash differently).
-Different seeds give different fallback points within bounds — useful when you
-want a seed sweep to also sweep over starting positions for the unspecified
-parameters.
-
-This replaces an earlier bounds-midpoint heuristic that gave the same point at
-every seed and ignored the parameter's transform.
+Written `start` values that the active rule does not read are reported in a
+startup note and do not affect `chain_starts.tsv` or the pre-run likelihood
+check.
 
 ### Where the chains begin: `starts`
 
@@ -1824,17 +1818,17 @@ The rules fall into two kinds. A **spread** rule gives each chain its own start:
 | `from_prior`                      | One draw per chain from each parameter's resolved prior (fit.toml over model). A parameter with a flat prior falls back to bounds-uniform, with a warning.                                                                                                                                                                                                              | The default whenever every estimated parameter declares a prior. Carries the scale a wide bound does not: at province scale a bounds-uniform draw is routinely a start the filter cannot score.                  |
 | `uniform_unconstrained`           | Stan-style: each chain draws `z ~ Uniform(-2, 2)` i.i.d. per parameter on the **unconstrained** scale, squashes it to `u = σ(z)`, and maps that into bounds the transform-aware way `lhs` does (log-uniform for `Log` rates, linear otherwise). `σ(±2) ≈ (0.119, 0.881)` is a fixed interior band, so starts never sit on a bound and the radius is bounds-independent. | The default when some parameter has no prior. Boundary-avoiding (no `-inf`/zero-gradient starts) and scale-invariant; Stan's well-tested default. Over-dispersed i.i.d. starts are the textbook basis for R-hat. |
 | `lhs`                             | Latin-hypercube stratified sampling, **scale-aware via the parameter's transform**: `Log`-typed rates are sampled in log space and exponentiated, so a single LHS pass spans orders of magnitude. `Logit`/`None`-typed parameters are sampled linearly in `[lo, hi]`.                                                                                                   | When you want _stratified_ full-bounds coverage rather than i.i.d. draws — most useful for low-chain-count IF2 basin-finding.                                                                                    |
-| `uniform`                         | Per-chain uniform random within natural-scale bounds. Chain 0 keeps the seeded start.                                                                                                                                                                                                                                                                                   | Legacy mode. Linear in natural space, so it clumps for `Log`-typed parameters at low chain count. Kept for reproducibility of pre-`lhs` results.                                                                 |
+| `uniform`                         | Per-chain uniform random within `starts` (else `bounds`) for every chain, chain 0 included.                                                                                                                                                                                                                                                                             | Legacy mode. Linear in natural space, so it clumps for `Log`-typed parameters at low chain count. Kept for reproducibility of pre-`lhs` results.                                                                 |
 | `{ from_posterior = "<handle>" }` | One row of a stored fit's posterior per chain (or of a draws TSV named directly).                                                                                                                                                                                                                                                                                       | A warm start that keeps R̂ meaningful: the chains begin apart, where the earlier fit found mass.                                                                                                                  |
 
 A **point** rule puts every chain at one point, and R̂ is then reported as _not
 assessed_ — chains that began together agree by construction:
 
-| `starts`                     | Behaviour                                                                                                                                              | When to use                                                                                                                                             |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `single`                     | Every chain at the seeded `[estimate].start` (or its `Transform`-aware uniform fallback when `start` is omitted). Chains differ only by per-chain RNG. | See "When `single` is the right choice" below.                                                                                                          |
-| `{ from_mle = "<handle>" }`  | Every chain at a stored fit's point estimate.                                                                                                          | Refining an optimizer's estimate with more particles, where the chain-agreement Â is about IF2's own re-spreading of the swarm and the summary says so. |
-| `{ from_params = "<toml>" }` | Every chain at the values in a flat params TOML.                                                                                                       | A hand-picked start.                                                                                                                                    |
+| `starts`                     | Behaviour                                                                                                                                    | When to use                                                                                                                                             |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `single`                     | Every chain at the written `[estimate].start` values; refused if any estimated parameter omits `start`. Chains differ only by per-chain RNG. | See "When `single` is the right choice" below.                                                                                                          |
+| `{ from_mle = "<handle>" }`  | Every chain at a stored fit's point estimate.                                                                                                | Refining an optimizer's estimate with more particles, where the chain-agreement Â is about IF2's own re-spreading of the swarm and the summary says so. |
+| `{ from_params = "<toml>" }` | Every chain at the values in a flat params TOML.                                                                                             | A hand-picked start.                                                                                                                                    |
 
 A handle is `@label` (the run that holds the label now; `@label~1` the one
 before), a fit-id prefix, a method leaf's `run_id` prefix, the leaf directory,

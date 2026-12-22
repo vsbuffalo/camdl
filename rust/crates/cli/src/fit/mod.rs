@@ -156,6 +156,7 @@ pub mod filter_ess;         // gh#685: the conditional filter's ESS at every obs
 pub mod row_convergence;    // gh#794: R̂/ESS of the value in one predictive/quantity row
 pub mod dt_check;
 pub mod init;
+pub mod layout;         // parameter partition into fixed, estimated and swept; ChainVector instantiation
 pub mod starts;         // the `starts` rule: where a method's chains begin
 pub mod steps;          // each estimated parameter's step for the method that runs
 pub mod param_surfaces; // where each parameter enters the compiled model, and the checks a method makes of it
@@ -406,7 +407,6 @@ pub(crate) struct MethodContext<'a> {
     pub method: &'a config_v2::Method,
     /// The resolved steps of `method`, which the run is keyed by.
     pub steps: &'a steps::ResolvedSteps,
-    pub model: &'a ir::Model,
     pub files: &'a dyn output::RunWriter,
     pub seed: u64,
     pub starts: &'a chain_starts::ResolvedStarts,
@@ -442,7 +442,7 @@ pub(crate) struct MethodRan {
 /// [`abandon_method`], which ends the command.
 pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> MethodRan {
     use config_v2::Algorithm;
-    let MethodContext { problem: sweep_config, method, steps, model, files, seed, starts: resolved_starts,
+    let MethodContext { problem: sweep_config, method, steps, files, seed, starts: resolved_starts,
         resume_base, resume_guard, heartbeat, collector, .. } = cx;
     let method_name = method.algorithm.method_name();
     let method_best_loglik: Option<f64>;
@@ -471,9 +471,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 sim::inference::parameter_plan::PlanCapabilities::LIKELIHOOD_ONLY,
                 *chains, *particles, *iterations,
                 *cooling, *cooling_target_iters,
-                // gh#506: per-chain dispersion is the starts rule's job;
-                // the base point carries `[estimate].start`.
-                seed, false,
+                seed,
             ).unwrap_or_else(|e| {
                 abandon_method(out, format!("error building run config: {e}"))
             });
@@ -495,8 +493,16 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 out,
                 &run_config, &sweep_config.estimate, resolved_starts, drawn, seed,
             ).unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
-            let per_chain_params: Vec<Vec<sim::inference::types::EstimatedParam>> =
-                drawn.to_estimated_params(&run_config.estimated_params);
+            let chain_vecs: Vec<layout::ChainVector> = drawn
+                .instantiate_all(&run_config.layout, &layout::GridPoint::empty())
+                .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
+            let chain_slices: Vec<&[f64]> = chain_vecs.iter().map(|v| v.as_slice()).collect();
+            let reparam_validation = run_config.parameter_plan
+                .validate_starts(&chain_slices)
+                .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
+            let per_chain_params: Vec<Vec<sim::inference::types::EstimatedParam>> = drawn
+                .to_estimated_params(&run_config.layout)
+                .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
             // The audit sidecar, captured before the first filter pass.
             runner::record_chain_starts(out, files, &run_config, &drawn);
             let chain_init_source = drawn.rule.spelled();
@@ -510,7 +516,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             }).collect();
             let chain_results = runner::run_chains_with_per_chain_params(
                 out,
-                &run_config, Some(&per_chain_params), &preflight_refused, collector,
+                &run_config, &chain_vecs, &per_chain_params, &preflight_refused, collector,
                 Some(files), heartbeat)
                 .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
             let elapsed = t0.elapsed();
@@ -524,21 +530,18 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             }
 
             // Write outputs
-            let param_names: Vec<String> = model.parameters.iter().map(|p| p.name.clone()).collect();
             runner::write_chain_outputs(
                 files, &chain_results.results,
-                &run_config.estimated_params, &param_names,
-                &run_config.base_params, &run_config.compiled,
+                &run_config.layout,
                 Some(&chain_results.loglik_eval),
             ).unwrap_or_else(|e| out.say(format_args!("warning: {}", e)));
             runner::write_clean_eval_tsv(
                 files,
-                &chain_results.loglik_eval, &run_config.estimated_params,
+                &chain_results.loglik_eval, run_config.layout.estimated(),
             ).unwrap_or_else(|e| out.say(format_args!("warning: {}", e)));
             runner::write_run_root_final_params(
                 files,
-                &chain_results.loglik_eval, &run_config.estimated_params,
-                &param_names, &run_config.base_params, &run_config.compiled,
+                &chain_results.loglik_eval, &run_config.layout,
             ).unwrap_or_else(|e| out.say(format_args!("warning: {}", e)));
             runner::write_iteration_trace(files, &chain_results.results)
                 .unwrap_or_else(|e| out.say(format_args!("warning: {}", e)));
@@ -550,8 +553,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             // actually picked.
             let winner_theta = chain_results.winner_theta();
             let start_values = runner::collect_all_params(
-                winner_theta, &run_config.estimated_params, &run_config.model,
-                &run_config.base_params, &run_config.compiled,
+                winner_theta, &run_config.layout,
             );
 
             // Post-fit Richardson dt-convergence check at θ̂
@@ -651,8 +653,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
 
             // Write mle_params.toml — clean-eval winner θ̂ (GH #16).
             let all_params = runner::collect_all_params(
-                winner_theta, &run_config.estimated_params, &run_config.model,
-                &run_config.base_params, &run_config.compiled,
+                winner_theta, &run_config.layout,
             );
             let model_identity =
                 crate::resolve::model_identity_from_ir(&run_config.model_ir_json);
@@ -704,7 +705,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             method_best_chain = Some(chain_results.best_chain);
             stored_hint = Some(format!("best ll={:.1} (chain {}) in {:.1}s",
                 chain_results.best_loglik, chain_results.best_chain, elapsed.as_secs_f64()));
-            reparameterization_validation = run_config.parameter_plan.validation_stats().to_vec();
+            reparameterization_validation = reparam_validation;
         }
         Algorithm::PGAS { .. } => {
             let pgas_opts = pgas::PgasMethodOpts::from_algorithm(&method.algorithm)
@@ -881,19 +882,13 @@ pub(crate) fn capability_gate(
     fit_path: &str,
 ) -> Option<sim::inference::diagnostic::AcceptanceKernel> {
     use config_v2::Algorithm;
-    // `required_capabilities()` is structural; the parameter values are
-    // irrelevant to it, but `CompiledModel::new` requires every parameter to
-    // carry one, so a value-less parameter gets a placeholder for the scan.
-    let mut cap_model = model.clone();
-    for p in &mut cap_model.parameters {
-        if p.value.resolved_value().is_none() {
-            let placeholder = p.initial_value()
-                .or_else(|| crate::params_resolver::resolved_bounds(p).map(|(lo, hi)| 0.5 * (lo + hi)))
-                .unwrap_or(1.0);
-            p.value = p.value.with_value(placeholder);
-        }
-    }
-    let compiled = sim::CompiledModel::new(cap_model)
+    // `required_capabilities()` and `nuts_active` are structural and read no
+    // parameter values. This runs before `[fixed]` is resolved into the model,
+    // so every parameter without a declared value is marked unbound.
+    let unbound: Vec<usize> = model.parameters.iter().enumerate()
+        .filter_map(|(i, p)| p.value.resolved_value().is_none().then_some(i))
+        .collect();
+    let compiled = sim::CompiledModel::with_unbound(model.clone(), &unbound)
         .unwrap_or_else(|e| out.fail(format!("error: {e:?}")))
         .with_eval_settings(config.problem.config.eval_settings());
     if let Err(msg) = gate_run_method_against_model(&method.algorithm, &compiled, config.problem.config.dt) {
@@ -981,7 +976,6 @@ pub(crate) struct SidecarInputs<'a> {
     pub data: &'a stream_bindings::BoundDataDigests,
     pub roles: &'a Result<crate::roles::Partition, String>,
     pub sweep_point: &'a [(String, f64)],
-    pub seed: u64,
     /// Which rows trained, as the stored problem records it.
     pub partition: crate::run_meta::TrainingPartitionRecord,
     /// The table forcings whose values before the training extent depend on
@@ -995,7 +989,7 @@ pub(crate) struct SidecarInputs<'a> {
 /// read back.
 pub(crate) fn run_sidecar(i: &SidecarInputs<'_>, out: &crate::out::Out) -> Result<serde_json::Value, String> {
     let mut side = build_fit_sidecar(i.config, i.config_text.as_bytes(), i.model, i.data)?;
-    let fp = runner::resolve_fit_parameters(i.problem, i.seed);
+    let fp = runner::resolve_fit_parameters(i.problem);
     if let Ok(fp) = &fp {
         crate::params_resolver::emit_notices(out, &[&fp.resolved]);
         side.parameters_provenance = crate::run_meta::ParameterProvenance::of_all(&fp.resolved.params);
@@ -1085,13 +1079,6 @@ fn load_method_result_or_exit(
                 method_name, method_dir.display(), e),
         )
     })
-}
-
-/// Whether the method's pre-run likelihood check and initial proposal read the
-/// declared `[estimate].start` values even when its starts rule does not
-/// start chains there: PMMH and `mh`.
-pub(crate) fn still_reads_declared_starts(algorithm: &config_v2::Algorithm) -> bool {
-    matches!(algorithm, config_v2::Algorithm::PMMH { .. } | config_v2::Algorithm::Mh { .. })
 }
 
 /// The base leaf's per-chain warm-up record, for a resumed PMMH or `mh` run
