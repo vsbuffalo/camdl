@@ -1209,7 +1209,7 @@ I0  = 10
     }
 }
 
-// ── Test 13: PMMH & MH pre-run check vector equals chain 0's first valid start ─
+// ── Test 13: PMMH & MH pre-run check vector equals the start chain 0 runs from ─
 
 #[test]
 fn test_13_pmmh_and_mh_preflight_vector_equals_chain_0_start() {
@@ -1282,7 +1282,10 @@ I0  = 10
             let c_col = col_idx(&cols, "chain_id");
             let b_col = col_idx(&cols, "beta");
             let g_col = col_idx(&cols, "gamma");
-            let chain0_row = rows.iter().find(|r| r[c_col] == "0").expect("chain 0 row");
+            let st_col = col_idx(&cols, "status");
+            let chain0_row = rows.iter()
+                .find(|r| r[c_col] == "0" && r[st_col] == "accepted")
+                .expect("chain 0's accepted row");
             let c0_beta: f64 = chain0_row[b_col].parse().unwrap();
             let c0_gamma: f64 = chain0_row[g_col].parse().unwrap();
 
@@ -1315,10 +1318,10 @@ I0  = 10
     }
 }
 
-// ── Test 14: PMMH preflight vector under check_params redraw vs likelihood redraw ─
+// ── Test 14: PMMH preflight vector follows both kinds of redraw of chain 0 ─
 
 #[test]
-fn test_14_pmmh_preflight_tracks_check_params_redraw_not_likelihood_redraw() {
+fn test_14_pmmh_preflight_is_at_the_start_chain_0_runs_from_after_either_redraw() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
 
@@ -1402,11 +1405,10 @@ starts = "uniform"
     }
     assert!(part_a_verified, "failed to observe a chain-0 check_params redraw in seeds 1..=20");
 
-    // Part B: chain 0's first drawn start passes `check_params` but yields
-    // unusable likelihood (filter ESS collapses on Poisson observations).
-    // PMMH redraws chain 0; `preflight_params` keeps the first
-    // `check_params`-passing vector while `chain_starts.tsv` records the later
-    // accepted one, and they differ.
+    // Part B: chain 0's first drawn start passes `check_params` and the filter
+    // refuses it (its ESS collapses on Poisson observations). PMMH redraws
+    // chain 0, and `preflight_params` holds the start `chain_starts.tsv`
+    // records as accepted, not the refused one.
     std::fs::write(dir.join("sir_pois.camdl"), SIR_MODEL).unwrap();
     std::fs::write(dir.join("obs_pois.tsv"), SIR_OBS).unwrap();
     std::fs::write(
@@ -1474,12 +1476,12 @@ starts = "uniform"
             let pf_b = summary["preflight_params"]["beta"].as_f64().unwrap();
             let pf_g = summary["preflight_params"]["gamma"].as_f64().unwrap();
             assert!(
-                (pf_b - first_b).abs() < 1e-12 && (pf_g - first_g).abs() < 1e-12,
-                "preflight_params ({pf_b}, {pf_g}) must match chain 0's first check_params-passing start ({first_b}, {first_g})"
+                (pf_b - acc_b).abs() < 1e-12 && (pf_g - acc_g).abs() < 1e-12,
+                "preflight_params ({pf_b}, {pf_g}) must be the start chain 0 runs from ({acc_b}, {acc_g})"
             );
             assert!(
-                (pf_b - acc_b).abs() > 1e-9 || (pf_g - acc_g).abs() > 1e-9,
-                "preflight_params ({pf_b}, {pf_g}) and later accepted chain 0 start ({acc_b}, {acc_g}) must differ"
+                (first_b - acc_b).abs() > 1e-9 || (first_g - acc_g).abs() > 1e-9,
+                "the refused start ({first_b}, {first_g}) and the accepted one ({acc_b}, {acc_g}) must differ"
             );
             part_b_verified = true;
             break;

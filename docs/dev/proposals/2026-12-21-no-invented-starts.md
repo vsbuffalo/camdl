@@ -426,16 +426,22 @@ nuisance parameter, and the drawing rules need none.
      `check_params`, redraws failed chains up to `MAX_START_ATTEMPTS` where the
      rule can redraw, and records any `check_params`-rejected attempts in
      `DrawnStarts::rejected`);
-  2. run the pre-run likelihood / PF-noise check at chain 0's resulting vector
-     (without drawing chain 0 a second time);
-  3. store that vector with the check's result;
-  4. hand the same `DrawnStarts` to chain initialization.
+  2. under PMMH, run the filter's guard on chain 0's vector
+     (`pmmh::guard_start`): one filter evaluation, and while it reports a
+     degenerate swarm and the rule can redraw, a redraw and another evaluation;
+  3. run the pre-run likelihood / PF-noise check at the vector the guard arrives
+     at, and store that vector with the check's result;
+  4. hand the same `DrawnStarts` to chain initialization, where chain 0 runs the
+     same guard and arrives at the same vector, because the guard depends only
+     on the seed, the chain and the attempt number.
 
-  A vector that passes `check_params` can still give an unusable likelihood, and
-  chain 0 can then be redrawn during chain initialization (`pmmh.rs:571-606`),
-  appending the likelihood-rejected attempt to `chain_starts.tsv`. The stored
-  pre-run vector therefore identifies the check's point, which is not always the
-  chain's final accepted start.
+  The check is therefore evaluated at the start chain 0 runs from. A check at a
+  start the filter refuses reports no noise measurement, and the chain then runs
+  from a different point, so the measurement would describe a point no chain
+  uses. When the filter refuses every start drawn for chain 0, the check is
+  evaluated at the last one and the chain is skipped. `mh` on the ODE backend
+  has no filter and no redraw: its check is at chain 0's first start that passes
+  `check_params`.
 
   The check draws its random numbers from its own seed, derived from the fit's
   seed with a tag no chain uses. Today it is given the fit's seed directly while
@@ -507,10 +513,6 @@ share one bump if they land together.
   from reading it (IF2 reads `initial` at `sim/src/inference/if2.rs:481`, from
   the per-chain list, which carries the drawn start). The same proposal removes
   that field from the structural list.
-- **Where the PMMH and `mh` pre-run check is evaluated when the filter refuses
-  chain 0's first draw.** The check runs at chain 0's first start that passes
-  `check_params`, before the filter has accepted or refused it. A start the
-  filter then refuses gives a check with no noise measurement.
 - **How a natural-scale step should be calibrated.** A separate proposal.
 - **The three redraw loops.** IF2, PGAS and PMMH each implement the redraw of an
   unusable start and record it differently. Filed separately.
@@ -576,13 +578,14 @@ The rules:
 
 The other readers:
 
-13. PMMH and MH: the vector stored with the pre-run check equals chain 0's first
-    start that passes `check_params`. The test compares vectors, not likelihood
-    values, because the particle filter's estimate is random.
+13. PMMH and MH: the vector stored with the pre-run check equals the start
+    `chain_starts.tsv` records as accepted for chain 0. The test compares
+    vectors, not likelihood values, because the particle filter's estimate is
+    random.
 14. PMMH with chain 0's first start failing `check_params`: the stored vector is
-    the redrawn one. PMMH with chain 0's start passing `check_params` and giving
-    an unusable likelihood: the stored vector is that start, `chain_starts.tsv`
-    holds the later accepted one, and they differ.
+    the redrawn one. PMMH with chain 0's first start refused by the filter (the
+    `converged` case of `tests/fixtures/reporting/`): the check reports a noise
+    measurement, not "no noise measurement".
 15. The pre-run check's seed differs from every chain's seed for chain counts up
     to the maximum, and the chains' samples are byte-identical when the check's
     number of draws is changed.

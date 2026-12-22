@@ -35,11 +35,6 @@ impl EstimatedSpec {
         self.transform.forward(x)
     }
 
-    /// Map an unconstrained value back to the natural scale.
-    pub fn from_transformed(&self, z: f64) -> f64 {
-        self.transform.inverse(z)
-    }
-
     /// Prior evaluation point at unconstrained coordinate `z`.
     pub fn prior_point(&self, z: f64) -> sim::inference::prior::PriorPoint {
         self.transform.prior_point(z)

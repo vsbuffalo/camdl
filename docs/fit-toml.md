@@ -668,8 +668,8 @@ not name. Every spread rule — `from_prior`, `uniform_unconstrained`, `lhs`,
 `uniform`, `from_posterior` and `from_table` — and any complete `from_mle` /
 `from_params` source ignore written `start` values at every chain count
 (including `chains = 1`), and `fit run` notes when a written `start` was unused.
-Under `pmmh` and `mh`, the pre-run likelihood check evaluates at chain 0's first
-valid start rather than at `[estimate].start`.
+Under `pmmh` and `mh`, the pre-run likelihood check evaluates at the start chain
+0 runs from.
 
 `starts` is part of the method's identity: the same method under a different
 rule is a different run, and a sourced rule folds the source file's content into

@@ -2082,7 +2082,7 @@ mod tests {
             }],
             vec![],
         );
-        let rows = drawn.records(&base_specs);
+        let rows = drawn.records(base_specs);
         let shape: Vec<(ChainIndex, usize, &str)> = rows.iter().map(|r| (r.chain_id, r.attempt, r.status)).collect();
         assert_eq!(shape, vec![
             (ChainIndex(0), 0, "accepted"), (ChainIndex(1), 0, "rejected"), (ChainIndex(1), 1, "accepted"),
@@ -2096,7 +2096,7 @@ mod tests {
             "camdl_chain_starts_retry_{}_{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
-        write_chain_starts_tsv(&crate::fit::output::DirWriter::new(&dir), &base_specs, &drawn.rule, &rows).unwrap();
+        write_chain_starts_tsv(&crate::fit::output::DirWriter::new(&dir), base_specs, &drawn.rule, &rows).unwrap();
         let text = std::fs::read_to_string(dir.join("chain_starts.tsv")).unwrap();
         assert!(text.starts_with("# camdl chain_starts; starts=lhs; chains=2; kind=spread; retried=1\n"), "{text}");
         let header = text.lines().find(|l| !l.starts_with('#')).unwrap();
@@ -2108,13 +2108,13 @@ mod tests {
         // A chain whose last attempt failed too is `refused`, preserving any
         // earlier rejected attempts on that chain.
         let refused = drawn.clone().with_retry_outcome(vec![None, None], vec![], vec![1]);
-        let rows = refused.records(&base_specs);
+        let rows = refused.records(base_specs);
         assert_eq!(rows.iter().rev().find(|r| r.chain_id == ChainIndex(1)).unwrap().status, "refused");
 
         // A chain the run dropped after it started is `skipped`, with the
         // reason; the rejected attempts before it are unchanged.
         let skipped = drawn.clone().with_skipped(vec![(1, "PF degenerate: EssCollapsed".into())]);
-        let rows = skipped.records(&base_specs);
+        let rows = skipped.records(base_specs);
         let shape: Vec<(ChainIndex, usize, &str)> = rows.iter().map(|r| (r.chain_id, r.attempt, r.status)).collect();
         assert_eq!(shape, vec![
             (ChainIndex(0), 0, "accepted"), (ChainIndex(1), 0, "rejected"), (ChainIndex(1), 1, "skipped"),

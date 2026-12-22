@@ -5627,9 +5627,8 @@ or `instant` on `(−∞, ∞)`, or an unbounded `rate`, `positive`, `count` or
 `duration` on `[0, ∞)`), asking for `bounds`, `starts` or a different rule;
 `from_prior` draws such a parameter from its prior. A rule applies only to
 parameters in `[estimate]`; anything in `[fixed]` takes its declared value.
-Under `pmmh` and `mh`, the pre-run likelihood check evaluates at chain 0's first
-start that passes model parameter validation, using its own domain-tagged seed
-distinct from every chain's seed.
+Under `pmmh` and `mh`, the pre-run likelihood check evaluates at the start chain
+0 runs from, using its own domain-tagged seed distinct from every chain's seed.
 
 **The default.** With no `starts` in the file and no `--starts` on the command
 line, `fit run` resolves the rule against the problem before the identity is
@@ -6778,7 +6777,7 @@ dt-convergence at θ̂: PASS  (|Δ_leg1| = 0.00, |Δ_leg2| = 0.00 nats (vs τ = 
 $ camdl fit run fits/05_ode_posterior.toml --seed 1 --allow-nonconverged-source
 ── method: mh ──
 
-ODE marginal-likelihood check at base θ (deterministic)...
+ODE marginal-likelihood check at chain 0 start (deterministic)...
   ODE log L = -57.8 (deterministic; no PF variance)
   observations (1 stream):
     ✓ weekly_cases     incidence(infection)         NegBinomial

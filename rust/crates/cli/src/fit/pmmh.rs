@@ -89,7 +89,6 @@ impl PmmhMethodOpts {
 
 // See pgas::run_method for the comment on this allow.
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::disallowed_methods, reason = "reads back from the running run's folder each chain's `resume_state.bin`, carried in from the base run through the run's `resumed_from` dependency, and the `trace.tsv` files this process wrote there")]
 pub fn run_method(
     fit: &super::config_v2::Problem,
     method: &super::config_v2::Method,
@@ -127,6 +126,82 @@ pub fn run_method(
         resume_guard, starts, base_warmup, dt_check_opt, heartbeat, out,
         pf_noise::NOISE_PAIRS,
     )
+}
+
+/// What the filter's guard found for one chain's start.
+struct GuardedStart {
+    /// The start the chain runs from: the first one the filter did not
+    /// refuse, or the last one tried when it refused them all.
+    start: super::layout::ChainVector,
+    /// `start` as a redraw, when it is not the chain's first draw.
+    redrawn: Option<super::chain_starts::ChainStart>,
+    /// The starts the filter refused before `start`, in order.
+    refused: Vec<super::chain_starts::RejectedStart>,
+    /// How many starts were evaluated, `start` included.
+    attempts: usize,
+    /// The filter's answer at `start`.
+    first_eval: Result<(), sim::error::SimError>,
+}
+
+/// Run the filter once at a chain's start and, while it reports a degenerate
+/// swarm and the starts rule can draw again, redraw the start and try again,
+/// up to `MAX_START_ATTEMPTS` starts.
+///
+/// The result depends only on the arguments: attempt `k` evaluates with the
+/// chain's seed plus `k`, and the redraw is keyed by `(seed, chain, k)`. The
+/// pre-run check calls this for chain 0 to learn the start that chain will
+/// run from, and the chain calls it again and arrives at the same start.
+#[allow(clippy::too_many_arguments)]
+fn guard_start(
+    config: &FitRunConfig,
+    estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
+    starts: &super::chain_starts::ResolvedStarts,
+    n_chains: usize,
+    chain_id: usize,
+    seed: u64,
+    n_particles: usize,
+    first: super::layout::ChainVector,
+) -> Result<GuardedStart, String> {
+    let chain_seed = crate::util::derive_chain_seed(seed, chain_id);
+    let can_redraw = super::chain_starts::can_redraw(&starts.rule);
+    let mut guarded = GuardedStart {
+        start: first, redrawn: None, refused: Vec::new(), attempts: 0, first_eval: Ok(()),
+    };
+    loop {
+        let attempt = guarded.attempts;
+        guarded.attempts += 1;
+        let e = match runner::run_quick_pfilter_with_dt(
+            config, guarded.start.as_slice(), n_particles, None, chain_seed.wrapping_add(attempt as u64),
+        ) {
+            Ok(_) => return Ok(guarded),
+            Err(e) => e,
+        };
+        let sim::error::SimError::PFDegenerate { kind, obs_window, .. } = &e else {
+            guarded.first_eval = Err(e);
+            return Ok(guarded);
+        };
+        if !can_redraw || attempt + 1 >= super::chain_starts::MAX_START_ATTEMPTS {
+            guarded.first_eval = Err(e);
+            return Ok(guarded);
+        }
+        // Not the error's `elapsed_s`: the reason lands in `chain_starts.tsv`
+        // and `diagnostics.json`, whose bytes are the result, not the
+        // execution.
+        let reason = format!("{:?} at obs_window={}", kind, obs_window);
+        let values: std::collections::HashMap<String, f64> = config
+            .layout.estimated().iter()
+            .map(|spec| (spec.name.clone(), guarded.start.as_slice()[spec.index]))
+            .collect();
+        guarded.refused.push(super::chain_starts::RejectedStart {
+            chain_id, attempt, values, reason, ess: runner::ess_at_refusal(&e),
+        });
+        let cs = super::runner::redraw_chain_start_for(
+            config, estimate, starts, n_chains, chain_id, seed, attempt + 1,
+        )?;
+        guarded.start = config.layout.instantiate(&cs, &super::layout::GridPoint::empty())
+            .map_err(|e| format!("chain {}: {e}", ChainIndex(chain_id)))?;
+        guarded.redrawn = Some(cs);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -267,15 +342,24 @@ fn run_method_with_noise_pairs(
         .map_err(|e| format!("{method_name}: {e}"))?;
 
     // Preflight: likelihood-noise check (skipped for ODE-MH — deterministic,
-    // no PF). Evaluated at chain 0's first `check_params`-passing vector using
-    // its own tagged seed distinct from every chain's seed.
+    // no PF). Evaluated at the start chain 0 runs from: its first start that
+    // passes `check_params` and that the filter's guard does not refuse
+    // ([`guard_start`]). It uses its own tagged seed, distinct from every
+    // chain's seed.
     if is_ode_mh {
         out.say("\nODE marginal-likelihood check at chain 0 start (deterministic)...");
     } else {
         out.say(format_args!("\npfilter noise check ({} particles, {} evaluation pairs)...",
             n_particles, noise_pairs));
     }
-    let preflight_base: &[f64] = chain_vecs[0].as_slice();
+    // The filter's guard is deterministic in the seed, so this is the start
+    // chain 0's own guard arrives at below.
+    let preflight_start = if is_ode_mh {
+        chain_vecs[0].clone()
+    } else {
+        guard_start(&config, estimate, starts, n_chains, 0, seed, n_particles, chain_vecs[0].clone())?.start
+    };
+    let preflight_base: &[f64] = preflight_start.as_slice();
     let preflight_params: std::collections::BTreeMap<String, f64> = config.layout.estimated().iter()
         .map(|spec| (spec.name.clone(), preflight_base[spec.index]))
         .collect();
@@ -374,7 +458,6 @@ fn run_method_with_noise_pairs(
     let retry_rejected: std::sync::Mutex<Vec<super::chain_starts::RejectedStart>> =
         std::sync::Mutex::new(Vec::new());
     let retry_refused: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
-    let can_redraw = super::chain_starts::can_redraw(&starts.rule);
 
     // Resolve priors: fit.toml override → model IR → Flat
     let priors: Vec<Prior> = config.layout.estimated().iter()
@@ -599,43 +682,23 @@ fn run_method_with_noise_pairs(
                     }
                 }
             } else if resume_states[chain_id].is_none() {
-                let mut attempt = 0usize;
-                loop { match runner::run_quick_pfilter_with_dt(
-                    &config, start_vec.as_slice(),
-                    n_particles, None, chain_seed.wrapping_add(attempt as u64),
-                ) {
-                    Err(e @ sim::error::SimError::PFDegenerate { .. })
-                        if can_redraw && attempt + 1 < super::chain_starts::MAX_START_ATTEMPTS =>
-                    {
-                        let reason = match &e {
-                            // Not its `elapsed_s`: the reason lands in `chain_starts.tsv` and
-                            // `diagnostics.json`, whose bytes are the result, not the execution.
-                            sim::error::SimError::PFDegenerate { kind, obs_window, .. } =>
-                                format!("{:?} at obs_window={}",
-                                    kind, obs_window),
-                            _ => unreachable!(),
-                        };
-                        let values: std::collections::HashMap<String, f64> = config
-                            .layout.estimated().iter()
-                            .map(|spec| (spec.name.clone(), start_vec.as_slice()[spec.index]))
-                            .collect();
-                        retry_rejected.lock().unwrap().push(super::chain_starts::RejectedStart {
-                            chain_id, attempt, values, reason: reason.clone(),
-                            ess: runner::ess_at_refusal(&e),
-                        });
-                        out.say(format_args!(
-                            "  chain {}: start {} of {} refused by the filter ({}); drawing another",
-                            ChainIndex(chain_id), attempt + 1, super::chain_starts::MAX_START_ATTEMPTS,
-                            reason));
-                        attempt += 1;
-                        let cs = super::runner::redraw_chain_start_for(
-                            &config, estimate, starts, n_chains, chain_id, seed, attempt,
-                        )?;
-                        start_vec = config.layout.instantiate(&cs, &super::layout::GridPoint::empty())
-                            .map_err(|e| format!("chain {}: {e}", ChainIndex(chain_id)))?;
-                        retry_accepted.lock().unwrap()[chain_id] = Some(cs);
-                        continue;
-                    }
+                let guarded = guard_start(
+                    &config, estimate, starts, n_chains, chain_id, seed, n_particles,
+                    chain_vecs[chain_id].clone(),
+                )?;
+                for r in &guarded.refused {
+                    out.say(format_args!(
+                        "  chain {}: start {} of {} refused by the filter ({}); drawing another",
+                        ChainIndex(chain_id), r.attempt + 1, super::chain_starts::MAX_START_ATTEMPTS,
+                        r.reason));
+                }
+                retry_rejected.lock().unwrap().extend(guarded.refused);
+                if let Some(cs) = guarded.redrawn {
+                    retry_accepted.lock().unwrap()[chain_id] = Some(cs);
+                }
+                start_vec = guarded.start;
+                let attempt = guarded.attempts - 1;
+                match guarded.first_eval {
                     Err(e @ sim::error::SimError::PFDegenerate { .. }) => {
                         // Unconditionally. A chain refused on its only
                         // attempt — the whole of the point rules, which do not
@@ -709,12 +772,11 @@ fn run_method_with_noise_pairs(
                             ChainIndex(chain_id),
                             start_values(config.layout.estimated(), start_vec.as_slice()), other));
                     }
-                    Ok(_) => {
+                    Ok(()) => {
                         // Finite (or even -inf-but-not-degenerate)
                         // initial loglik — PMMH proceeds to sampling.
-                        break;
                     }
-                } }
+                }
             }
 
             let pmmh_config = PMMHConfig {

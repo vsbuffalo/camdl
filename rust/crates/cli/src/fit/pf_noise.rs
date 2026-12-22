@@ -21,7 +21,7 @@
 //! filter's noise level varies across the parameter space: for independent
 //! evaluations `s = sqrt(sigma_θ² + sigma_θ'²)`. The initial proposal can be
 //! a large move, and the filter can be much noisier where it lands than at
-//! the base θ.
+//! the checked θ.
 //!
 //! It follows that what the preflight reports is a *bound* on the ceiling, not
 //! the ceiling. `2·Φ(−s/2)` is derived at `λ → 0`, where both evaluations sit
@@ -130,7 +130,7 @@ pub struct PfNoiseCheck {
     #[serde(default = "f64_nan")]
     pub ll_mean: f64,
     /// The estimated parameter vector at which the pre-run check evaluated
-    /// (chain 0's first start passing `check_params`). Empty in records
+    /// (the start chain 0 runs from). Empty in records
     /// written before this field existed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub theta: BTreeMap<String, f64>,
@@ -301,7 +301,7 @@ pub fn draw_proposed_theta(
     for (i, spec) in specs.iter().enumerate() {
         let z = spec.to_transformed(base[spec.index]);
         let step = proposal_sd.get(i).copied().unwrap_or(0.0);
-        theta[spec.index] = spec.from_transformed(z + step * rng.normal());
+        theta[spec.index] = spec.transform.inverse(z + step * rng.normal());
     }
     theta
 }
@@ -393,7 +393,7 @@ pub fn report(check: &PfNoiseCheck, d: usize, n_obs: usize) -> String {
         "  log L̂ ratio spread s = {:.2} ±{:.2} (1 SE, ~68%; ±{:.2} for a 95% read)\n",
         check.s, se, 2.0 * se));
     out.push_str(
-        "    at base θ against one θ' from the initial proposal, independent evaluations\n");
+        "    at the checked θ against one θ' from the initial proposal, independent evaluations\n");
     out.push_str(&format!(
         "  acceptance ceiling 2·Φ(-s/2) = {}   target 0.234 + 0.206/d = {:.1}% (d = {})\n",
         percent(ceiling), target * 100.0, d));

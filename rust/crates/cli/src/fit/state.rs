@@ -158,7 +158,7 @@ pub struct FitState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dt_check: Option<crate::fit::dt_check::DtCheckResult>,
 
-    /// Measured likelihood noise at the base θ for a pseudo-marginal method:
+    /// Measured likelihood noise at the checked θ for a pseudo-marginal method:
     /// the spread of a single `log L̂`, the spread of the difference
     /// that enters the Metropolis ratio, and the particle and pair counts they
     /// were measured at. `σ` scales as `1/√N`, so a spread stored without its
@@ -169,7 +169,7 @@ pub struct FitState {
     /// a stuck chain can be diagnosed without re-running the fit.
     ///
     /// `None` on IF2/PGAS/NUTS runs, on the deterministic `mh` method (an ODE
-    /// likelihood has no filter noise), and on any run whose base θ or
+    /// likelihood has no filter noise), and on any run whose checked θ or
     /// proposed θ' the filter ruled out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pf_noise: Option<crate::fit::pf_noise::PfNoiseCheck>,

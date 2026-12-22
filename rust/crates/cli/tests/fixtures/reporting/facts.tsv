@@ -119,8 +119,11 @@ stuck.summary	stdout	line	⚠ chain 1:	took no step after burn-in
 stuck.summary	stdout	line	⚠ chain 2:	took no step after burn-in
 stuck.summary	stdout	line	chains 1, 2 not compared:	the trace has 1.0 effective draws
 converged	stderr	line	fit:	pmmh_converged.toml (method=pmmh)
-converged	stderr	line	log L̂ mean	-inf
-converged	stderr	line	⚠ no noise measurement	the filter ruled out both the checked θ and the proposed θ'
+converged	stderr	line	log L̂ mean	-71.5
+converged	stderr	line	log L̂ mean	sd σ = 2.90
+converged	stderr	line	log L̂ ratio spread s	8.82 ±1.43
+converged	stderr	line	acceptance ceiling 2·Φ(-s/2)	<0.1%
+converged	stderr	block	pfilter noise check	⚠ ceiling below target
 converged	stderr	line	pmmh:	4 chains × 2000 steps × 100 particles
 converged	stderr	line	chain 0:	start 1 of 10 refused by the filter
 converged	stderr	line	chain 2:	start 1 of 10 refused by the filter
