@@ -411,6 +411,13 @@ parameter needs a value" error (item 10).
 
 ### 5.3 Starts come only from `--starts` or `[estimate].start`
 
+> **Amended by `2026-12-21-no-invented-starts.md`:** estimated parameters stay
+> unbound in `CompiledModel::with_unbound` (no implicit start is drawn by the
+> starts resolver), `single` and incomplete `from_mle` / `from_params` require a
+> written `[estimate].start` for each needed parameter, and spread rules draw
+> every chain — chain 0 and `chains = 1` included — without falling back to a
+> base point.
+
 The starts rule is the existing `ChainStarts` (`fit/starts.rs:48-85`),
 unchanged. A starts source (`from_params`, `from_mle`, `from_posterior`)
 supplies values for estimated parameters only. A name it carries that has

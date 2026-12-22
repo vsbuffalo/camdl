@@ -2635,7 +2635,10 @@ is noted, not designed.
 **D19 — Conversions happen at the resolved start value: the explicit start, then
 the resolved default start, then the domain midpoint** (maintainer decision 10;
 §7.3). Converted values above 3 in z are reported with their reason and not
-recommended.
+recommended. _(Amended by `2026-12-21-no-invented-starts.md`: there is no
+implicit default start; natural-scale step conversions evaluate at the written
+`[estimate].start` when given, else the midpoint of the finite bounds, and are
+refused for an open-ended parameter with no written `start`.)_
 
 **D20 — A simplex member's default IF2 step is one log-ratio constant, 1/6.**
 That is the value a member on [0, 1] receives today (`(hi − lo)/6`, _branch_
