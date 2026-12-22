@@ -127,6 +127,7 @@ chains     = 1
 particles  = 100
 iterations = 2
 cooling    = 0.7
+starts     = "single"
 "#)
 }
 

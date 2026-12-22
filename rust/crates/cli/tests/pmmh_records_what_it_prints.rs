@@ -70,7 +70,7 @@ fn every_new_pmmh_record_matches_the_line_the_run_printed() {
         stderr
     };
 
-    let stderr = run(&["fit", "run", "pmmh_stuck.toml", "--seed", "8", "--progress", "none"]);
+    let stderr = run(&["fit", "run", "pmmh_stuck.toml", "--seed", "69", "--progress", "none"]);
     let store = work.join("camdl-store");
     let dir = fit_store_support::the_run(&store);
 
@@ -147,7 +147,7 @@ fn every_new_pmmh_record_matches_the_line_the_run_printed() {
     let more = std::fs::read_to_string(work.join("pmmh_stuck_more.toml")).unwrap()
         .replace("iterations = 1500", "iterations = 1600");
     std::fs::write(work.join("pmmh_stuck_more.toml"), more).unwrap();
-    run(&["fit", "run", "pmmh_stuck_more.toml", "--seed", "8", "--progress", "none",
+    run(&["fit", "run", "pmmh_stuck_more.toml", "--seed", "69", "--progress", "none",
           "--resume", base.to_str().unwrap()]);
     let resumed_run: Vec<PathBuf> = fit_store_support::runs(&store).into_iter().filter(|r| *r != base).collect();
     assert_eq!(resumed_run.len(), 1, "the resume writes one run beside its base: {resumed_run:?}");

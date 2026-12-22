@@ -1334,12 +1334,12 @@ const MACOS_AARCH64: Pins = &[
         ("beta=0.4500__gamma=0.1500 seed_2 start_1", "a7976e9e659725f5fd441668c07d9dfa16a53a8b8d399d957843cd7945ce881c"),
     ]),
     ("sbplx", &[
-        ("gamma=0.1200 seed_3 start_0", "3c340f8e2b3509c292cad86dc52c44162b6f233e4d2ae042b6f15fb36e4622d6"),
-        ("gamma=0.1200 seed_3 start_1", "00ff697b29fa02b31a7fb2f3657eba724c5b1b82f40a59e3b88e2b520b611dae"),
-        ("gamma=0.1500 seed_3 start_0", "d7933595634e1f26b743bdbf26cfc0161ee2bd35102abfdb8a863e9037f36131"),
-        ("gamma=0.1500 seed_3 start_1", "6c37c7171f927e494d1af463300371101da044481c49f79d75f99d22bd7d07ba"),
-        ("gamma=0.1800 seed_3 start_0", "8e0836d7dd6eaf10cb515761c05c973fe13a35c261a8d8bb1d371a54fbde17e8"),
-        ("gamma=0.1800 seed_3 start_1", "383a24337d84a947ad1767db0a77dbc59f3f937a4875528a0ae924d74d42d31c"),
+        ("gamma=0.1200 seed_3 start_0", "3245b620b502df6174aa37ee198e958159de5a17f345d76fc1b57ee7f1756565"),
+        ("gamma=0.1200 seed_3 start_1", "e80b93c38816b30e69f233c9615b0b201a78786dce0e07430aea471e171f6d02"),
+        ("gamma=0.1500 seed_3 start_0", "e32b62703decceaced4ba2fce2b241666094aab00bafd1918e4cceac812511db"),
+        ("gamma=0.1500 seed_3 start_1", "37b9505fe2b8f4fa819e365c140e23d669567c499584115c486e943c1305558a"),
+        ("gamma=0.1800 seed_3 start_0", "175ae4979d117addd69f946ec6812514499a68480539e8f3a701fcc60259fccf"),
+        ("gamma=0.1800 seed_3 start_1", "34ef3b7b2f4c70e74a0a2f31e4d7877a9f0ad981dd33b3800dbb85a7e1468836"),
     ]),
 ];
 
@@ -1365,12 +1365,12 @@ const LINUX_AARCH64: Pins = &[
         ("beta=0.4500__gamma=0.1500 seed_2 start_1", "a7976e9e659725f5fd441668c07d9dfa16a53a8b8d399d957843cd7945ce881c"),
     ]),
     ("sbplx", &[
-        ("gamma=0.1200 seed_3 start_0", "3c340f8e2b3509c292cad86dc52c44162b6f233e4d2ae042b6f15fb36e4622d6"),
-        ("gamma=0.1200 seed_3 start_1", "00ff697b29fa02b31a7fb2f3657eba724c5b1b82f40a59e3b88e2b520b611dae"),
-        ("gamma=0.1500 seed_3 start_0", "d7933595634e1f26b743bdbf26cfc0161ee2bd35102abfdb8a863e9037f36131"),
-        ("gamma=0.1500 seed_3 start_1", "6c37c7171f927e494d1af463300371101da044481c49f79d75f99d22bd7d07ba"),
-        ("gamma=0.1800 seed_3 start_0", "8e0836d7dd6eaf10cb515761c05c973fe13a35c261a8d8bb1d371a54fbde17e8"),
-        ("gamma=0.1800 seed_3 start_1", "383a24337d84a947ad1767db0a77dbc59f3f937a4875528a0ae924d74d42d31c"),
+        ("gamma=0.1200 seed_3 start_0", "3245b620b502df6174aa37ee198e958159de5a17f345d76fc1b57ee7f1756565"),
+        ("gamma=0.1200 seed_3 start_1", "e80b93c38816b30e69f233c9615b0b201a78786dce0e07430aea471e171f6d02"),
+        ("gamma=0.1500 seed_3 start_0", "e32b62703decceaced4ba2fce2b241666094aab00bafd1918e4cceac812511db"),
+        ("gamma=0.1500 seed_3 start_1", "37b9505fe2b8f4fa819e365c140e23d669567c499584115c486e943c1305558a"),
+        ("gamma=0.1800 seed_3 start_0", "175ae4979d117addd69f946ec6812514499a68480539e8f3a701fcc60259fccf"),
+        ("gamma=0.1800 seed_3 start_1", "34ef3b7b2f4c70e74a0a2f31e4d7877a9f0ad981dd33b3800dbb85a7e1468836"),
     ]),
 ];
 

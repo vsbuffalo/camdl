@@ -176,13 +176,13 @@ fn every_recorded_fact_is_shown() {
     // `pfilter` read the IF2 and converged fits. Each fit's `fit summary`
     // follows its run.
     let mut runs: Vec<(&str, Output)> = Vec::new();
-    let stuck = run(&fit("pmmh_stuck.toml", "8", &[]));
+    let stuck = run(&fit("pmmh_stuck.toml", "69", &[]));
     let stuck_leaf = leaf(&work, "pmmh_stuck.toml");
     runs.push(("stuck", with_events(stuck, &stuck_leaf)));
     // The same run again is a cache hit: no method runs, and the stored
     // leaf's event log is the one the run that computed it wrote.
     let log_before = std::fs::read(stuck_leaf.join("events.jsonl")).unwrap();
-    runs.push(("stuck.cached", run(&fit("pmmh_stuck.toml", "8", &[]))));
+    runs.push(("stuck.cached", run(&fit("pmmh_stuck.toml", "69", &[]))));
     assert_eq!(std::fs::read(stuck_leaf.join("events.jsonl")).unwrap(), log_before,
         "a cache hit rewrote the stored leaf's events.jsonl");
     let stuck_fit = stuck_leaf.clone();
@@ -191,7 +191,7 @@ fn every_recorded_fact_is_shown() {
     let base = leaf(&work, "pmmh_converged.toml");
     runs.push(("converged.summary", run(&a(&["fit", "summary", base.to_str().unwrap()]))));
     runs.push(("resumed", run(&fit("pmmh_resumed.toml", "1", &["--resume", base.to_str().unwrap()]))));
-    runs.push(("stuck.excluded", run(&a(&["fit", "summary", stuck_fit.to_str().unwrap(), "--exclude-chains", "2"]))));
+    runs.push(("stuck.excluded", run(&a(&["fit", "summary", stuck_fit.to_str().unwrap(), "--exclude-chains", "3"]))));
     runs.push(("pgas", run(&fit("pgas.toml", "1", &[]))));
     let pgas_fit = leaf(&work, "pgas.toml");
     runs.push(("pgas.summary", run(&a(&["fit", "summary", pgas_fit.to_str().unwrap()]))));
@@ -229,11 +229,11 @@ fn every_recorded_fact_is_shown() {
         "--save-filtering", "f.tsv", "--save-prequential", "preq", "-o", "ll.toml",
     ]))));
     runs.push(("pfilter.no_data", run(&a(&["pfilter", "sir.camdl", "--params", mle_s, "--particles", "100"]))));
-    // Seed 12: one start at the lowest beta scores -inf, so the run shows the
+    // Seed 14: one start at the lowest beta scores -inf, so the run shows the
     // non-finite warning and a cell completed by one of its two starts.
     let profile = a(&[
         "profile", "sir.camdl", "--fit", "if2.toml", "--sweep", "beta=lin(0.3,0.6,3)", "--particles", "100",
-        "--iterations", "3", "--n-starts", "2", "--seed", "12", "--rw-sd", "auto", "--progress", "none",
+        "--iterations", "3", "--n-starts", "2", "--seed", "14", "--rw-sd", "auto", "--progress", "none",
     ]);
     runs.push(("profile", run(&profile)));
     runs.push(("profile.cached", run(&profile)));

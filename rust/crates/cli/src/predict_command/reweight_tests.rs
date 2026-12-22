@@ -392,7 +392,7 @@ fn compare_counts_unreliable_rows_and_refuses_two_policies() {
 }
 
 /// A draw whose filter gives a training row zero likelihood fails the
-/// prediction under reweighting: at 20 particles three draws' filters give
+/// prediction under reweighting: at 25 particles three draws' filters give
 /// week 3 zero likelihood, and the refusal names the first, the stop and the
 /// training row.
 #[test]
@@ -400,7 +400,7 @@ fn a_filter_lost_on_the_training_rows_fails_the_reweighted_prediction() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = rw_workdir(&root);
-    let out = run(cwd.path(), &root, &["predict", "@rw", "--condition", "filter", "--data", "cases=cases.tsv", "--particles", "20"]);
+    let out = run(cwd.path(), &root, &["predict", "@rw", "--condition", "filter", "--data", "cases=cases.tsv", "--particles", "25"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{err}");
     assert!(err.contains("3 of 100 posterior draws gave a row zero likelihood") && err.contains("at the stop at t = 21"), "{err}");

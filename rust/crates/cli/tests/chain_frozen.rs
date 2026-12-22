@@ -9,7 +9,7 @@
 //! `chains_frozen`, not converged. A run whose chains move raises none of it.
 //!
 //! The fixture is gh#1032's: the reporting SIR model, two chains, `burn_in =
-//! 10` with 20 particles (frozen on both chains at seed 1), and `burn_in =
+//! 10` with 20 particles (frozen on both chains at seed 38), and `burn_in =
 //! 100` with 50 particles (moving).
 
 mod fit_store_support;
@@ -79,7 +79,7 @@ fn findings_of(leaf: &Path, ty: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Run one PGAS fit of the reporting model at seed 1 and return its run
+/// Run one PGAS fit of the reporting model at seed 38 and return its run
 /// folder and the run's stderr.
 fn pgas(work: &Path, stem: &str, particles: usize, sweeps: usize, burn_in: usize) -> (PathBuf, String) {
     std::fs::write(work.join(format!("{stem}.toml")), format!(r#"
@@ -103,7 +103,7 @@ burn_in   = {burn_in}
 thin      = 1
 n_trajectories = 4
 "#)).unwrap();
-    let (_, stderr) = camdl(work, &["fit", "run", &format!("{stem}.toml"), "--seed", "1"]);
+    let (_, stderr) = camdl(work, &["fit", "run", &format!("{stem}.toml"), "--seed", "38"]);
     (leaf(work), stderr)
 }
 

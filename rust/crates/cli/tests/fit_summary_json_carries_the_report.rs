@@ -74,16 +74,16 @@ fn every_method_has_a_report_with_its_verdict_checks_warmup_and_findings() {
         doc["methods"][0].clone()
     };
 
-    run(&["fit", "run", "pmmh_stuck.toml", "--seed", "8", "--progress", "none"]);
+    run(&["fit", "run", "pmmh_stuck.toml", "--seed", "69", "--progress", "none"]);
     let m = summary("pmmh_stuck");
     // Two of its chains never accepted a proposal after burn-in (gh#1032):
     // the verdict names them, whatever R̂ says.
-    assert_eq!(m["verdict"], serde_json::json!({"kind": "chains_frozen", "chains": [1, 2]}));
+    assert_eq!(m["verdict"], serde_json::json!({"kind": "chains_frozen", "chains": [1, 3]}));
     let frozen: Vec<u64> = m["findings"].as_array().unwrap().iter()
         .filter(|f| f["kind"]["type"] == "chain_frozen")
         .map(|f| f["kind"]["chain_id"].as_u64().unwrap())
         .collect();
-    assert_eq!(frozen, [1, 2], "one chain_frozen finding per frozen chain");
+    assert_eq!(frozen, [1, 3], "one chain_frozen finding per frozen chain");
     let kinds: Vec<&str> = m["checks"].as_array().unwrap().iter().map(|c| c["kind"].as_str().unwrap()).collect();
     // In the order the run shows them: PMMH says its caveat after the starts
     // note, once its data are bound.
@@ -93,7 +93,7 @@ fn every_method_has_a_report_with_its_verdict_checks_warmup_and_findings() {
         .filter(|f| f["kind"]["type"] == "scale_at_floor")
         .map(|f| f["kind"]["chain_id"].as_u64().unwrap())
         .collect();
-    assert_eq!(floors, [1, 2], "the two stuck chains' floor findings, by chain");
+    assert_eq!(floors, [1, 3], "the two stuck chains' floor findings, by chain");
     assert_eq!(m["header"]["config"], "pmmh_stuck.toml");
 
     run(&["fit", "run", "pmmh_converged.toml", "--seed", "1", "--progress", "none"]);
