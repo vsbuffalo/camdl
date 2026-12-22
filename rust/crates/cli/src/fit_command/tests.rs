@@ -983,7 +983,7 @@ const LINUX: Pins = &[
         ("final_params.toml", "f7f2b024e2c01f17"),
         ("fit_state.toml", "64856f1790027ca9"),
         ("mle_params.toml", "e8900645198977a7"),
-        ("summary.json", "0cd429a391160a69"),
+        ("summary.json", "c2a3181913729b42"),
     ]),
     ("pgas", &[
         ("chain_0/restart_states.tsv", "daa180432ce8529a"),
@@ -1035,7 +1035,7 @@ const LINUX: Pins = &[
         ("diagnostics.json", "4f53cda18c2baa0c"),
         ("fit_state.toml", "aa750510021150f7"),
         ("mle_params.toml", "0899337e6d6f7949"),
-        ("summary.json", "10b522dfa1526183"),
+        ("summary.json", "91918e1f8a89ac37"),
     ]),
     ("lbfgs", &[
         ("chain_results.tsv", "4db4a4b639626dc1"),
