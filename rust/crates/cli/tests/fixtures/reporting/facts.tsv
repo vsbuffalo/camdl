@@ -40,12 +40,12 @@ stuck	stderr	line	output:	camdl-store
 stuck	stderr	line	── method:	pmmh
 stuck	stderr	line	Acceptance rates degrade for long observation series	(T > 500)
 stuck	stderr	line	Acceptance rates degrade for long observation series	This series has T = 14.
-stuck	stderr	line	note: `starts = "from_prior"`	does not set where the chains begin for: beta, gamma
+stuck	stderr	line	note: `starts = "from_prior"`	does not read `[estimate].start` for: beta, gamma
 stuck	stderr	line	pfilter noise check	(20 particles, 20 evaluation pairs)
-stuck	stderr	line	log L̂ mean	-69.3
-stuck	stderr	line	log L̂ mean	sd σ = 5.42
-stuck	stderr	line	log L̂ ratio spread s	8.03 ±1.30
-stuck	stderr	line	acceptance ceiling 2·Φ(-s/2)	<0.1%
+stuck	stderr	line	log L̂ mean	-65.3
+stuck	stderr	line	log L̂ mean	sd σ = 4.69
+stuck	stderr	line	log L̂ ratio spread s	4.94 ±0.80
+stuck	stderr	line	acceptance ceiling 2·Φ(-s/2)	1.4%
 stuck	stderr	line	target 0.234 + 0.206/d	33.7% (d = 2)
 stuck	stderr	line	s would have to fall below	1.92
 stuck	stderr	line	✓ cases	incidence(infection)
@@ -119,12 +119,8 @@ stuck.summary	stdout	line	⚠ chain 1:	took no step after burn-in
 stuck.summary	stdout	line	⚠ chain 2:	took no step after burn-in
 stuck.summary	stdout	line	chains 1, 2 not compared:	the trace has 1.0 effective draws
 converged	stderr	line	fit:	pmmh_converged.toml (method=pmmh)
-converged	stderr	line	log L̂ mean	-65.6
-converged	stderr	line	log L̂ mean	sd σ = 2.05
-converged	stderr	line	log L̂ ratio spread s	2.10 ±0.34
-converged	stderr	line	acceptance ceiling 2·Φ(-s/2)	29.5%
-converged	stderr	line	? verdict unresolved	s = 2.10 ± 0.34 (1 SE) straddles the crossover s* = 1.92
-converged	stderr	block	this fit sums over only	14 observation times
+converged	stderr	line	log L̂ mean	-inf
+converged	stderr	line	⚠ no noise measurement	the filter ruled out both the checked θ and the proposed θ'
 converged	stderr	line	pmmh:	4 chains × 2000 steps × 100 particles
 converged	stderr	line	chain 0:	start 1 of 10 refused by the filter
 converged	stderr	line	chain 2:	start 1 of 10 refused by the filter
@@ -234,7 +230,7 @@ fail	stderr	line	note: `starts = single`	puts all 2 chains at one point
 fail	stderr	line	starts:	single (every chain at one point)
 fail	stderr	line	pfilter noise check	(2 particles, 20 evaluation pairs)
 fail	stderr	line	log L̂ mean	-inf
-fail	stderr	line	⚠ no noise measurement	the filter ruled out both the base θ and the proposed θ'
+fail	stderr	line	⚠ no noise measurement	the filter ruled out both the checked θ and the proposed θ'
 fail	stderr	line	pmmh:	2 chains × 200 steps × 2 particles, burn_in=100, thin=10, adapt=true
 fail	stderr	line	chain 0:	✗ BadInit
 fail	stderr	line	chain 1:	✗ BadInit
