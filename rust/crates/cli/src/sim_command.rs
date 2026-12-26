@@ -650,7 +650,7 @@ fn obs_files(
     // Every stream is planned and checked before any is drawn.
     let mut plans = Vec::with_capacity(model.observations.len());
     for obs_ir in &model.observations {
-        crate::obs_emit::check_data_columns_supplied(obs_ir, crate::obs_emit::ColumnSupply::Nothing)?;
+        crate::obs_emit::refuse_design_columns(obs_ir)?;
         let times = crate::obs_emit_schedule_times(obs_ir, restart, model.simulation.t_end, emit)?;
         let plan = crate::obs_emit::plan_emission(
             obs_ir, &times, run_start, model.simulation.t_end, emit.and_then(|e| e.resolve_for(&obs_ir.source)),
@@ -678,7 +678,7 @@ fn obs_files(
             .collect();
         let name = format!("{}.tsv", obs_ir.name);
         let bytes = crate::obs_emit::stream_columns_bytes(
-            std::path::Path::new(&name), plan, &plan.scored, &draws, &[], crate::obs_emit::RowValues::Observed,
+            std::path::Path::new(&name), plan, &plan.scored, &draws, crate::obs_emit::RowValues::Observed,
         )?;
         files.push((name, bytes));
     }

@@ -673,21 +673,20 @@ pub struct SimulateArgs {
     /// the model's `emit_schedule`. FIT_TOML's `[data.observations]`
     /// is loaded exactly as `fit run` loads it, and each stream's rows are
     /// reproduced: its observed labels, each row's own period — per-row
-    /// `window_start`/`window_stop` widths included — and each `NA` hole,
-    /// which is written as a row with its period and no value. The result is
-    /// one file per stream under the stream's declared column names, so it
-    /// re-loads under the model that produced it. This is what the
-    /// simulation-based self-consistency test needs: simulating on a regular
-    /// grid would give the synthetic fit more information than the real fit
-    /// has. Requires --obs-dir, --obs-only-dir or --projected-out. The parameter vector comes
-    /// from --params/--param (one dataset, written into the directory) or
-    /// from --draws (one `ds_NN/` subdirectory per draw). What it produces is
-    /// a dataset, not a run: no trajectory and no store leaf are written, with
-    /// --obs-dir as with --obs-only-dir. A stream whose likelihood reads a
-    /// data column is refused by name, except a binomial `n` over a
-    /// ratio of flows, which the model generates and this writes. Refused
-    /// with --scenario: the dataset is written from the parameter vector
-    /// alone, with no scenario applied.
+    /// `window_start`/`window_stop` widths included — each `NA` hole (written
+    /// as a row with its period and no value), and every design column the
+    /// stream's likelihood reads (binomial/beta-binomial `n`, offsets,
+    /// covariates), copied verbatim from the bound data. Only the scored
+    /// column is drawn; each dataset directory also records `design.json`. The
+    /// result is one file per stream under the stream's declared column names,
+    /// so it re-loads under the model that produced it. Requires --obs-dir,
+    /// --obs-only-dir or --projected-out. The parameter vector comes from
+    /// --params/--param (one dataset, written into the directory) or from
+    /// --draws (one `ds_NN/` subdirectory per draw). What it produces is a
+    /// dataset, not a run: no trajectory and no store leaf are written, with
+    /// --obs-dir as with --obs-only-dir. A stratified (long-form) stream is
+    /// refused. Refused with --scenario: the dataset is written from the
+    /// parameter vector alone, with no scenario applied.
     #[arg(long, value_name = "FIT_TOML", conflicts_with_all = [
         "obs", "obs_only", "output", "stdout", "seeds", "replicates",
         "emit_every", "dates", "init_state", "quantities_out", "event_log",

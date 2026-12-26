@@ -2,10 +2,11 @@
 //! projected value on the fit's bound design. Checked end to end through
 //! `camdlc` and the `camdl` binary.
 //!
-//! The stream here reads its negative-binomial dispersion from a data column
-//! (`r_disp`). A sampled dataset cannot be written for it (gh#829: the
-//! simulator has no file to read the column from), but a projection needs no
-//! likelihood argument at all, so `--projected-out` must write it.
+//! The stream here reads its negative-binomial dispersion from a design column
+//! (`r_disp`). An unbound `--obs-only-dir` refuses it (the model has no term
+//! to generate `r_disp`), `--design-from --obs-only-dir` copies `r_disp` from
+//! the bound data, and `--projected-out` writes only the stream's temporal
+//! column and `projected` (no design column, full precision, holes included).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -96,16 +97,25 @@ fn camdl(dir: &Path, extra: &[&str]) -> Output {
 }
 
 #[test]
-fn a_stream_reading_a_data_column_is_projected_but_not_sampled() {
+fn a_stream_reading_a_data_column_is_projected_and_copied_under_design_from() {
     if !built() {
         return;
     }
     let dir = setup();
 
-    let sampled = camdl(dir.path(), &["--design-from", "fit.toml", "--obs-only-dir", "synth"]);
-    assert!(!sampled.status.success(), "a sampled dataset for this stream must stay refused");
-    let err = String::from_utf8_lossy(&sampled.stderr);
+    // Without `--design-from`, an unbound writer refuses the design column.
+    let unbound = camdl(dir.path(), &["--obs-only-dir", "unbound_synth", "--store", "store"]);
+    assert!(!unbound.status.success(), "an unbound dataset for this stream must stay refused");
+    let err = String::from_utf8_lossy(&unbound.stderr);
     assert!(err.contains("has no term to generate"), "the refusal says the model cannot generate the column: {err}");
+
+    // With `--design-from`, the design column `r_disp` is copied from `cases.tsv`.
+    let sampled = camdl(dir.path(), &["--design-from", "fit.toml", "--obs-only-dir", "synth"]);
+    assert!(sampled.status.success(),
+        "--design-from copies design columns from bound data: {}",
+        String::from_utf8_lossy(&sampled.stderr));
+    let synth_text = std::fs::read_to_string(dir.path().join("synth/cases.tsv")).unwrap();
+    assert_eq!(synth_text.lines().next().unwrap(), "day\tcases\tr_disp");
 
     let projected = camdl(dir.path(), &["--design-from", "fit.toml", "--projected-out", "proj"]);
     assert!(projected.status.success(),

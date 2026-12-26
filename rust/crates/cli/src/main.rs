@@ -1778,13 +1778,10 @@ fn run_simulate(inv: args::SimulateInvocation) {
         // draw every stream with no data columns, so a stream whose likelihood
         // reads one is refused here — before a cell runs, so nothing is written.
         // `--design-from` is not this writer: it draws only the streams the fit
-        // binds, writes a ratio stream's `n` from the model, and runs this same
-        // check over exactly those streams (`design_from_bound_streams`).
+        // binds and copies their design columns from the bound data.
         if a.design_from.is_none() {
             for o in &model_check.observations {
-                if let Err(e) = crate::obs_emit::check_data_columns_supplied(
-                    o, crate::obs_emit::ColumnSupply::Nothing,
-                ) {
+                if let Err(e) = crate::obs_emit::refuse_design_columns(o) {
                     out.fail(format!("error: {e}"));
                 }
             }
@@ -1919,10 +1916,15 @@ fn run_simulate(inv: args::SimulateInvocation) {
     }
 
     // ── Prepare obs-dir output directory ────────────────────────────────────
-    if let Some(ref dir) = obs_dir {
-        std::fs::create_dir_all(dir).unwrap_or_else(|e| {
-            out.fail(format!("error: cannot create obs directory '{}': {}", dir, e));
-        });
+    // `--design-from` creates each dataset's directory inside `simulate_dataset`
+    // only after every stream is projected and sampled, so a failed dataset
+    // leaves no empty directory on disk.
+    if a.design_from.is_none() && !dry_run {
+        if let Some(ref dir) = obs_dir {
+            std::fs::create_dir_all(dir).unwrap_or_else(|e| {
+                out.fail(format!("error: cannot create obs directory '{}': {}", dir, e));
+            });
+        }
     }
 
     // Fit → sim lineage: a params file carrying a fit's `[provenance]` block
@@ -2487,9 +2489,7 @@ fn materialize_obs_for_quantities(
     // The draws below carry no data columns, so a quantity over a
     // stream whose likelihood reads one would reduce a series of zeros.
     for obs_ir in model.observations.iter().filter(|o| referenced.contains(&o.name.as_str())) {
-        crate::obs_emit::check_data_columns_supplied(
-            obs_ir, crate::obs_emit::ColumnSupply::Nothing,
-        )?;
+        crate::obs_emit::refuse_design_columns(obs_ir)?;
     }
     let mut obs_rng = sim::rng::StatefulRng::new(obs_seed);
     let mut out: std::collections::HashMap<String, (Vec<f64>, Vec<f64>)> =
@@ -2755,6 +2755,19 @@ fn simulate_on_bound_design(
         Some(_) => obs_emit::design_from_bound_streams(&streams, &effective, &time_opts)?,
         None => obs_emit::plans_for_bound_streams(&streams, &effective, &time_opts)?,
     };
+    if dir.is_some() {
+        for sp in &design {
+            if !sp.plan.design_columns.is_empty() {
+                let cols = sp.plan.design_columns.join(", ");
+                let n = sp.plan.rows.len();
+                let noun = if n == 1 { "row" } else { "rows" };
+                out.say(format_args!(
+                    "{}: {} copied from the bound data ({} {})",
+                    sp.name, cols, n, noun,
+                ));
+            }
+        }
+    }
     let per_point = |root: &std::path::Path, i: usize| if points.len() == 1 {
         root.to_path_buf()
     } else {
@@ -2763,9 +2776,10 @@ fn simulate_on_bound_design(
 
     for (i, point) in points.iter().enumerate() {
         let run = run_for(i, point);
+        let draw_ctx = (points.len() > 1).then_some(obs_emit::DrawContext { draw: i + 1 });
         if let Some(dir) = dir {
             let written = obs_emit::simulate_dataset(
-                &run, obs_emit::ObservationDesign::Bound(&design), &per_point(dir, i),
+                &run, obs_emit::ObservationDesign::Bound(&design), &per_point(dir, i), draw_ctx,
             )?;
             for f in &written {
                 out.say(format_args!("observations written to {}", f.path.display()));

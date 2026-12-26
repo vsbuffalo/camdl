@@ -789,6 +789,31 @@ pub(crate) fn dlogp_dprojected(
 pub type ObsSampleFn =
     Box<dyn Fn(f64, f64, &[i64], &[(String, f64)], &mut StatefulRng) -> f64>;
 
+/// Why an observation draw has no defined distribution at one row: a
+/// likelihood argument evaluated to `NaN` or outside the family's domain
+/// (matching the `-inf` guards of [`eval_likelihood_resolved`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SampleUndefined {
+    pub arg: &'static str,
+    pub value: f64,
+}
+
+impl std::fmt::Display for SampleUndefined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.value.is_nan() {
+            write!(f, "likelihood argument `{}` is undefined (NaN)", self.arg)
+        } else {
+            write!(f, "likelihood argument `{}` = {} is outside its domain", self.arg, self.value)
+        }
+    }
+}
+
+/// The fallible sibling of [`ObsSampleFn`]: returns `Err(SampleUndefined)`
+/// whenever the observation kernel has no defined distribution at the row,
+/// instead of emitting `0.0` and bumping `eval_stats::obs_sample_nan`.
+pub type ObsTrySampleFn =
+    Box<dyn Fn(f64, f64, &[i64], &[(String, f64)], &mut StatefulRng) -> Result<f64, SampleUndefined>>;
+
 /// The mean companion: `(projected, t, counts, aux) → E[y | x_t, θ]`. The same
 /// arguments minus the RNG — the type is what proves it draws nothing.
 pub type ObsMeanFn = Box<dyn Fn(f64, f64, &[i64], &[(String, f64)]) -> f64>;
@@ -826,15 +851,35 @@ pub fn compile_obs_sample_pf(
             "compile_obs_sample_pf: counts length {} != expected {}", counts.len(), n_int);
         let int_s = IntState::from_vec(counts.to_vec());
         // Per-observation aux (e.g. a binomial denominator `n = tested`) is the
-        // caller's to supply. `camdl predict` forwards the observed aux at each obs
-        // time, so the posterior-predictive draws `y_rep ~ binomial(n_observed,
-        // p̂)` — the exogenous survey sample size carried forward. Data-free
-        // emitters (`simulate --obs`, the store's `obs/` subtree, synthetic
-        // generation) have no such column: a likelihood referencing a missing
-        // aux column evaluates it to 0 and draws 0, which a caller must never
-        // write as data. They refuse such a stream before sampling
-        // (`obs_emit::check_data_columns_supplied`).
+        // caller's to supply. `camdl predict` and `simulate --design-from`
+        // forward the bound row's design columns at each row. Data-free
+        // emitters (`simulate --obs`, the store's `obs/` subtree, `[synthetic]`)
+        // have no data file to supply them and refuse such a stream before
+        // sampling (`obs_emit::refuse_design_columns`).
         sample_obs_resolved(&resolved, t, projected, aux, &params, &compiled, &int_s, &real_s, rng)
+    }))
+}
+
+/// Build the fallible sibling of [`compile_obs_sample_pf`]: returns
+/// `Err(SampleUndefined)` when a row's observation kernel is undefined (for
+/// example `p = NaN` with `n > 0`), rather than substituting `0.0`. Used by
+/// `simulate_dataset` so a failed draw stops before any file is written.
+pub fn compile_obs_try_sample_pf(
+    obs_model: &ObservationModel,
+    compiled: Arc<CompiledModel>,
+    params: &[f64],
+) -> Result<ObsTrySampleFn, crate::error::SimError> {
+    let resolved =
+        resolve_likelihood_from_model(&obs_model.likelihood, &compiled, &obs_model.name)?;
+    let params = params.to_vec();
+    let real_s = RealState::new(compiled.real_local_to_global.len());
+    let n_int = compiled.int_local_to_global.len();
+
+    Ok(Box::new(move |projected: f64, t: f64, counts: &[i64], aux: &[(String, f64)], rng: &mut StatefulRng| {
+        assert_eq!(counts.len(), n_int,
+            "compile_obs_try_sample_pf: counts length {} != expected {}", counts.len(), n_int);
+        let int_s = IntState::from_vec(counts.to_vec());
+        try_sample_obs_resolved(&resolved, t, projected, aux, &params, &compiled, &int_s, &real_s, rng)
     }))
 }
 
@@ -902,48 +947,22 @@ pub fn compile_obs_loglik_pf(
     }))
 }
 
-/// True iff any likelihood argument is NaN — typically `0/0` from a
-/// collapsed-compartment denominator in a degenerate prior draw.
-/// Such a draw has no defined value; every arm of [`sample_obs_resolved`]
-/// emits 0 (the dead-epidemic value, consistent with the documented
-/// missing-aux behaviour) and counts the event so the end-of-run eval-stats
-/// summary surfaces it. A NaN passed on to a sampler would not be reported:
-/// `rng.poisson` caps its rate with `lambda.min(1e15)`, which turns a NaN rate
-/// into a draw near 1e15.
+/// True iff `v` is finite and strictly positive (false for `NaN`, `<= 0`, and `±inf`).
 #[inline]
-fn obs_args_nan(vals: &[f64]) -> bool {
-    if vals.iter().any(|v| v.is_nan()) {
-        crate::eval_stats::inc_obs_sample_nan();
-        true
-    } else {
-        false
-    }
+fn is_positive_finite(v: f64) -> bool {
+    v.is_finite() && v > 0.0
 }
 
 /// Draw `NegBinomial(mean, dispersion)` via the Gamma–Poisson mixture:
-/// `g ~ Gamma(k, mean/k)`, `y ~ Poisson(g)`. Total over degenerate inputs —
-/// callers guard NaN via [`obs_args_nan`] first:
+/// `g ~ Gamma(k, mean/k)`, `y ~ Poisson(g)`. Callers guarantee `mean > 0`,
+/// `dispersion > 0`, and both non-NaN before calling.
 ///
-/// - `mean <= 0`: mass at zero → 0;
-/// - otherwise `dispersion <= 0`: out of the domain → 0, counted as an
-///   undefined argument (`obs_sample_nan`);
-/// - `mean/k` under- or overflows even though both are positive (e.g. the
-///   smallest subnormal mean over k = 500, or k = inf): the Gamma mixing
-///   density is degenerate and `Gamma::new` rejects the scale. The exact
-///   `k → ∞` limit is `Poisson(mean)`, the same fallback `rng::neg_binomial`
-///   documents for its degenerate-shape regime, counted the same way.
+/// When `mean/k` under- or overflows even though both are positive (e.g. the
+/// smallest subnormal mean over k = 500, or k = inf), the Gamma mixing density
+/// is degenerate and `Gamma::new` rejects the scale. The exact `k → ∞` limit is
+/// `Poisson(mean)`, the same fallback `rng::neg_binomial` documents for its
+/// degenerate-shape regime, counted the same way.
 fn draw_neg_binomial(mean: f64, dispersion: f64, rng: &mut StatefulRng) -> f64 {
-    // In `negbin_logpmf`'s order: a non-positive mean is a point mass at zero
-    // (a valid draw of 0) whatever the dispersion; past it, a non-positive
-    // dispersion is out of the domain (`-inf`), so it has no defined draw and
-    // takes the NaN-argument contract — counted, not a silent zero.
-    if mean <= 0.0 {
-        return 0.0;
-    }
-    if dispersion <= 0.0 {
-        crate::eval_stats::inc_obs_sample_nan();
-        return 0.0;
-    }
     let scale = mean / dispersion;
     if scale <= 0.0 || !scale.is_finite() {
         crate::eval_stats::inc_neg_binomial_pois();
@@ -955,10 +974,163 @@ fn draw_neg_binomial(mean: f64, dispersion: f64, rng: &mut StatefulRng) -> f64 {
     rng.poisson(g) as f64
 }
 
+/// Draw one sample from the resolved observation model at observation time `t`,
+/// returning `Err(SampleUndefined)` whenever a likelihood argument is `NaN` or
+/// outside its domain (matching [`eval_likelihood_resolved`]).
+///
+/// For `Binomial` and `BetaBinomial`, zero trials (`n == 0`) returns `Ok(0.0)`
+/// without reading the probability or shape parameters and without consuming
+/// RNG, matching `binom_logpmf` and `beta_binomial_logpmf`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_sample_obs_resolved(
+    likelihood: &ResolvedLikelihood,
+    t: f64,
+    projected: f64,
+    aux: &[(String, f64)],
+    params: &[f64],
+    compiled: &CompiledModel,
+    int_s: &IntState,
+    real_s: &RealState,
+    rng: &mut StatefulRng,
+) -> Result<f64, SampleUndefined> {
+    let ctx = |proj: f64| EvalCtx {
+        model: compiled, int_s, real_s, params, t, dt: 0.0, projected: Some(proj),
+        aux: Some(aux), int_float_override: None, per_eval: None,
+    };
+
+    match likelihood {
+        ResolvedLikelihood::NegBinomial { mean, dispersion, .. } => {
+            let m = eval_resolved(mean, &ctx(projected));
+            let k = eval_resolved(dispersion, &ctx(projected));
+            if m.is_nan() { return Err(SampleUndefined { arg: "mean", value: m }); }
+            if k.is_nan() { return Err(SampleUndefined { arg: "dispersion", value: k }); }
+            // In `negbin_logpmf`'s order: a non-positive mean is a point mass at
+            // zero (a valid draw of 0) whatever the dispersion; past it, a
+            // non-positive dispersion is out of the domain (`-inf`).
+            if m <= 0.0 { return Ok(0.0); }
+            if k <= 0.0 { return Err(SampleUndefined { arg: "dispersion", value: k }); }
+            Ok(draw_neg_binomial(m, k, rng))
+        }
+        ResolvedLikelihood::Normal { mean, sd, .. } => {
+            let m = eval_resolved(mean, &ctx(projected));
+            let s = eval_resolved(sd, &ctx(projected));
+            if m.is_nan() { return Err(SampleUndefined { arg: "mean", value: m }); }
+            let var = normal_variance(s);
+            if !var.is_finite() || var <= 0.0 {
+                return Err(SampleUndefined { arg: "sd", value: s });
+            }
+            let draw = Normal::new(m, s.max(1e-10)).unwrap().sample(rng.inner_mut());
+            Ok(draw.round().max(0.0))
+        }
+        ResolvedLikelihood::Poisson { rate, .. } => {
+            let r = eval_resolved(rate, &ctx(projected));
+            if r.is_nan() { return Err(SampleUndefined { arg: "rate", value: r }); }
+            Ok(rng.poisson(r) as f64)
+        }
+        ResolvedLikelihood::Binomial { n, p, .. } => {
+            let n_val = eval_resolved(n, &ctx(projected));
+            if !is_trial_count(n_val) || !n_val.is_finite() {
+                return Err(SampleUndefined { arg: "n", value: n_val });
+            }
+            let n_int = n_val.round() as u64;
+            // Zero trials: one possible outcome (k = 0 with probability 1)
+            // whatever `p` is, matching `binom_logpmf`.
+            if n_int == 0 { return Ok(0.0); }
+            let p_val = eval_resolved(p, &ctx(projected));
+            if !is_probability(p_val) {
+                return Err(SampleUndefined { arg: "p", value: p_val });
+            }
+            Ok(rng.binomial(n_int, p_val) as f64)
+        }
+        ResolvedLikelihood::BetaBinomial { n, alpha, beta, .. } => {
+            // Draw BetaBinomial(n, alpha, beta): p ~ Beta(alpha, beta),
+            // then k ~ Binomial(n, p). Uses the inner RNG directly for
+            // the Beta draw (Gamma(a,1)/(Gamma(a,1)+Gamma(b,1))).
+            let n_val = eval_resolved(n, &ctx(projected));
+            if !is_trial_count(n_val) || !n_val.is_finite() {
+                return Err(SampleUndefined { arg: "n", value: n_val });
+            }
+            let n_int = n_val.round() as u64;
+            // Zero trials: k = 0 with probability 1 whatever the shapes are,
+            // matching `beta_binomial_logpmf`, without consuming RNG.
+            if n_int == 0 { return Ok(0.0); }
+            let alpha_raw = eval_resolved(alpha, &ctx(projected));
+            if !is_positive_finite(alpha_raw) {
+                return Err(SampleUndefined { arg: "alpha", value: alpha_raw });
+            }
+            let beta_raw = eval_resolved(beta, &ctx(projected));
+            if !is_positive_finite(beta_raw) {
+                return Err(SampleUndefined { arg: "beta", value: beta_raw });
+            }
+            let alpha_val = alpha_raw.max(LOG_PROB_FLOOR);
+            let beta_val  = beta_raw.max(LOG_PROB_FLOOR);
+            use rand_distr::{Gamma, Distribution};
+            let inner = rng.inner_mut();
+            let a = Gamma::new(alpha_val, 1.0).map(|d| d.sample(inner)).unwrap_or(1.0);
+            let b = Gamma::new(beta_val,  1.0).map(|d| d.sample(inner)).unwrap_or(1.0);
+            let p = a / (a + b);
+            Ok(rng.binomial(n_int, p.clamp(0.0, 1.0)) as f64)
+        }
+        ResolvedLikelihood::Beta { mean, concentration, .. } => {
+            // Draw x ~ Beta(a, b), a = mean·φ, b = (1−mean)·φ, via the
+            // Gamma(a,1)/(Gamma(a,1)+Gamma(b,1)) construction.
+            let m = eval_resolved(mean, &ctx(projected));
+            let c = eval_resolved(concentration, &ctx(projected));
+            if m.is_nan() { return Err(SampleUndefined { arg: "mean", value: m }); }
+            if !is_positive_finite(c) {
+                return Err(SampleUndefined { arg: "concentration", value: c });
+            }
+            let (a, b) = (m * c, (1.0 - m) * c);
+            if !is_positive_finite(a) || !is_positive_finite(b) {
+                return Err(SampleUndefined { arg: "mean", value: m });
+            }
+            let a = a.max(LOG_PROB_FLOOR);
+            let b = b.max(LOG_PROB_FLOOR);
+            use rand_distr::{Distribution, Gamma};
+            let inner = rng.inner_mut();
+            let ga = Gamma::new(a, 1.0).map(|d| d.sample(inner)).unwrap_or(1.0);
+            let gb = Gamma::new(b, 1.0).map(|d| d.sample(inner)).unwrap_or(1.0);
+            Ok(ga / (ga + gb))
+        }
+        ResolvedLikelihood::Bernoulli { p, .. } => {
+            let p_val = eval_resolved(p, &ctx(projected));
+            if !is_probability(p_val) {
+                return Err(SampleUndefined { arg: "p", value: p_val });
+            }
+            Ok(if rng.uniform() < p_val { 1.0 } else { 0.0 })
+        }
+        ResolvedLikelihood::ZeroInflatedNegBinomial { mean, dispersion, pi, .. } => {
+            // With prob pi draw a structural zero; otherwise draw from the
+            // NegBinomial base (Gamma-Poisson mixture, mirroring the NB arm).
+            let pi_val = eval_resolved(pi, &ctx(projected));
+            if !is_probability(pi_val) {
+                return Err(SampleUndefined { arg: "pi", value: pi_val });
+            }
+            let m = eval_resolved(mean, &ctx(projected));
+            let k = eval_resolved(dispersion, &ctx(projected));
+            if m.is_nan() { return Err(SampleUndefined { arg: "mean", value: m }); }
+            if k.is_nan() { return Err(SampleUndefined { arg: "dispersion", value: k }); }
+            if m > 0.0 && k <= 0.0 {
+                return Err(SampleUndefined { arg: "dispersion", value: k });
+            }
+            if rng.uniform() < pi_val { return Ok(0.0); }
+            if m <= 0.0 { return Ok(0.0); }
+            Ok(draw_neg_binomial(m, k, rng))
+        }
+    }
+}
+
 /// Draw one sample from the resolved observation model at observation
 /// time `t`. Likelihood expressions referencing `time` (e.g. a reporting
 /// ramp) are evaluated at `t`; a frozen 0.0 silently corrupts any
 /// time-varying observation model.
+///
+/// When a likelihood argument is `NaN` or outside its domain (typically `0/0`
+/// from a collapsed-compartment denominator in a degenerate prior draw), emits
+/// `0.0` and increments `eval_stats::obs_sample_nan`. Callers that must stop
+/// instead of substituting zero use [`try_sample_obs_resolved`] /
+/// [`compile_obs_try_sample_pf`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn sample_obs_resolved(
     likelihood: &ResolvedLikelihood,
     t: f64,
@@ -970,118 +1142,13 @@ pub(crate) fn sample_obs_resolved(
     real_s: &RealState,
     rng: &mut StatefulRng,
 ) -> f64 {
-    let ctx = |proj: f64| EvalCtx {
-        model: compiled, int_s, real_s, params, t, dt: 0.0, projected: Some(proj),
-        aux: Some(aux), int_float_override: None, per_eval: None,
-    };
-
-    match likelihood {
-        ResolvedLikelihood::NegBinomial { mean, dispersion, .. } => {
-            let m = eval_resolved(mean, &ctx(projected));
-            let k = eval_resolved(dispersion, &ctx(projected));
-            if obs_args_nan(&[m, k]) { return 0.0; }
-            draw_neg_binomial(m, k, rng)
-        }
-        ResolvedLikelihood::Normal { mean, sd, .. } => {
-            let m = eval_resolved(mean, &ctx(projected));
-            // A non-positive sd is out of the domain — the value path
-            // scores it `-inf` via `normal_variance` — so it has no defined
-            // draw either; route it through the NaN-argument contract (draw 0,
-            // counted) rather than drawing a point mass at the mean.
-            let s = eval_resolved(sd, &ctx(projected));
-            let s = if s > 0.0 { s } else { f64::NAN };
-            if obs_args_nan(&[m, s]) { return 0.0; }
-            let draw = Normal::new(m, s.max(1e-10)).unwrap().sample(rng.inner_mut());
-            draw.round().max(0.0)
-        }
-        ResolvedLikelihood::Poisson { rate, .. } => {
-            let r = eval_resolved(rate, &ctx(projected));
-            if obs_args_nan(&[r]) { return 0.0; }
-            rng.poisson(r) as f64
-        }
-        ResolvedLikelihood::Binomial { n, p, .. } => {
-            let n_val = eval_resolved(n, &ctx(projected));
-            // A `p` outside `[0, 1]` has no defined draw (the
-            // value arm scores it `-inf`), so it takes the NaN-argument
-            // contract rather than being clamped into all-`n` or none.
-            let p_val = eval_resolved(p, &ctx(projected));
-            let p_val = if is_probability(p_val) { p_val } else { f64::NAN };
-            if obs_args_nan(&[n_val, p_val]) { return 0.0; }
-            rng.binomial(n_val.round().max(0.0) as u64, p_val) as f64
-        }
-        ResolvedLikelihood::BetaBinomial { n, alpha, beta, .. } => {
-            // Draw BetaBinomial(n, alpha, beta): p ~ Beta(alpha, beta),
-            // then k ~ Binomial(n, p). Uses the inner RNG directly for
-            // the Beta draw (Gamma(a,1)/(Gamma(a,1)+Gamma(b,1))).
-            let n_val = eval_resolved(n, &ctx(projected));
-            // A non-positive shape is outside the domain —
-            // `beta_binomial_logpmf` scores `alpha <= 0` / `beta <= 0` as
-            // `-inf` — so it takes the NaN-argument contract (draw 0, counted)
-            // rather than being floored into a point mass at 0 or `n`. The
-            // floor below then only touches a valid shape below
-            // `LOG_PROB_FLOOR`.
-            let positive_or_nan = |v: f64| if v > 0.0 { v } else { f64::NAN };
-            let alpha_raw = positive_or_nan(eval_resolved(alpha, &ctx(projected)));
-            let beta_raw  = positive_or_nan(eval_resolved(beta,  &ctx(projected)));
-            if obs_args_nan(&[n_val, alpha_raw, beta_raw]) { return 0.0; }
-            let alpha_val = alpha_raw.max(LOG_PROB_FLOOR);
-            let beta_val  = beta_raw.max(LOG_PROB_FLOOR);
-            let n_int = n_val.round().max(0.0) as u64;
-            use rand_distr::{Gamma, Distribution};
-            let inner = rng.inner_mut();
-            let a = Gamma::new(alpha_val, 1.0).map(|d| d.sample(inner)).unwrap_or(1.0);
-            let b = Gamma::new(beta_val,  1.0).map(|d| d.sample(inner)).unwrap_or(1.0);
-            let p = a / (a + b);
-            rng.binomial(n_int, p.clamp(0.0, 1.0)) as f64
-        }
-        ResolvedLikelihood::Beta { mean, concentration, .. } => {
-            // Draw x ~ Beta(a, b), a = mean·φ, b = (1−mean)·φ, via the
-            // Gamma(a,1)/(Gamma(a,1)+Gamma(b,1)) construction (same as the
-            // BetaBinomial p-draw) — the continuous proportion, not a count.
-            let m = eval_resolved(mean, &ctx(projected));
-            let c = eval_resolved(concentration, &ctx(projected));
-            // The shapes `beta_logpdf` computes, with its domain test — a
-            // non-positive shape (a mean outside (0, 1), a non-positive
-            // concentration) scores `-inf` there, so it takes the
-            // NaN-argument contract (draw 0, counted) rather than being
-            // floored into a proportion pinned at 0 or 1. The floor below then
-            // only touches a valid shape below `LOG_PROB_FLOOR`.
-            let (a, b) = (m * c, (1.0 - m) * c);
-            let (a, b) = if a > 0.0 && b > 0.0 { (a, b) } else { (f64::NAN, f64::NAN) };
-            if obs_args_nan(&[m, c, a, b]) { return 0.0; }
-            let a = a.max(LOG_PROB_FLOOR);
-            let b = b.max(LOG_PROB_FLOOR);
-            use rand_distr::{Distribution, Gamma};
-            let inner = rng.inner_mut();
-            let ga = Gamma::new(a, 1.0).map(|d| d.sample(inner)).unwrap_or(1.0);
-            let gb = Gamma::new(b, 1.0).map(|d| d.sample(inner)).unwrap_or(1.0);
-            ga / (ga + gb)
-        }
-        ResolvedLikelihood::Bernoulli { p, .. } => {
-            // A `p` outside `[0, 1]` is out of the domain — the value
-            // path scores it `-inf` — so it has no defined draw either; route
-            // it through the NaN-argument contract (draw 0, counted) rather
-            // than clamping it into an always-1 or always-0 draw.
-            let p_val = eval_resolved(p, &ctx(projected));
-            let p_val = if is_probability(p_val) { p_val } else { f64::NAN };
-            if obs_args_nan(&[p_val]) { return 0.0; }
-            if rng.uniform() < p_val { 1.0 } else { 0.0 }
-        }
-        ResolvedLikelihood::ZeroInflatedNegBinomial { mean, dispersion, pi, .. } => {
-            // With prob pi draw a structural zero; otherwise draw from the
-            // NegBinomial base (Gamma-Poisson mixture, mirroring the NB arm).
-            // A `pi` outside `[0, 1]` is out of the domain — the value
-            // path scores it `-inf` — so it takes the NaN-argument contract
-            // (draw 0, counted) rather than being clamped into "always a
-            // structural zero" or "never zero-inflated".
-            let pi_val = eval_resolved(pi, &ctx(projected));
-            let pi_val = if is_probability(pi_val) { pi_val } else { f64::NAN };
-            if obs_args_nan(&[pi_val]) { return 0.0; }
-            if rng.uniform() < pi_val { return 0.0; }
-            let m = eval_resolved(mean, &ctx(projected));
-            let k = eval_resolved(dispersion, &ctx(projected));
-            if obs_args_nan(&[m, k]) { return 0.0; }
-            draw_neg_binomial(m, k, rng)
+    match try_sample_obs_resolved(
+        likelihood, t, projected, aux, params, compiled, int_s, real_s, rng,
+    ) {
+        Ok(v) => v,
+        Err(_) => {
+            crate::eval_stats::inc_obs_sample_nan();
+            0.0
         }
     }
 }
@@ -1694,5 +1761,196 @@ mod tests {
         assert!(d_theta != 0.0 && d_proj != 0.0,
             "an in-domain observation must move both gradient arms: \
              {d_theta}, {d_proj}");
+    }
+
+    // ── Proposal 2026-12-23: zero-trial shortcut, undefined draws, and Test 7 ──
+
+    /// Zero trials (`n == 0`) returns `Ok(0.0)` without reading `p` / `alpha` /
+    /// `beta` and without consuming RNG, matching `binom_logpmf` and
+    /// `beta_binomial_logpmf`. Negative or NaN `n`, or NaN / out-of-domain `p`
+    /// / `alpha` / `beta` when `n > 0`, returns `Err(SampleUndefined)`.
+    #[test]
+    fn try_sample_zero_trials_skips_probability_and_rejects_undefined_args() {
+        let compiled = compiled_bernoulli_fixture();
+        let int_s = IntState::from_vec(vec![0; compiled.int_local_to_global.len()]);
+        let real_s = RealState::new(compiled.real_local_to_global.len());
+        let params = vec![0.0; compiled.param_index.len()];
+
+        // Binomial(n = 0, p = NaN): Ok(0.0), zero RNG consumed.
+        let mut rng = StatefulRng::new(42);
+        let mut fresh = StatefulRng::new(42);
+        let got = try_sample_obs_resolved(
+            &binomial_likelihood(0.0, f64::NAN), 0.0, 0.0, &[], &params,
+            &compiled, &int_s, &real_s, &mut rng,
+        );
+        assert_eq!(got, Ok(0.0));
+        assert_eq!(rng.uniform(), fresh.uniform(), "n = 0 Binomial consumes no RNG");
+
+        // BetaBinomial(n = 0, alpha = NaN, beta = NaN): Ok(0.0), zero RNG consumed.
+        let mut rng = StatefulRng::new(42);
+        let mut fresh = StatefulRng::new(42);
+        let got = try_sample_obs_resolved(
+            &beta_binomial_likelihood(0.0, f64::NAN, f64::NAN), 0.0, 0.0, &[], &params,
+            &compiled, &int_s, &real_s, &mut rng,
+        );
+        assert_eq!(got, Ok(0.0));
+        assert_eq!(rng.uniform(), fresh.uniform(), "n = 0 BetaBinomial consumes no RNG");
+
+        // Positive n with NaN / out-of-domain probability or shape: Err.
+        let err = try_sample_obs_resolved(
+            &binomial_likelihood(10.0, f64::NAN), 0.0, 0.0, &[], &params,
+            &compiled, &int_s, &real_s, &mut rng,
+        ).unwrap_err();
+        assert_eq!(err.arg, "p");
+        assert!(err.value.is_nan());
+
+        let err = try_sample_obs_resolved(
+            &beta_binomial_likelihood(10.0, f64::NAN, 1.0), 0.0, 0.0, &[], &params,
+            &compiled, &int_s, &real_s, &mut rng,
+        ).unwrap_err();
+        assert_eq!(err.arg, "alpha");
+
+        let err = try_sample_obs_resolved(
+            &beta_binomial_likelihood(10.0, 0.0, 1.0), 0.0, 0.0, &[], &params,
+            &compiled, &int_s, &real_s, &mut rng,
+        ).unwrap_err();
+        assert_eq!(err.arg, "alpha");
+
+        // Negative or NaN n is rejected even if probability is valid.
+        for bad_n in [-1.0, f64::NAN] {
+            let err = try_sample_obs_resolved(
+                &binomial_likelihood(bad_n, 0.5), 0.0, 0.0, &[], &params,
+                &compiled, &int_s, &real_s, &mut rng,
+            ).unwrap_err();
+            assert_eq!(err.arg, "n");
+            let err = try_sample_obs_resolved(
+                &beta_binomial_likelihood(bad_n, 2.0, 3.0), 0.0, 0.0, &[], &params,
+                &compiled, &int_s, &real_s, &mut rng,
+            ).unwrap_err();
+            assert_eq!(err.arg, "n");
+        }
+    }
+
+    /// Proposal 2026-12-23, test 7 (part 1): for small fixed `n`, `mean` and
+    /// finite `concentration`, the empirical frequency of each count over many
+    /// seeds matches the probability the likelihood evaluator assigns to it.
+    #[test]
+    fn beta_binomial_sampler_frequencies_match_evaluator_probabilities() {
+        let compiled = compiled_bernoulli_fixture();
+        let int_s = IntState::from_vec(vec![0; compiled.int_local_to_global.len()]);
+        let real_s = RealState::new(compiled.real_local_to_global.len());
+        let params = vec![0.0; compiled.param_index.len()];
+
+        let n: usize = 6;
+        let mean = 0.35_f64;
+        let concentration = 5.0_f64;
+        let alpha = mean * concentration;
+        let beta = (1.0 - mean) * concentration;
+        let lik = beta_binomial_likelihood(n as f64, alpha, beta);
+
+        let exact_probs: Vec<f64> = (0..=n)
+            .map(|k| {
+                eval_likelihood_resolved(
+                    &lik, 0.0, mean, k as f64, &[], &params, &compiled, &int_s, &real_s,
+                ).exp()
+            })
+            .collect();
+        let prob_sum: f64 = exact_probs.iter().sum();
+        assert!((prob_sum - 1.0).abs() < 1e-12, "PMF must sum to 1, got {prob_sum}");
+
+        let n_draws: usize = 50_000;
+        let mut counts = vec![0usize; n + 1];
+        for seed in 1..=(n_draws as u64) {
+            let mut rng = StatefulRng::new(seed);
+            let k = try_sample_obs_resolved(
+                &lik, 0.0, mean, &[], &params, &compiled, &int_s, &real_s, &mut rng,
+            ).expect("valid beta_binomial draw");
+            let ki = k as usize;
+            assert_eq!(k, ki as f64);
+            assert!(ki <= n);
+            counts[ki] += 1;
+        }
+
+        // Tolerance: 4.5 standard errors of the binomial count proportion
+        // (false-failure probability < 7e-6 per bin across 7 bins).
+        for k in 0..=n {
+            let empirical = counts[k] as f64 / n_draws as f64;
+            let expected = exact_probs[k];
+            let se = (expected * (1.0 - expected) / n_draws as f64).sqrt();
+            let tol = 4.5 * se;
+            assert!(
+                (empirical - expected).abs() <= tol,
+                "k = {k}: empirical {empirical:.5} vs evaluator {expected:.5} \
+                 (diff {:.5} > 4.5*SE = {tol:.5})",
+                (empirical - expected).abs(),
+            );
+        }
+    }
+
+    /// Proposal 2026-12-23, test 7 (part 2): known closed-form answer.
+    /// With `beta_binomial(n = 4, mean = 0.5, concentration = 2)`, the shapes
+    /// are `alpha = beta = 1` (`Beta(1, 1) = Uniform(0, 1)`) and the count is
+    /// discrete uniform on `{0, 1, 2, 3, 4}`: P(K = k) = 1/5 for every k.
+    /// Both the evaluator's five probabilities and the sampler's empirical
+    /// frequencies are checked independently against 1/5.
+    #[test]
+    fn beta_binomial_n4_mean_half_conc_2_is_uniform_one_fifth_in_evaluator_and_sampler() {
+        let compiled = compiled_bernoulli_fixture();
+        let int_s = IntState::from_vec(vec![0; compiled.int_local_to_global.len()]);
+        let real_s = RealState::new(compiled.real_local_to_global.len());
+        let params = vec![0.0; compiled.param_index.len()];
+
+        // Build through the IR's mean-and-concentration lowering
+        // (alpha = projected * conc, beta = (1 - projected) * conc) with
+        // design column `n_stated` supplying `n = 4`.
+        let n_col = ir::expr::Expr::obs_column_ref("n_stated");
+        let projected = ir::expr::Expr::Projected(ir::expr::ProjectedExpr { projected: () });
+        let conc = ir::expr::Expr::const_(2.0);
+        let alpha_expr = ir::expr::Expr::bin_op(ir::expr::BinOp::Mul, projected.clone(), conc.clone());
+        let beta_expr = ir::expr::Expr::bin_op(
+            ir::expr::BinOp::Mul,
+            ir::expr::Expr::bin_op(ir::expr::BinOp::Sub, ir::expr::Expr::const_(1.0), projected),
+            conc,
+        );
+        let ir_lik = ir::observation::Likelihood::BetaBinomial(
+            ir::observation::BetaBinomialLikelihood {
+                n: n_col,
+                alpha: ir::Diffable::new(alpha_expr),
+                beta: ir::Diffable::new(beta_expr),
+            },
+        );
+        let resolved = resolve_likelihood_from_model(&ir_lik, &compiled, "bb_uniform").unwrap();
+        let aux = vec![("n_stated".to_string(), 4.0)];
+        let want = 0.2_f64;
+
+        // 1. Evaluator against 1/5.
+        for k in 0..=4 {
+            let prob = eval_likelihood_resolved(
+                &resolved, 0.0, 0.5, k as f64, &aux, &params, &compiled, &int_s, &real_s,
+            ).exp();
+            assert!(
+                (prob - want).abs() < 1e-12,
+                "evaluator P(K = {k}) must be 1/5 = 0.2, got {prob}"
+            );
+        }
+
+        // 2. Sampler frequencies against 1/5.
+        let n_draws: usize = 50_000;
+        let mut counts = [0usize; 5];
+        for seed in 1..=(n_draws as u64) {
+            let mut rng = StatefulRng::new(seed);
+            let k = try_sample_obs_resolved(
+                &resolved, 0.0, 0.5, &aux, &params, &compiled, &int_s, &real_s, &mut rng,
+            ).expect("valid draw");
+            counts[k as usize] += 1;
+        }
+        let tol = 4.5 * (want * (1.0 - want) / n_draws as f64).sqrt();
+        for (k, &c) in counts.iter().enumerate() {
+            let empirical = c as f64 / n_draws as f64;
+            assert!(
+                (empirical - want).abs() <= tol,
+                "sampler frequency at k = {k}: {empirical:.5} vs 0.2 (tol {tol:.5})"
+            );
+        }
     }
 }

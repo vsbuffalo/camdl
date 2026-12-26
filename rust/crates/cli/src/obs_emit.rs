@@ -26,20 +26,19 @@
 //!   case. The rows are the ones the loader gave the fit: each
 //!   observed label, each row's own period — including per-row
 //!   `window_start`/`window_stop` widths the model has no rule to generate —
-//!   and each `NA` hole, which stays a row carrying its period and no value. A
-//!   dataset drawn on this design carries exactly the information the real one
-//!   does, which is the property the simulation-based self-consistency test
-//!   depends on: simulating on a regular grid would give the synthetic fit more
-//!   information than the real fit has.
+//!   each `NA` hole (which stays a row carrying its period and no value), and
+//!   every design column the stream's likelihood reads (`ObservedRow.design`),
+//!   copied verbatim from the bound data. Only the scored column is drawn. A
+//!   dataset drawn on this design carries the real data's observation design
+//!   (rows, periods, holes, and design values), which is the property the
+//!   simulation-based self-consistency test and predictive checks depend on:
+//!   simulating on a regular grid would give the synthetic fit more information
+//!   than the real fit has.
 //!
-//! A stream whose likelihood reads a data column is refused by name, with one
-//! exception: a `binomial`/`beta_binomial` `n` over a ratio-of-flows
-//! projection. That denominator is a quantity the model
-//! generates — the ratio's own denominator flow over the row, the events that
-//! were classified — so the emitter writes the column from the model, rounded
-//! to the count it is, and draws `k ~ binomial(n, ratio)`; the file re-loads
-//! with the design's information and no more. A survey's `tested` is
-//! surveillance effort the model has no term for and stays refused.
+//! Where no data are bound (`simulate --obs` / `--obs-dir`, the store's `obs/`
+//! subtree, `[synthetic]`, and generated quantities over `observations.<stream>`),
+//! a stream whose likelihood reads a design column is refused by name
+//! ([`refuse_design_columns`]): camdl never generates a design column.
 //!
 //! [`simulate_dataset`] runs the forward model once and writes the dataset
 //! either way.
@@ -110,9 +109,13 @@ impl TemporalFormat {
 }
 
 /// One row the emitter writes: what its temporal column(s) say, what the
-/// value is drawn over, and whether the row carries a value at all.
+/// value is drawn over, whether the row carries a value at all, and any
+/// copied design values for a bound design.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct EmitRow {
+    /// 0-based index of this row among the stream's rows in file order
+    /// (`ObservedRow.position` for a bound design; `0..n` for a declared one).
+    pub position: usize,
     /// The `: time` column's value — the emit-schedule time, or the bound
     /// row's own label. For a windowed stream this is the window's stop; the
     /// start is in `coverage`.
@@ -130,6 +133,10 @@ pub(crate) struct EmitRow {
     /// Every row planned from a declaration is observed — only a bound design
     /// has holes.
     pub observed: bool,
+    /// The bound row's design values, by column name; a column whose cell is
+    /// `NA` is absent. Empty for a stream with no design column and for a row
+    /// of a declared (unbound) design.
+    pub design: Vec<(String, f64)>,
 }
 
 /// Everything a writer needs to emit one stream's file.
@@ -143,6 +150,10 @@ pub(crate) struct EmitPlan {
     /// column the loader reads the value from. It can differ from the
     /// stream's name.
     pub scored: String,
+    /// The design column names the stream's likelihood reads, in order of
+    /// first appearance (`aux_refs_in_likelihood`). Empty for a declared
+    /// (unbound) design or a stream whose likelihood reads no data column.
+    pub design_columns: Vec<String>,
     pub rows: Vec<EmitRow>,
 }
 
@@ -188,7 +199,15 @@ pub(crate) fn plan_emission(
         // A state read at each instant; a declaration on it does not compile.
         (TemporalKind::Instant, _) => emit_times
             .iter()
-            .map(|&t| EmitRow { label: t, coverage: Coverage::Instant, at: t, observed: true })
+            .enumerate()
+            .map(|(position, &t)| EmitRow {
+                position,
+                label: t,
+                coverage: Coverage::Instant,
+                at: t,
+                observed: true,
+                design: Vec::new(),
+            })
             .collect(),
         // An accumulating stream with no declaration is an IR the compiler
         // cannot have produced (E350); there is no reading to write under.
@@ -208,11 +227,14 @@ pub(crate) fn plan_emission(
                     ));
                 }
                 if !label_in_run(t) || within_run(start, stop) {
+                    let position = rows.len();
                     rows.push(EmitRow {
+                        position,
                         label: t,
                         coverage: Coverage::Interval { start, stop },
                         at: stop,
                         observed: true,
+                        design: Vec::new(),
                     });
                 }
             }
@@ -226,11 +248,14 @@ pub(crate) fn plan_emission(
             let mut rows = Vec::with_capacity(emit_times.len());
             for &t in emit_times {
                 if t > prev + eps || !label_in_run(t) {
+                    let position = rows.len();
                     rows.push(EmitRow {
+                        position,
                         label: t,
                         coverage: Coverage::Interval { start: prev, stop: t },
                         at: t,
                         observed: true,
+                        design: Vec::new(),
                     });
                 }
                 prev = t;
@@ -238,7 +263,13 @@ pub(crate) fn plan_emission(
             rows
         }
     };
-    Ok(EmitPlan { columns, format: TemporalFormat::Numeric, scored, rows })
+    Ok(EmitPlan {
+        columns,
+        format: TemporalFormat::Numeric,
+        scored,
+        design_columns: Vec::new(),
+        rows,
+    })
 }
 
 /// A restart (`simulate --init-state`), as the observation emitters need it.
@@ -361,30 +392,32 @@ pub(crate) fn refuse_period_under_way(
 /// Plan the rows a stream's **bound data** occupies: the design-preserving
 /// plan.
 ///
-/// `times` is the loader's own [`StreamTimes`] for the stream, `labels` the
-/// values of its label column (the `: time` column, or `window_stop`), and
-/// `cells` the loaded values, `None` for an `NA` hole. All three are parallel,
-/// as `resolve_and_load_obs_streams` builds them.
+/// `times` is the loader's own [`StreamTimes`] for the stream, `bound_rows`
+/// the loaded [`ObservedRow`]s (carrying each row's file position, label, and
+/// copied design values), and `cells` the loaded values (`None` for an `NA`
+/// hole). All three are parallel, as `resolve_and_load_obs_streams` builds
+/// them.
 ///
 /// `format` is how the bound file spelled its temporal cells, so the emitted
 /// one spells them the same way.
 ///
 /// Nothing here is re-derived: the periods are the ones the fit will score
-/// over, per-row window widths included, and a hole stays a row so the file
-/// reloads with the same holes it was drawn on.
+/// over, per-row window widths included, a hole stays a row so the file
+/// reloads with the same holes it was drawn on, and every design column cell
+/// is carried verbatim from the bound row.
 pub(crate) fn plan_bound_rows(
     obs: &ObservationModel,
     times: &StreamTimes,
-    labels: &[f64],
+    bound_rows: &[crate::fit::observed_rows::ObservedRow],
     cells: &[Option<ObsCell>],
     format: TemporalFormat,
 ) -> Result<EmitPlan, String> {
     let columns = temporal_columns(obs)?;
-    if times.len() != labels.len() || times.len() != cells.len() {
+    if times.len() != bound_rows.len() || times.len() != cells.len() {
         return Err(format!(
-            "observation stream '{}': the loader bound {} period(s), {} label(s) and \
+            "observation stream '{}': the loader bound {} period(s), {} row(s) and \
              {} cell(s) — they must be one per row",
-            obs.name, times.len(), labels.len(), cells.len()
+            obs.name, times.len(), bound_rows.len(), cells.len()
         ));
     }
     if times.temporal_kind() != obs.projection.temporal_kind() {
@@ -394,10 +427,12 @@ pub(crate) fn plan_bound_rows(
             obs.name, times.temporal_kind(), obs.projection.temporal_kind()
         ));
     }
+    let design_columns = sim::inference::multi_stream_obs::aux_refs_in_likelihood(&obs.likelihood);
     let closes = times.closes();
     let rows = (0..times.len())
         .map(|k| EmitRow {
-            label: labels[k],
+            position: bound_rows[k].position,
+            label: bound_rows[k].label,
             coverage: times.coverage(k),
             at: closes[k],
             // Whether the row's value is one the fit assimilated: a
@@ -406,9 +441,10 @@ pub(crate) fn plan_bound_rows(
                 Some(ObsCell::Scalar(_)) => true,
                 Some(ObsCell::HeldOut(_)) | None => false,
             },
+            design: bound_rows[k].design.clone(),
         })
         .collect();
-    Ok(EmitPlan { columns, format, scored: obs.scored.clone(), rows })
+    Ok(EmitPlan { columns, format, scored: obs.scored.clone(), design_columns, rows })
 }
 
 /// One stream's rows in a dataset about to be written, and the identities the
@@ -419,35 +455,58 @@ pub(crate) struct StreamPlan {
     pub name: String,
     pub source: String,
     pub plan: EmitPlan,
+    /// SHA-256 hex digest of the bound data file when built from bound data
+    /// (`design_from_bound_streams`), recorded in `design.json`. `None` for a
+    /// declared (unbound) design or projection-only plans.
+    pub bound_file_sha256: Option<String>,
+}
+
+/// SHA-256 hex digest of a bound data file for `design.json`.
+#[expect(clippy::disallowed_methods, reason = "hashes a bound observation data file for `simulate --design-from`'s `design.json` provenance sidecar; `--design-from` stores no result")]
+fn hash_bound_file(path: &str) -> Result<String, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("cannot read bound data file '{path}': {e}"))?;
+    Ok(crate::hashing::sha256_hex(&bytes))
 }
 
 /// The design a fit's bound data fixes: per stream, the rows the loader gives
-/// the fit, under the temporal representation that fit's own files used.
+/// the fit, under the temporal representation that fit's own files used, with
+/// every design column value copied from the bound rows and each bound file's
+/// SHA-256 recorded for `design.json`.
 ///
-/// `files` maps each stream's `source` to the data file bound to it — the
-/// `effective` map the caller already resolved. The files are re-read here for
-/// one thing only: whether their temporal cells were written as ISO dates, so
-/// the emitted file states the boundaries the way the modeller published them
-/// rather than as the day offsets they convert to. A model with no `origin`
-/// has no date to render through and stays numeric.
-///
-/// The streams are checked first ([`check_streams_round_trip`]), so
-/// `--design-from` refuses before it spends a forward simulation.
+/// The streams are checked first ([`check_bound_streams_round_trip`]), so
+/// `--design-from` refuses stratified streams or shared sources before it
+/// spends a forward simulation.
 pub(crate) fn design_from_bound_streams(
     streams: &[crate::fit::runner::ObsStream],
     files: &indexmap::IndexMap<String, String>,
     time_opts: &crate::caltime_load::TimeOpts<'_>,
 ) -> Result<Vec<StreamPlan>, String> {
     let irs: Vec<&ObservationModel> = streams.iter().map(|s| &s.obs_model_ir).collect();
-    check_streams_round_trip(&irs)?;
-    plans_for_bound_streams(streams, files, time_opts)
+    check_bound_streams_round_trip(&irs)?;
+    let mut plans = plans_for_bound_streams(streams, files, time_opts)?;
+    let mut cache: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for sp in &mut plans {
+        if let Some(path) = files.get(&sp.source) {
+            let digest = match cache.get(path) {
+                Some(d) => d.clone(),
+                None => {
+                    let d = hash_bound_file(path)?;
+                    cache.insert(path.clone(), d.clone());
+                    d
+                }
+            };
+            sp.bound_file_sha256 = Some(digest);
+        }
+    }
+    Ok(plans)
 }
 
 /// The per-stream row plans of a bound design, without the round-trip checks.
 /// [`design_from_bound_streams`] adds those checks for a dataset that is meant
 /// to be read back; [`write_projected_dataset`] writes projections, which are
-/// never bound back as data, so the refusals (a data column the writer cannot
-/// fill, a long-form stream, a shared source) do not apply to it.
+/// never bound back as data, so the refusals (a long-form stream, a shared
+/// source) do not apply to it.
 pub(crate) fn plans_for_bound_streams(
     streams: &[crate::fit::runner::ObsStream],
     files: &indexmap::IndexMap<String, String>,
@@ -456,12 +515,12 @@ pub(crate) fn plans_for_bound_streams(
     streams.iter()
         .map(|s| {
             let obs = &s.obs_model_ir;
-            let labels: Vec<f64> = s.data.iter().map(|o| o.time).collect();
             let format = bound_temporal_format(obs, &s.rows, files, time_opts);
             Ok(StreamPlan {
                 name: obs.name.clone(),
                 source: obs.source.clone(),
-                plan: plan_bound_rows(obs, &s.times, &labels, &s.cells, format)?,
+                plan: plan_bound_rows(obs, &s.times, &s.rows, &s.cells, format)?,
+                bound_file_sha256: None,
             })
         })
         .collect()
@@ -491,26 +550,36 @@ fn bound_temporal_format(
     }
 }
 
-/// Refuse, by name, a stream this writer cannot produce the loader's own file
-/// for. Every simulated dataset is meant to be read back — that round trip is
-/// what makes a recovery study a test of the model rather than of a
+/// Refuse, by name, a bound stream this writer cannot produce the loader's own
+/// file for. Every simulated dataset is meant to be read back — that round trip
+/// is what makes a recovery study a test of the model rather than of a
 /// transcription — so a shape that would not re-load is a stop, not an output.
 ///
-/// Three refusals:
+/// Two refusals (design columns are allowed on a bound design because the bound
+/// rows supply them):
 ///
-/// - a stream whose likelihood reads a data column
-///   ([`check_data_columns_supplied`]). The exception is the column
-///   [`model_denominator_column`] names: a ratio stream's `n`, which the model
-///   generates.
 /// - a stratified (long-form) stream. Its family's leaves share one `source`
 ///   and one long-form file with `: dim` columns; one file per leaf, with no
 ///   dim column, is a shape the loader would not route.
 /// - two streams sharing one `source`. The loader binds one file per source, so
 ///   two files under one key cannot both be bound — one stream's data would go
 ///   unread.
-fn check_streams_round_trip(streams: &[&ObservationModel]) -> Result<(), String> {
+fn check_bound_streams_round_trip(streams: &[&ObservationModel]) -> Result<(), String> {
+    check_round_trip_inner(streams, false)
+}
+
+fn check_declared_streams_round_trip(streams: &[&ObservationModel]) -> Result<(), String> {
+    check_round_trip_inner(streams, true)
+}
+
+fn check_round_trip_inner(
+    streams: &[&ObservationModel],
+    refuse_design: bool,
+) -> Result<(), String> {
     for obs in streams {
-        check_data_columns_supplied(obs, ColumnSupply::ModelDenominator)?;
+        if refuse_design {
+            refuse_design_columns(obs)?;
+        }
         if crate::pfilter::is_long_form_stream(obs) {
             return Err(format!(
                 "observation stream '{}' is stratified: it declares `: dim` column(s), so \
@@ -536,101 +605,48 @@ fn check_streams_round_trip(streams: &[&ObservationModel]) -> Result<(), String>
     Ok(())
 }
 
-/// Which of a likelihood's data columns an observation writer can fill when
-/// there is no data file to read them from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ColumnSupply {
-    /// None. The writer draws every stream from the model alone and hands the
-    /// sampler an empty aux slice: `simulate --obs` / `--obs-dir`, the store's
-    /// per-leaf `obs/` subtree, and a
-    /// generated quantity that reduces `observations.<stream>`.
-    Nothing,
-    /// The design-preserving emitter ([`simulate_dataset`]): it also writes a
-    /// ratio stream's `n` from the model's denominator flow
-    /// ([`model_denominator_column`]), and no other column.
-    ModelDenominator,
-}
-
-/// Refuse, by name, a stream whose likelihood reads a data column the writer
-/// cannot supply — a binomial denominator `n = tested`, a person-time offset.
-/// When the data is what is being generated there is no file to read such a
-/// column from, and the sampler resolves a missing column to 0: a synthetic
-/// file claiming zero positives out of zero tests, which is then scored as a
-/// real observation when it is fitted back. Every writer that draws
-/// observations calls this before it simulates, so the refusal reads the same
-/// wherever it fires.
-pub(crate) fn check_data_columns_supplied(
-    obs: &ObservationModel,
-    supply: ColumnSupply,
-) -> Result<(), String> {
+/// Refuse, by name, a stream whose likelihood reads a design column when no
+/// data file is bound (`simulate --obs` / `--obs-dir`, the store's per-leaf
+/// `obs/` subtree, `[synthetic]` in a fit config, and generated quantities over
+/// `observations.<stream>`).
+///
+/// Every unbound observation writer calls this before it simulates, so the
+/// refusal reads the same wherever it fires: camdl does not generate a design
+/// column.
+pub(crate) fn refuse_design_columns(obs: &ObservationModel) -> Result<(), String> {
     let aux = sim::inference::multi_stream_obs::aux_refs_in_likelihood(&obs.likelihood);
     if aux.is_empty() {
         return Ok(());
     }
-    let ratio_n = model_denominator_column(obs).is_some();
-    if supply == ColumnSupply::ModelDenominator && ratio_n {
-        return Ok(());
-    }
-    let fix = match (supply, ratio_n) {
-        (ColumnSupply::Nothing, true) => {
-            "Fix: this column is a `binomial` `n` over a ratio of flows — the one data \
-             column the model generates — and `camdl simulate --design-from <fit.toml>` \
-             (or a `[synthetic]` fit) writes it from the model. This writer draws every \
-             stream with no data columns at all."
-        }
-        (ColumnSupply::Nothing, false) => {
-            "Fix: generate this model's trajectory without synthetic observations (the \
-             trajectory does not depend on them). No simulate path draws a stream \
-             conditioned on a covariate that only the data supplies."
-        }
-        (ColumnSupply::ModelDenominator, _) => {
-            "Fix: leave this stream out of the design (bind only the streams whose \
-             likelihood reads the model alone). No simulate path draws a stream \
-             conditioned on a covariate that only the data supplies. (A `binomial` `n` \
-             over a ratio of flows is the one column the model does generate, and is \
-             written from it.)"
-        }
+    let cols = aux.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ");
+    let (noun, pronoun) = if aux.len() == 1 {
+        ("data column", "the column")
+    } else {
+        ("data columns", "the columns")
     };
     Err(format!(
-        "observation stream '{}': its likelihood reads the data column(s) {} — values a \
-         data file supplies and the model has no term to generate. A simulated dataset \
-         has no file to read them from, and writing 0 would assert an observation the \
-         run never made, which is then scored as real when the file is fitted \
-         back.\n  {fix}",
+        "observation stream '{}': its likelihood reads the {noun} {cols}, \
+         which the model has no term to generate.\n  \
+         Fix: pass `--design-from <fit.toml>` to simulate on the rows of a bound data \
+         file, which supplies {pronoun}.",
         obs.name,
-        aux.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", "),
     ))
 }
 
-/// The one data column the emitter can write from the model: a `binomial` /
-/// `beta_binomial` `n` that is exactly a declared column, on a stream whose
-/// projection is a ratio of flows, and which is the only column the likelihood
-/// reads. The ratio's denominator flow over the row is what `n` counts — the
-/// events that were classified — so the model generates it, unlike a survey's
-/// `tested`, which is surveillance effort the model has no term for. Returns the column's name and the denominator's
-/// transition names.
-pub(crate) fn model_denominator_column(obs: &ObservationModel) -> Option<(String, Vec<String>)> {
-    use ir::expr::Expr;
-    use ir::observation::{Likelihood, Projection};
-    let Projection::FlowRatio { denominator, .. } = &obs.projection else { return None };
-    let n = match &obs.likelihood {
-        Likelihood::Binomial(b) => &b.n,
-        Likelihood::BetaBinomial(bb) => &bb.n,
-        _ => return None,
-    };
-    let Expr::ObsColumnRef(w) = n else { return None };
-    let col = w.obs_column_ref.clone();
-    if sim::inference::multi_stream_obs::aux_refs_in_likelihood(&obs.likelihood) != vec![col.clone()] {
-        return None;
-    }
-    Some((col, denominator.clone()))
+/// Position of a dataset inside a multi-draw batch (`--draws`), so a failure on
+/// draw `k` can name the draw and report which earlier `ds_NN` directories were
+/// written. `None` for a single-point dataset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DrawContext {
+    /// 1-based draw index (`1..=total`).
+    pub draw: usize,
 }
 
 /// Where a simulated dataset's rows come from.
 pub(crate) enum ObservationDesign<'a> {
     /// The rows a fit's bound data occupies, from [`design_from_bound_streams`]
-    /// — every observed label, each row's own period, every `NA` hole, exactly
-    /// as the loader bound them.
+    /// — every observed label, each row's own period, every `NA` hole, and
+    /// every copied design column value, exactly as the loader bound them.
     Bound(&'a [StreamPlan]),
     /// The rows the model's own `emit_schedule` declares — the design for a run
     /// with no data bound. Planned after the run, because the first window
@@ -648,6 +664,137 @@ pub(crate) struct StreamFile {
     pub path: PathBuf,
 }
 
+/// Format the error when an observed row has an undefined observation kernel.
+/// Names the draw (when part of a multi-draw batch), stream, 1-based row
+/// position and period, design values, projected value (with denominator flow
+/// for a `FlowRatio`), and which `ds_NN` directories were written vs skipped.
+#[allow(clippy::too_many_arguments)]
+fn format_undefined_draw_error(
+    draw_ctx: Option<DrawContext>,
+    obs: &ObservationModel,
+    plan: &EmitPlan,
+    row: &EmitRow,
+    proj: f64,
+    undef: &sim::inference::obs_model::SampleUndefined,
+    traj: &sim::Trajectory,
+    model: &ir::Model,
+) -> String {
+    let draw_prefix = match draw_ctx {
+        Some(ctx) => {
+            let ds = crate::fit::config_v2::format_dataset_dir(ctx.draw);
+            format!("draw {} ({ds}), ", ctx.draw)
+        }
+        None => String::new(),
+    };
+    let cell_str = |t: f64| plan.format.cell(t).unwrap_or_else(|_| format_design_value(t));
+    let period = match row.coverage {
+        Coverage::Interval { start, stop } => format!("[{}, {})", cell_str(start), cell_str(stop)),
+        Coverage::Instant | Coverage::Unrecorded => format!("at {}", cell_str(row.label)),
+    };
+    let design_desc = if plan.design_columns.is_empty() {
+        String::new()
+    } else {
+        let parts: Vec<String> = plan.design_columns.iter().map(|col| {
+            match row.design.iter().find(|(k, _)| k == col) {
+                Some((_, v)) => format!("{col} = {}", format_design_value(*v)),
+                None => format!("{col} = NA"),
+            }
+        }).collect();
+        format!(" and the row has {}", parts.join(", "))
+    };
+    let reason = match (&obs.projection, proj.is_nan()) {
+        (ir::observation::Projection::FlowRatio { denominator, .. }, true) => {
+            let indices = crate::flow_indices_of(model, denominator);
+            let den_str = crate::incidence_over_rows(
+                traj, &obs.name, &indices, &[(row.at, row.coverage)],
+            )
+            .ok()
+            .and_then(|v| v.first().copied())
+            .map(format_design_value)
+            .unwrap_or_else(|| "0".to_string());
+            format!("the projected share is undefined (denominator flow {den_str})")
+        }
+        (_, true) => format!("the projected value is undefined (NaN; {undef})"),
+        _ => format!("{undef} (projected = {proj})"),
+    };
+    let batch_note = match draw_ctx {
+        Some(ctx) => {
+            let ds = crate::fit::config_v2::format_dataset_dir(ctx.draw);
+            if ctx.draw == 1 {
+                format!(" {ds} was not written.")
+            } else if ctx.draw == 2 {
+                let first = crate::fit::config_v2::format_dataset_dir(1);
+                format!(" {first} was written; {ds} was not.")
+            } else {
+                let first = crate::fit::config_v2::format_dataset_dir(1);
+                let prev = crate::fit::config_v2::format_dataset_dir(ctx.draw - 1);
+                format!(" {first} to {prev} were written; {ds} was not.")
+            }
+        }
+        None => String::new(),
+    };
+    format!(
+        "{draw_prefix}stream '{}', row {} {period}: {reason}{design_desc}.\n  \
+         The fit's likelihood is undefined at this point too.{batch_note}",
+        obs.name,
+        row.position + 1,
+    )
+}
+
+#[derive(serde::Serialize)]
+struct DesignManifest {
+    schema: &'static str,
+    conditioning: &'static str,
+    streams: indexmap::IndexMap<String, StreamDesignManifest>,
+}
+
+#[derive(serde::Serialize)]
+struct StreamDesignManifest {
+    bound_file_sha256: String,
+    copied: Vec<String>,
+    drawn: Vec<String>,
+    rows: DesignRowCounts,
+}
+
+#[derive(serde::Serialize)]
+struct DesignRowCounts {
+    observed: usize,
+    holes: usize,
+}
+
+fn write_design_manifest(out_dir: &Path, plans: &[StreamPlan]) -> Result<(), String> {
+    let mut streams = indexmap::IndexMap::with_capacity(plans.len());
+    for sp in plans {
+        let mut copied: Vec<String> = match &sp.plan.columns {
+            TemporalColumns::Time(t) => vec![t.clone()],
+            TemporalColumns::Window { start, stop } => vec![start.clone(), stop.clone()],
+        };
+        copied.extend(sp.plan.design_columns.iter().cloned());
+        let observed = sp.plan.rows.iter().filter(|r| r.observed).count();
+        let holes = sp.plan.rows.len() - observed;
+        streams.insert(
+            sp.name.clone(),
+            StreamDesignManifest {
+                bound_file_sha256: sp.bound_file_sha256.clone().unwrap_or_default(),
+                copied,
+                drawn: vec![sp.plan.scored.clone()],
+                rows: DesignRowCounts { observed, holes },
+            },
+        );
+    }
+    let manifest = DesignManifest {
+        schema: "camdl.simulated_design/v1",
+        conditioning: "fixed_design",
+        streams,
+    };
+    let mut json = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| format!("cannot serialize design.json: {e}"))?;
+    json.push('\n');
+    let path = out_dir.join("design.json");
+    std::fs::write(&path, json)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
 /// Simulate one dataset and write it as the files the loader reads: one per
 /// stream, under the stream's declared column names, into `out_dir`.
 ///
@@ -657,13 +804,15 @@ pub(crate) struct StreamFile {
 /// decorrelation constant every emitter shares, so the same nominal seed
 /// produces the same observation bytes whichever verb asked for them.
 ///
-/// Every stream is projected before any file is created: a projection that
-/// cannot be read off the trajectory (a period boundary that is not a recorded
-/// output time) then leaves no partial dataset behind.
+/// Every stream is projected and sampled before `out_dir` or any file is
+/// created: a projection or undefined observation kernel that fails leaves no
+/// partial dataset behind. For a bound design (`--design-from`), `design.json`
+/// is written beside the stream files.
 pub(crate) fn simulate_dataset(
     run: &crate::util::SimRun,
     design: ObservationDesign<'_>,
     out_dir: &Path,
+    draw_ctx: Option<DrawContext>,
 ) -> Result<Vec<StreamFile>, String> {
     let (traj, model) = crate::util::run_simulation(run)?;
     if model.observations.is_empty() {
@@ -671,6 +820,7 @@ pub(crate) fn simulate_dataset(
              requires at least one observation stream in the .camdl file".to_string());
     }
 
+    let is_bound = matches!(design, ObservationDesign::Bound(_));
     let plans: Vec<StreamPlan> = match design {
         ObservationDesign::Bound(plans) => plans.to_vec(),
         ObservationDesign::Declared { emit } => {
@@ -681,9 +831,10 @@ pub(crate) fn simulate_dataset(
             if let Some(e) = emit {
                 e.validate(&model.observations)?;
             }
-            // A bound design was checked when it was built, before this run;
-            // a declared one is checked here, still before anything is written.
-            check_streams_round_trip(&model.observations.iter().collect::<Vec<_>>())?;
+            // An unbound declared design has no file to copy design columns
+            // from: check every stream in declaration order for design columns
+            // or stratification, then for shared sources.
+            check_declared_streams_round_trip(&model.observations.iter().collect::<Vec<_>>())?;
             let run_start = crate::run_start_of(&traj, &model);
             model.observations.iter()
                 .map(|obs| {
@@ -697,6 +848,7 @@ pub(crate) fn simulate_dataset(
                         name: obs.name.clone(),
                         source: obs.source.clone(),
                         plan,
+                        bound_file_sha256: None,
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?
@@ -711,31 +863,12 @@ pub(crate) fn simulate_dataset(
              simulated does not declare"))
     };
 
-    // Project every stream before creating any file, so a failure leaves no
-    // partial dataset behind.
+    // Project every stream before sampling or creating any file.
     let mut projected: Vec<Vec<f64>> = Vec::with_capacity(plans.len());
-    // The rows' model denominators, for a ratio stream whose likelihood `n` is
-    // a data column: the denominator flow over each row,
-    // rounded to the count it is, written under the declared column and handed
-    // to the sampler as that row's aux. `None` for every other stream.
-    let mut denominators: Vec<Option<(String, Vec<f64>)>> = Vec::with_capacity(plans.len());
     for sp in &plans {
         let obs = declaration(&sp.name)?;
         projected.push(crate::project_coverages(&traj, obs, &model, &sp.plan.scored(), run.eval)?);
-        denominators.push(match model_denominator_column(obs) {
-            Some((col, flows)) => {
-                let indices = crate::flow_indices_of(&model, &flows);
-                let n = crate::incidence_over_rows(
-                    &traj, &obs.name, &indices, &sp.plan.scored(),
-                )?;
-                Some((col, n.into_iter().map(f64::round).collect()))
-            }
-            None => None,
-        });
     }
-
-    std::fs::create_dir_all(out_dir)
-        .map_err(|e| format!("cannot create {}: {}", out_dir.display(), e))?;
 
     let compiled = Arc::new(
         CompiledModel::new(model.clone()).map_err(|e| format!("compile error: {:?}", e))?
@@ -746,31 +879,54 @@ pub(crate) fn simulate_dataset(
     // order every other emitter uses, so a shared seed means shared bytes.
     let mut obs_rng = StatefulRng::new(run.seed ^ crate::util::SEED_MIX_OBS);
 
-    let mut written = Vec::with_capacity(plans.len());
-    for ((sp, projected), denominator) in plans.iter().zip(projected).zip(denominators) {
+    // Sample every stream and render its bytes in memory BEFORE creating
+    // `out_dir`, so an undefined draw on any stream leaves no partial directory
+    // on disk.
+    let mut rendered: Vec<(String, PathBuf, Vec<u8>)> = Vec::with_capacity(plans.len());
+    for (sp, projected) in plans.iter().zip(projected) {
         let obs = declaration(&sp.name)?;
-        let sampler = sim::inference::obs_model::compile_obs_sample_pf(
+        let sampler = sim::inference::obs_model::compile_obs_try_sample_pf(
             obs, compiled.clone(), &params,
         ).map_err(|e| e.to_string())?;
         // The compartment state where the row is scored, so likelihood argument
-        // expressions (`p = projected / N`) resolve. The aux slice is the row's
-        // model denominator for a ratio stream and empty otherwise — a stream
-        // needing any other data column was refused above. A row
-        // whose denominator is 0 projects NaN and draws 0 of 0, which scores 0
-        // when fitted back.
-        let values: Vec<f64> = sp.plan.rows.iter().enumerate()
-            .map(|(ti, row)| {
-                let snap = crate::snap_at(&traj, row.at);
-                let aux: Vec<(String, f64)> = denominator.as_ref()
-                    .map(|(col, n)| vec![(col.clone(), n[ti])])
-                    .unwrap_or_default();
-                sampler(projected[ti], row.at, &snap.int_state.counts, &aux, &mut obs_rng)
-            })
-            .collect();
+        // expressions (`p = projected / N`) resolve. Each observed row receives
+        // its bound design values by name (`row.design`). A hole row
+        // (`!row.observed`) is written as `NA` without drawing, so an undefined
+        // projection or missing design column on a hole never aborts the run.
+        let mut values: Vec<f64> = Vec::with_capacity(sp.plan.rows.len());
+        for (ti, row) in sp.plan.rows.iter().enumerate() {
+            if !row.observed {
+                values.push(f64::NAN);
+                continue;
+            }
+            let snap = crate::snap_at(&traj, row.at);
+            let draw = sampler(
+                projected[ti], row.at, &snap.int_state.counts, &row.design, &mut obs_rng,
+            ).map_err(|undef| {
+                format_undefined_draw_error(
+                    draw_ctx, obs, &sp.plan, row, projected[ti], &undef, &traj, &model,
+                )
+            })?;
+            values.push(draw);
+        }
         let path = out_dir.join(format!("{}.tsv", sp.name));
-        let extra: Vec<(String, Vec<f64>)> = denominator.into_iter().collect();
-        write_stream_file(&path, &sp.plan, &values, &extra)?;
-        written.push(StreamFile { source: sp.source.clone(), path });
+        let bytes = stream_columns_bytes(
+            &path, &sp.plan, &sp.plan.scored, &values, RowValues::Observed,
+        )?;
+        rendered.push((sp.source.clone(), path, bytes));
+    }
+
+    std::fs::create_dir_all(out_dir)
+        .map_err(|e| format!("cannot create {}: {}", out_dir.display(), e))?;
+
+    let mut written = Vec::with_capacity(rendered.len());
+    for (source, path, bytes) in rendered {
+        std::fs::write(&path, bytes)
+            .map_err(|e| format!("cannot write {}: {}", path.display(), e))?;
+        written.push(StreamFile { source, path });
+    }
+    if is_bound {
+        write_design_manifest(out_dir, &plans)?;
     }
     Ok(written)
 }
@@ -806,54 +962,37 @@ pub(crate) fn write_projected_dataset(
     let mut written = Vec::with_capacity(plans.len());
     for (sp, values) in plans.iter().zip(projected) {
         let path = out_dir.join(format!("{}.tsv", sp.name));
-        write_stream_columns(&path, &sp.plan, "projected", &values, &[], RowValues::Projected)?;
+        write_stream_columns(&path, &sp.plan, "projected", &values, RowValues::Projected)?;
         written.push(path);
     }
     Ok(written)
 }
 
-/// Write one stream's file: the declared temporal column(s), then the scored
-/// column, then any `extra` columns, one line per planned row.
-///
-/// `values` is parallel to `plan.rows`. A row the plan marks unobserved is
-/// written under the loader's hole token `NA`, keeping its period — the row
-/// carries the reset the fit's accumulator needs even though it carries no
-/// likelihood term. Each `extra` column is a declared data column the model
-/// generated (a ratio stream's denominator, [`model_denominator_column`]),
-/// parallel to the rows and written on hole rows too — the denominator is a
-/// model quantity the row has whether or not its count was observed.
-pub(crate) fn write_stream_file(
-    path: &Path,
-    plan: &EmitPlan,
-    values: &[f64],
-    extra: &[(String, Vec<f64>)],
-) -> Result<(), String> {
-    write_stream_columns(path, plan, &plan.scored, values, extra, RowValues::Observed)
-}
-
 /// How [`write_stream_columns`] writes a row's value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RowValues {
-    /// A drawn observation: [`format_obs_value`], and `NA` on a row the plan
-    /// marks unobserved, so the file re-loads with the design's holes.
+    /// A drawn observation: [`format_obs_value`], `NA` on a row the plan marks
+    /// unobserved, and any design columns copied from each row's `design` (with
+    /// `NA` when a column's cell is absent).
     Observed,
     /// A projection: the value on every row (a hole in the data still has a
     /// projection) at full round-trip precision, because a projection is read
-    /// as a number, often differenced, never as a count.
+    /// as a number, often differenced, never as a count. Design columns are not
+    /// written: a projection file carries only the temporal column(s) and
+    /// `projected`.
     Projected,
 }
 
-/// [`write_stream_file`] with the scored column's header and the value format
+/// Write one stream's file with the scored column's header and value format
 /// chosen by the caller.
 pub(crate) fn write_stream_columns(
     path: &Path,
     plan: &EmitPlan,
     scored: &str,
     values: &[f64],
-    extra: &[(String, Vec<f64>)],
     mode: RowValues,
 ) -> Result<(), String> {
-    let bytes = stream_columns_bytes(path, plan, scored, values, extra, mode)?;
+    let bytes = stream_columns_bytes(path, plan, scored, values, mode)?;
     std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {}", path.display(), e))
 }
 
@@ -864,7 +1003,6 @@ pub(crate) fn stream_columns_bytes(
     plan: &EmitPlan,
     scored: &str,
     values: &[f64],
-    extra: &[(String, Vec<f64>)],
     mode: RowValues,
 ) -> Result<Vec<u8>, String> {
     use std::io::Write;
@@ -874,14 +1012,7 @@ pub(crate) fn stream_columns_bytes(
             path.display(), plan.rows.len(), values.len()
         ));
     }
-    for (name, column) in extra {
-        if column.len() != plan.rows.len() {
-            return Err(format!(
-                "{}: {} planned row(s) but {} value(s) for column `{name}`",
-                path.display(), plan.rows.len(), column.len()
-            ));
-        }
-    }
+    let write_design = mode == RowValues::Observed && !plan.design_columns.is_empty();
     let mut out: Vec<u8> = Vec::new();
     let io = |e: std::io::Error| format!("{}: {}", path.display(), e);
     match &plan.columns {
@@ -890,11 +1021,13 @@ pub(crate) fn stream_columns_bytes(
             write!(out, "{start}\t{stop}\t{scored}").map_err(io)?
         }
     }
-    for (name, _) in extra {
-        write!(out, "\t{name}").map_err(io)?;
+    if write_design {
+        for name in &plan.design_columns {
+            write!(out, "\t{name}").map_err(io)?;
+        }
     }
     writeln!(out).map_err(io)?;
-    for (ri, (row, &value)) in plan.rows.iter().zip(values).enumerate() {
+    for (row, &value) in plan.rows.iter().zip(values) {
         let cell = |t: f64| plan.format.cell(t)
             .map_err(|e| format!("{}: {e}", path.display()));
         match (&plan.columns, row.coverage) {
@@ -908,12 +1041,28 @@ pub(crate) fn stream_columns_bytes(
             (RowValues::Observed, false) => write!(out, "\tNA").map_err(io)?,
             (RowValues::Projected, _) => write!(out, "\t{value}").map_err(io)?,
         }
-        for (_, column) in extra {
-            write!(out, "\t{}", format_obs_value(column[ri])).map_err(io)?;
+        if write_design {
+            for col in &plan.design_columns {
+                match row.design.iter().find(|(k, _)| k == col) {
+                    Some((_, v)) => write!(out, "\t{}", format_design_value(*v)).map_err(io)?,
+                    None => write!(out, "\tNA").map_err(io)?,
+                }
+            }
         }
         writeln!(out).map_err(io)?;
     }
     Ok(out)
+}
+
+/// A copied design value as the file spells it: an integral value as an integer
+/// (normalizing `-0.0` to `0`), and any non-integer value at full round-trip
+/// `f64` precision so continuous offsets are preserved verbatim.
+pub(crate) fn format_design_value(v: f64) -> String {
+    if v == v.round() && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
 }
 
 /// A drawn observation as the file spells it: an integral value as an integer,
@@ -1236,7 +1385,7 @@ mod tests {
 
         let out = tmp.path().join("synth");
         let design = design_of(&run, &data, &bound).unwrap();
-        let written = simulate_dataset(&run, ObservationDesign::Bound(&design), &out).unwrap();
+        let written = simulate_dataset(&run, ObservationDesign::Bound(&design), &out, None).unwrap();
         assert_eq!(written.len(), 1);
         assert_eq!(written[0].source, "cases");
 
@@ -1303,61 +1452,57 @@ mod tests {
         assert_eq!(got.len(), 5, "the hole row (5, 6] is written with its value, not NA");
     }
 
-    /// Proposal 2026-09-09: the one data column the model generates. A
-    /// `binomial` `n` that is a declared column, over a ratio of flows, and the
-    /// only column the likelihood reads, is the ratio's denominator; anything
-    /// else that reads a data column stays a gh#829 refusal.
+    /// Proposal 2026-12-23, test 5: which columns are design columns is a
+    /// function of the likelihood alone — the projection has no part in it.
+    /// The same likelihood over a `FlowRatio` projection and over a
+    /// `CumulativeFlow` projection reports the same design columns, is refused
+    /// identically by unbound writers, and is accepted identically by a bound
+    /// design (`--design-from`).
     #[test]
-    fn the_model_denominator_is_a_binomial_n_over_a_ratio_of_flows_and_nothing_else() {
-        use ir::expr::{BinOp, Expr, ProjectedExpr};
+    fn design_columns_depend_on_likelihood_alone_not_projection() {
+        use ir::expr::{Expr, ProjectedExpr};
         use ir::observation::BinomialLikelihood;
-        let ratio = || Projection::FlowRatio {
+        let ratio = Projection::FlowRatio {
             numerator: vec!["die_comm".into()],
             denominator: vec!["die_comm".into(), "die_fac".into()],
         };
-        let projected = || Expr::Projected(ProjectedExpr { projected: () });
+        let projected = Expr::Projected(ProjectedExpr { projected: () });
         let mut cols = time_cols();
-        cols.push(ObsColumn { name: "n_deaths".into(), role: ColumnRole::Value(ir::parameter::ParamKind::Count) });
-        let with = |projection: Projection, likelihood: Likelihood| {
-            let mut s = stream(projection, Some(Covers::Until { offset: 0.0, span: 7.0 }), cols.clone());
-            s.likelihood = likelihood;
-            s
-        };
-        let binomial_n = || Likelihood::Binomial(BinomialLikelihood {
-            n: Expr::obs_column_ref("n_deaths"),
-            p: ir::Diffable::new(projected()),
+        cols.push(ObsColumn {
+            name: "n_trials".into(),
+            role: ColumnRole::Value(ir::parameter::ParamKind::Count),
         });
-        assert_eq!(
-            model_denominator_column(&with(ratio(), binomial_n())),
-            Some(("n_deaths".to_string(), vec!["die_comm".to_string(), "die_fac".to_string()])),
-            "a ratio's binomial n is the model's denominator"
-        );
-        assert_eq!(
-            model_denominator_column(&with(incidence(), binomial_n())),
-            None,
-            "a count stream's n is surveillance effort, not a model quantity"
-        );
-        // The likelihood reads a second data column through `p`: not writable.
-        let n_and_effort = Likelihood::Binomial(BinomialLikelihood {
-            n: Expr::obs_column_ref("n_deaths"),
-            p: ir::Diffable::new(Expr::bin_op(BinOp::Mul, projected(), Expr::obs_column_ref("effort"))),
+        let lik = Likelihood::Binomial(BinomialLikelihood {
+            n: Expr::obs_column_ref("n_trials"),
+            p: ir::Diffable::new(projected),
         });
-        assert_eq!(model_denominator_column(&with(ratio(), n_and_effort)), None);
-        // `n` that is an expression over the column, not the column: not the
-        // declared column's value, so not written.
-        let n_expr = Likelihood::Binomial(BinomialLikelihood {
-            n: Expr::bin_op(BinOp::Mul, Expr::obs_column_ref("n_deaths"), Expr::const_(2.0)),
-            p: ir::Diffable::new(projected()),
-        });
-        assert_eq!(model_denominator_column(&with(ratio(), n_expr)), None);
+        let mut over_ratio = stream(ratio, Some(Covers::Until { offset: 0.0, span: 7.0 }), cols.clone());
+        over_ratio.likelihood = lik.clone();
+        let mut over_inc = stream(incidence(), Some(Covers::Until { offset: 0.0, span: 7.0 }), cols);
+        over_inc.likelihood = lik;
+
+        let cols_ratio = sim::inference::multi_stream_obs::aux_refs_in_likelihood(&over_ratio.likelihood);
+        let cols_inc = sim::inference::multi_stream_obs::aux_refs_in_likelihood(&over_inc.likelihood);
+        assert_eq!(cols_ratio, vec!["n_trials".to_string()]);
+        assert_eq!(cols_ratio, cols_inc);
+
+        // Both are accepted by a bound design (round-trip check).
+        assert!(check_bound_streams_round_trip(&[&over_ratio]).is_ok());
+        assert!(check_bound_streams_round_trip(&[&over_inc]).is_ok());
+
+        // Both are refused identically when no data are bound.
+        let err_ratio = refuse_design_columns(&over_ratio).unwrap_err();
+        let err_inc = refuse_design_columns(&over_inc).unwrap_err();
+        assert_eq!(err_ratio, err_inc);
+        assert!(err_ratio.contains("'cases'") && err_ratio.contains("`n_trials`"), "{err_ratio}");
+        assert!(err_ratio.contains("--design-from <fit.toml>"), "{err_ratio}");
     }
 
-    /// gh#829. A stream whose likelihood reads a data column has no source for
-    /// that column when the data is what is being generated. Writing 0 would
-    /// assert an observation the run never made, so the design refuses the
-    /// stream by name and names the column.
+    /// Proposal 2026-12-23: under a bound design (`--design-from`), a covariate
+    /// stream copies its design column verbatim from the bound data and writes
+    /// `design.json`, while an unbound declared design refuses it by name.
     #[test]
-    fn a_covariate_stream_is_refused_by_name_rather_than_written_as_zeros() {
+    fn a_covariate_stream_copies_design_under_bound_and_is_refused_unbound() {
         let tmp = tempdir("covariate");
         // The fixture's negative-binomial mean `rho * projected` becomes
         // `tested * projected`, reading a declared data column.
@@ -1375,10 +1520,23 @@ mod tests {
 
         let run = fixture_run(&ir, 7);
         let bound = bind(&run, &data);
-        let err = design_of(&run, &data, &bound)
-            .expect_err("a covariate stream must be refused, not written as zeros");
-        assert!(err.contains("'cases'") && err.contains("`tested`"),
-            "the refusal names the stream, and the column: {err}");
+        let design = design_of(&run, &data, &bound).expect("bound design accepts design columns");
+        assert_eq!(design[0].plan.design_columns, vec!["tested".to_string()]);
+
+        let out = tmp.path().join("synth");
+        let written = simulate_dataset(&run, ObservationDesign::Bound(&design), &out, None).unwrap();
+        let text = std::fs::read_to_string(&written[0].path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "time\tcases\ttested");
+        assert!(lines[1].ends_with("\t100"), "row 1 tested copied: {}", lines[1]);
+        assert!(lines[2].ends_with("\t120"), "row 2 tested copied: {}", lines[2]);
+
+        // Unbound declared design refuses the stream by name.
+        let err = simulate_dataset(
+            &run, ObservationDesign::Declared { emit: None }, &tmp.path().join("decl"), None,
+        ).unwrap_err();
+        assert!(err.contains("'cases'") && err.contains("`tested`"), "{err}");
+        assert!(err.contains("--design-from <fit.toml>"), "{err}");
     }
 
     // ── The window fraction against the instant ratio (proposal 2026-09-09) ──

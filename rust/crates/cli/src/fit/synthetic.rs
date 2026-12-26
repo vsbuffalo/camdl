@@ -106,7 +106,8 @@ pub fn generate_synthetic_datasets(
     for (i, run) in runs.iter().enumerate() {
         let idx = i + 1;
         let dir = data_dir.join(format!("{}{tag}", format_dataset_dir(idx)));
-        let written = simulate_dataset(run, ObservationDesign::Declared { emit }, &dir)?;
+        let draw_ctx = (runs.len() > 1).then_some(crate::obs_emit::DrawContext { draw: idx });
+        let written = simulate_dataset(run, ObservationDesign::Declared { emit }, &dir, draw_ctx)?;
         let files: IndexMap<String, PathBuf> =
             written.into_iter().map(|f| (f.source, f.path)).collect();
         out.push(SyntheticDataset { idx, files });

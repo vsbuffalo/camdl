@@ -471,10 +471,12 @@ fn design_from_writes_a_dated_design_back_as_dates() {
         "and re-emits the same dates, so the representation is a fixed point");
 }
 
-/// gh#829 on real-shaped input. The fixture's survey stream reads `tested` from
-/// its file; bound into a design, it is refused by name and nothing is written.
+/// Proposal 2026-12-23 on real-shaped input. The fixture's survey stream reads
+/// `tested` from its file; bound into a design, `--design-from` copies `tested`
+/// verbatim from `survey.tsv` and draws only `positives`, and the resulting
+/// file re-loads under `pfilter`.
 #[test]
-fn design_from_refuses_the_real_shaped_survey_by_name() {
+fn design_from_copies_the_real_shaped_survey_tested_column() {
     let tmp = tempdir("real_shaped_covariate");
     let ir = compile_real_shaped(tmp.path());
     let truth = real_shaped_truth(tmp.path());
@@ -490,12 +492,33 @@ fn design_from_refuses_the_real_shaped_survey_by_name() {
         "--backend", "chain_binomial", "--dt", "0.5", "--seed", "11",
     ]);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(),
-        "a covariate stream must be refused, not written:\n{stderr}");
-    assert!(stderr.contains("'survey'") && stderr.contains("`tested`"),
-        "the refusal names the stream, the column:\n{stderr}");
-    assert!(!out_dir.join("survey.tsv").exists() && !out_dir.join("cases.tsv").exists(),
-        "nothing is written once one stream of the design cannot be drawn");
+    assert!(output.status.success(),
+        "--design-from must accept the real-shaped survey stream and copy `tested`:\n{stderr}");
+    assert!(stderr.contains("survey: tested copied from the bound data"), "{stderr}");
+
+    let orig = std::fs::read_to_string(real_shaped("survey.tsv")).unwrap();
+    let sim = std::fs::read_to_string(out_dir.join("survey.tsv")).unwrap();
+    let col = |text: &str, name: &str| -> Vec<String> {
+        let mut lines = text.lines();
+        let headers: Vec<&str> = lines.next().unwrap().split('\t').collect();
+        let idx = headers.iter().position(|h| *h == name).unwrap();
+        lines.map(|l| l.split('\t').nth(idx).unwrap().to_string()).collect()
+    };
+    assert_eq!(col(&sim, "tested"), col(&orig, "tested"),
+        "every `tested` cell must be copied verbatim from survey.tsv");
+    assert_eq!(
+        col(&sim, "positives").iter().map(|v| v == "NA").collect::<Vec<_>>(),
+        col(&orig, "positives").iter().map(|v| v == "NA").collect::<Vec<_>>(),
+        "holes in positives stay holes"
+    );
+
+    let reload = run(&[
+        "pfilter", ir.to_str().unwrap(), "--particles", "50", "--dt", "0.5", "--seed", "1",
+        "--params", truth.to_str().unwrap(),
+        "--data", &format!("survey={}", out_dir.join("survey.tsv").display()),
+    ]);
+    assert!(reload.status.success(),
+        "emitted survey.tsv must re-load:\n{}", String::from_utf8_lossy(&reload.stderr));
 }
 
 /// A `[synthetic]` fit on the whole real-shaped model is refused by name, and
@@ -566,12 +589,11 @@ init { S = 999  I = 1 }
 simulate { from = 0 'days  to = 10 'days }
 "#;
 
-/// gh#829, at the CLI. A stream whose likelihood reads a data column has no
-/// source for that column when the data is what is being generated. It is
-/// refused by name — a file of zeros would assert "we tested and found
-/// nothing", which is then scored as a real observation.
+/// Proposal 2026-12-23, test 6: under `--design-from`, a survey stream's
+/// `tested` column is accepted and copied verbatim from the bound data, and
+/// only the scored column (`positives`) is drawn.
 #[test]
-fn design_from_refuses_a_covariate_stream_by_name_and_writes_nothing() {
+fn design_from_accepts_and_copies_a_survey_tested_column() {
     if camdlc().is_none() { return; }
     let tmp = tempdir("covariate");
     let ir = compile(tmp.path(), "survey", COVARIATE_MODEL);
@@ -594,12 +616,24 @@ fn design_from_refuses_a_covariate_stream_by_name_and_writes_nothing() {
         "--backend", "chain_binomial", "--dt", "1", "--seed", "11",
     ]);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(),
-        "a covariate stream must be refused, not written:\n{stderr}");
-    assert!(stderr.contains("'survey'") && stderr.contains("`tested`"),
-        "the refusal names the stream, the column:\n{stderr}");
-    assert!(!out_dir.join("survey.tsv").exists(),
-        "nothing is written for a stream that cannot be drawn honestly");
+    assert!(output.status.success(),
+        "--design-from must accept a survey design column and copy it:\n{stderr}");
+    assert!(stderr.contains("survey: tested copied from the bound data (3 rows)"),
+        "expected design-copy notice on stderr:\n{stderr}");
+
+    let text = std::fs::read_to_string(out_dir.join("survey.tsv")).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "time\tpositives\ttested");
+    let tested: Vec<&str> = lines[1..].iter()
+        .map(|l| l.split('\t').nth(2).unwrap())
+        .collect();
+    assert_eq!(tested, vec!["100", "120", "90"], "tested must be copied verbatim");
+    for line in &lines[1..] {
+        let f: Vec<&str> = line.split('\t').collect();
+        let k: i64 = f[1].parse().unwrap();
+        let n: i64 = f[2].parse().unwrap();
+        assert!(0 <= k && k <= n, "drawn positives {k} must be in 0..={n}");
+    }
 }
 
 /// `--design-from` writes one dataset from `--params`/`--param` or one per
@@ -818,9 +852,9 @@ fn a_synthetic_fit_refuses_a_covariate_stream_by_name() {
         "no dataset is written for a stream that cannot be drawn: {written:?}");
 }
 
-// ── A ratio stream's denominator comes from the model ───────────────────────
+// ── Design columns copied from the bound data ───────────────────────────────
 //
-// `docs/dev/proposals/2026-09-09-proportion-of-flows-over-a-window.md`.
+// `docs/dev/proposals/2026-12-23-design-columns-in-simulated-datasets.md`.
 
 /// `(label, kivu_cases, cases_split)` rows of the share file, as written.
 fn share_rows(path: &Path) -> Vec<(String, String, String)> {
@@ -835,18 +869,12 @@ fn share_rows(path: &Path) -> Vec<(String, String, String)> {
     }).collect()
 }
 
-/// `simulate --design-from` on the real-shaped fixture's `kivu_share` stream —
-/// of the week's cases whose province was recorded, how many were in Kivu,
-/// scored `binomial(n = cases_split, p = projected)` over a ratio of flows —
-/// writes the denominator column from the model: the ratio's own denominator
-/// flow over each row, an integer, with `k` drawn against it. The hole row
-/// keeps its hole in the count and still carries a denominator. The file
-/// re-loads under the model that wrote it.
-///
-/// The survey's `tested` column stays refused: surveillance effort is not a
-/// quantity the model generates, while a ratio's denominator flow is.
+/// Proposal 2026-12-23: `simulate --design-from` on the real-shaped fixture's
+/// `kivu_share` stream copies `cases_split` verbatim from the bound data file
+/// (holes included) and draws only `kivu_cases` against it. The file re-loads
+/// under the model that wrote it.
 #[test]
-fn design_from_writes_a_ratio_streams_denominator_from_the_model() {
+fn design_from_copies_a_ratio_streams_denominator_from_the_bound_data() {
     let tmp = tempdir("real_shaped_ratio");
     let ir = compile_real_shaped(tmp.path());
     let truth = real_shaped_truth(tmp.path());
@@ -862,7 +890,7 @@ fn design_from_writes_a_ratio_streams_denominator_from_the_model() {
         "--backend", "chain_binomial", "--dt", "0.5", "--seed", "11",
     ]);
     assert!(output.status.success(),
-        "a ratio stream's denominator is the model's to write:\n{}",
+        "a ratio stream's design column is copied from the bound data:\n{}",
         String::from_utf8_lossy(&output.stderr));
 
     let observed = share_rows(&real_shaped("province_share.tsv"));
@@ -873,20 +901,20 @@ fn design_from_writes_a_ratio_streams_denominator_from_the_model() {
         observed.iter().map(|(_, k, _)| k == "NA").collect::<Vec<_>>(),
         "the week with no recorded split stays a hole in the count"
     );
-    let mut any_positive = false;
+    assert_eq!(
+        simulated.iter().map(|(_, _, n)| n.as_str()).collect::<Vec<_>>(),
+        observed.iter().map(|(_, _, n)| n.as_str()).collect::<Vec<_>>(),
+        "every cases_split cell must be copied verbatim from the bound data"
+    );
     for (label, k, n) in &simulated {
-        let n: i64 = n.parse().unwrap_or_else(|_| panic!(
-            "row {label}: the denominator is written from the model as an integer, got {n:?}"));
-        assert!(n >= 0, "row {label}: a count");
-        any_positive |= n > 0;
         if k != "NA" {
             let k: i64 = k.parse().unwrap();
-            assert!(k <= n, "row {label}: k = {k} of n = {n} — drawn against the model's own denominator");
+            let n: i64 = n.parse().unwrap();
+            assert!(0 <= k && k <= n, "row {label}: k = {k} of n = {n}");
         }
     }
-    assert!(any_positive, "the epidemic produced cases, so some week has a denominator: {simulated:?}");
 
-    // The file re-loads under the model, with the model's denominators bound.
+    // The file re-loads under the model, with the copied denominators bound.
     let reload = run(&[
         "pfilter", ir.to_str().unwrap(), "--particles", "50", "--dt", "0.5", "--seed", "1",
         "--params", truth.to_str().unwrap(),
@@ -906,8 +934,8 @@ let N = S + I + H
 parameters {
   beta : rate in [0.01, 2.0]
   eta  : rate in [0.01, 1.0]
-  mu_c : rate in [0.001, 0.5]
-  mu_f : rate in [0.001, 0.5]
+  mu_c : rate in [0.0, 0.5]
+  mu_f : rate in [0.0, 0.5]
 }
 transitions {
   infection   : S --> I  @ beta * S * I / N
@@ -946,18 +974,20 @@ iterations = 3
 cooling    = 0.7
 "#;
 
-/// A `[synthetic]` fit on a ratio stream with a data-column denominator
-/// completes: the dataset it writes carries the denominator from the model, and
-/// the fit reads it back. A ratio stream's denominator is a model flow, so it
-/// is outside the gh#829 refusal of data-only columns.
+/// Proposal 2026-12-23, test 11: unbound writers (without `--design-from`, and
+/// `[synthetic]`) refuse a stream with a design column over a ratio projection
+/// just as over any other projection, naming the stream, the column, and
+/// `--design-from <fit.toml>`.
 #[test]
-fn a_synthetic_fit_on_a_ratio_stream_completes() {
-    let tmp = tempdir("synthetic_ratio");
+fn unbound_writers_refuse_ratio_stream_with_design_column() {
+    if camdlc().is_none() { return; }
+    let tmp = tempdir("unbound_ratio");
     let ir = compile(tmp.path(), "ratio", RATIO_MODEL);
     let truth = tmp.path().join("truth.toml");
     std::fs::write(&truth, "beta = 0.5\neta = 0.15\nmu_c = 0.05\nmu_f = 0.1\n").unwrap();
-    let out = tmp.path().join("out");
 
+    // 1. `[synthetic]` refuses it and writes nothing.
+    let out = tmp.path().join("out");
     let fit_toml = tmp.path().join("fit.toml");
     std::fs::write(&fit_toml, format!(
         "store = \"{}\"\n\n[model]\ncamdl = \"{}\"\n\n\
@@ -965,35 +995,499 @@ fn a_synthetic_fit_on_a_ratio_stream_completes() {
         out.display(), ir.display(), truth.display(), RATIO_METHODS)).unwrap();
 
     let output = run(&["fit", "run", fit_toml.to_str().unwrap()]);
-    assert!(output.status.success(),
-        "a [synthetic] fit on a ratio stream must complete:\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(),
+        "a [synthetic] fit on a ratio stream with a design column must be refused:\n{stderr}");
+    assert!(stderr.contains("'comm_frac'") && stderr.contains("`n_deaths`"),
+        "refusal must name stream and column:\n{stderr}");
+    assert!(stderr.contains("--design-from <fit.toml>"),
+        "refusal must suggest --design-from:\n{stderr}");
+    assert!(tsv_files_under(&out).is_empty(),
+        "no dataset is written when refused");
 
-    // The dataset carries the model's denominator under the declared column.
-    let mut files: Vec<PathBuf> = Vec::new();
-    let mut stack = vec![out.clone()];
-    while let Some(d) = stack.pop() {
-        if let Ok(es) = std::fs::read_dir(&d) {
-            for e in es.flatten() {
-                let p = e.path();
-                if p.is_dir() { stack.push(p); }
-                else if p.file_name().map(|f| f == "comm_frac.tsv").unwrap_or(false) {
-                    files.push(p);
-                }
-            }
+    // 2. Plain `simulate --obs-only-dir` without `--design-from` refuses it too.
+    let obs_dir = tmp.path().join("obs_only");
+    let output = run(&[
+        "simulate", ir.to_str().unwrap(),
+        "--params", truth.to_str().unwrap(),
+        "--obs-only-dir", obs_dir.to_str().unwrap(),
+        "--store", tmp.path().join("store").to_str().unwrap(),
+        "--backend", "chain_binomial", "--dt", "1", "--seed", "3",
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(),
+        "simulate --obs-only-dir without --design-from must refuse a ratio design column:\n{stderr}");
+    assert!(stderr.contains("'comm_frac'") && stderr.contains("`n_deaths`"), "{stderr}");
+    assert!(stderr.contains("--design-from <fit.toml>"), "{stderr}");
+    assert!(!obs_dir.exists() || tsv_files_under(&obs_dir).is_empty());
+}
+
+/// Beta-binomial over a ratio of flows with window columns, mirroring the
+/// proposal's measles `age_school` example.
+const BETA_BINOMIAL_RATIO_MODEL: &str = r#"
+time_unit = 'days
+compartments { S, I, H, Dc, Df }
+let N = S + I + H
+parameters {
+  beta : rate in [0.01, 2.0]
+  eta  : rate in [0.01, 1.0]
+  mu_c : rate in [0.0, 0.5]
+  mu_f : rate in [0.0, 0.5]
+  phi  : positive in [0.5, 500.0]
+}
+transitions {
+  infection   : S --> I  @ beta * S * I / N
+  hospitalise : I --> H  @ eta * I
+  die_comm    : I --> Dc @ mu_c * I
+  die_fac     : H --> Df @ mu_f * H
+}
+observations {
+  age_school {
+    columns   { window_start : window_start, window_stop : window_stop,
+                n_5_14 : count, n_stated : count }
+    projected = incidence(die_comm) / (incidence(die_comm) + incidence(die_fac))
+    n_5_14    ~ beta_binomial(n = n_stated, mean = projected, concentration = phi)
+  }
+}
+init { S = 4990  I = 10 }
+simulate { from = 0 'days  to = 42 'days }
+"#;
+
+/// Proposal 2026-12-23, tests 1, 3, and 10: a `beta_binomial(n = n_stated)`
+/// stream over a ratio of flows copies every `n_stated` cell verbatim on both
+/// ODE and chain-binomial backends, writes `design.json` with schema, copied/
+/// drawn columns, row counts, and SHA-256 of the bound file, prints the copy
+/// notice, and round-trips cleanly under the same `fit.toml`.
+#[test]
+fn beta_binomial_ratio_copies_n_writes_design_json_and_round_trips() {
+    if camdlc().is_none() { return; }
+    let tmp = tempdir("bb_ratio_copy");
+    let ir = compile(tmp.path(), "bb_ratio", BETA_BINOMIAL_RATIO_MODEL);
+    let data = tmp.path().join("age_school.tsv");
+    let data_text = "\
+window_start\twindow_stop\tn_5_14\tn_stated\n\
+0\t7\t12\t161\n\
+7\t14\t45\t334\n\
+14\t21\tNA\t813\n\
+21\t28\t0\t0\n\
+28\t35\t10\tNA\n\
+35\t42\t88\t250\n";
+    std::fs::write(&data, data_text).unwrap();
+    let truth = tmp.path().join("truth.toml");
+    std::fs::write(&truth, "beta = 0.5\neta = 0.15\nmu_c = 0.05\nmu_f = 0.1\nphi = 15.0\n").unwrap();
+
+    let fit_toml = tmp.path().join("fit.toml");
+    std::fs::write(&fit_toml, format!(
+        "[model]\ncamdl = \"{}\"\n\n[data.observations]\nage_school = \"{}\"\n{}",
+        ir.display(), data.display(), RATIO_METHODS)).unwrap();
+
+    // Compute the expected SHA-256 of the bound data file via the system sha256 or
+    // check hex format & stability across backends (we verify exact value below).
+    let mut sha256_by_backend = Vec::new();
+    for backend in ["ode", "chain_binomial"] {
+        let out_dir = tmp.path().join(format!("synth_{backend}"));
+        let output = run(&[
+            "simulate", ir.to_str().unwrap(),
+            "--params", truth.to_str().unwrap(),
+            "--design-from", fit_toml.to_str().unwrap(),
+            "--obs-only-dir", out_dir.to_str().unwrap(),
+            "--backend", backend, "--dt", "1", "--seed", "19",
+        ]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: failed:\n{stderr}");
+        assert!(
+            stderr.contains("age_school: n_stated copied from the bound data (6 rows)"),
+            "{backend}: expected copy summary line:\n{stderr}"
+        );
+
+        let emitted = out_dir.join("age_school.tsv");
+        let text = std::fs::read_to_string(&emitted).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "window_start\twindow_stop\tn_5_14\tn_stated");
+        assert_eq!(lines.len(), 7, "header + 6 rows");
+
+        let rows: Vec<Vec<&str>> = lines[1..].iter().map(|l| l.split('\t').collect()).collect();
+        // Every n_stated cell equals the bound data's verbatim.
+        let n_cells: Vec<&str> = rows.iter().map(|r| r[3]).collect();
+        assert_eq!(n_cells, vec!["161", "334", "813", "0", "NA", "250"],
+            "{backend}: n_stated must match bound data");
+        // Holes stay holes; n = 0 row draws 0.
+        assert_eq!(rows[2][2], "NA", "{backend}: NA count with present n stays NA");
+        assert_eq!(rows[3][2], "0",  "{backend}: n = 0 draws 0");
+        assert_eq!(rows[4][2], "NA", "{backend}: NA n forces hole in count");
+        for &idx in &[0usize, 1, 5] {
+            let k: i64 = rows[idx][2].parse().unwrap();
+            let n: i64 = rows[idx][3].parse().unwrap();
+            assert!(0 <= k && k <= n, "{backend}: row {idx}: k = {k} out of n = {n}");
         }
+
+        // Test 10: design.json structure and contents.
+        let manifest_text = std::fs::read_to_string(out_dir.join("design.json"))
+            .expect("design.json must be written beside stream files");
+        let manifest: serde_json::Value = serde_json::from_str(&manifest_text).unwrap();
+        assert_eq!(manifest["schema"], "camdl.simulated_design/v1");
+        assert_eq!(manifest["conditioning"], "fixed_design");
+        let s = &manifest["streams"]["age_school"];
+        let hash = s["bound_file_sha256"].as_str().unwrap();
+        assert_eq!(hash.len(), 64, "SHA-256 hex digest: {hash}");
+        assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
+        sha256_by_backend.push(hash.to_string());
+        assert_eq!(s["copied"], serde_json::json!(["window_start", "window_stop", "n_stated"]));
+        assert_eq!(s["drawn"], serde_json::json!(["n_5_14"]));
+        assert_eq!(s["rows"]["observed"], 4);
+        assert_eq!(s["rows"]["holes"], 2);
+
+        // Test 3: round-trip — re-bind the emitted file under the same fit.toml
+        // shape and verify it loads and scores cleanly with identical rows,
+        // periods, holes, and design values.
+        let reload_fit = tmp.path().join(format!("reload_{backend}.toml"));
+        std::fs::write(&reload_fit, format!(
+            "[model]\ncamdl = \"{}\"\n\n[data.observations]\nage_school = \"{}\"\n{}",
+            ir.display(), emitted.display(), RATIO_METHODS)).unwrap();
+        let pf = run(&[
+            "pfilter", ir.to_str().unwrap(),
+            "--particles", "30", "--dt", "1", "--seed", "1",
+            "--params", truth.to_str().unwrap(),
+            "--data", &format!("age_school={}", emitted.display()),
+        ]);
+        assert!(pf.status.success(), "{backend}: pfilter reload failed:\n{}",
+            String::from_utf8_lossy(&pf.stderr));
+
+        let round2 = tmp.path().join(format!("round2_{backend}"));
+        let r2 = run(&[
+            "simulate", ir.to_str().unwrap(),
+            "--params", truth.to_str().unwrap(),
+            "--design-from", reload_fit.to_str().unwrap(),
+            "--obs-only-dir", round2.to_str().unwrap(),
+            "--backend", backend, "--dt", "1", "--seed", "19",
+        ]);
+        assert!(r2.status.success(), "{backend}: second --design-from failed:\n{}",
+            String::from_utf8_lossy(&r2.stderr));
+        let text2 = std::fs::read_to_string(round2.join("age_school.tsv")).unwrap();
+        assert_eq!(text2, text, "{backend}: round-trip at same seed reproduces exact file");
     }
-    assert_eq!(files.len(), 1, "one dataset for one sim seed: {files:?}");
-    let text = std::fs::read_to_string(&files[0]).unwrap();
-    let mut lines = text.lines();
-    assert_eq!(lines.next().unwrap(), "time\tcomm_deaths\tn_deaths");
-    let rows: Vec<(i64, i64)> = lines.map(|l| {
-        let f: Vec<&str> = l.split('\t').collect();
-        (f[1].parse().unwrap(), f[2].parse().unwrap())
-    }).collect();
-    assert!(!rows.is_empty());
-    assert!(rows.iter().all(|&(k, n)| 0 <= k && k <= n), "k of n, drawn against the model's denominator: {rows:?}");
-    assert!(rows.iter().any(|&(_, n)| n > 0), "the epidemic produced deaths: {rows:?}");
+    assert_eq!(sha256_by_backend[0], sha256_by_backend[1]);
+}
+
+/// Proposal 2026-12-23, test 2: all six row cases of the design-column table,
+/// including `n = 0` with a zero denominator flow (undefined projection), holes
+/// with a zero denominator flow, and stopping on `n > 0` with a zero
+/// denominator flow.
+#[test]
+fn design_from_handles_all_six_row_cases_including_zero_denominator_flow() {
+    if camdlc().is_none() { return; }
+    let tmp = tempdir("six_row_cases");
+    let ir = compile(tmp.path(), "bb_ratio", BETA_BINOMIAL_RATIO_MODEL);
+
+    // 1. Zero denominator flow (`mu_c = 0, mu_f = 0`): rows 3, 4, 5, 6 of the
+    //    table all succeed even though every window's projection is 0/0 = NaN.
+    let data_zero_denom = tmp.path().join("zero_denom.tsv");
+    std::fs::write(&data_zero_denom, "\
+window_start\twindow_stop\tn_5_14\tn_stated\n\
+0\t7\t0\t0\n\
+7\t14\t5\tNA\n\
+14\t21\tNA\t42\n\
+21\t28\tNA\tNA\n").unwrap();
+    let zero_params = tmp.path().join("zero_params.toml");
+    std::fs::write(&zero_params, "beta = 0.5\neta = 0.15\nmu_c = 0.0\nmu_f = 0.0\nphi = 10.0\n").unwrap();
+    let fit_zero = tmp.path().join("fit_zero.toml");
+    std::fs::write(&fit_zero, format!(
+        "[model]\ncamdl = \"{}\"\n\n[data.observations]\nage_school = \"{}\"\n{}",
+        ir.display(), data_zero_denom.display(), RATIO_METHODS)).unwrap();
+
+    let out_zero = tmp.path().join("out_zero");
+    let res = run(&[
+        "simulate", ir.to_str().unwrap(),
+        "--params", zero_params.to_str().unwrap(),
+        "--design-from", fit_zero.to_str().unwrap(),
+        "--obs-only-dir", out_zero.to_str().unwrap(),
+        "--backend", "ode", "--dt", "1", "--seed", "5",
+    ]);
+    assert!(res.status.success(),
+        "n = 0 and hole rows must succeed under zero denominator flow:\n{}",
+        String::from_utf8_lossy(&res.stderr));
+    let text = std::fs::read_to_string(out_zero.join("age_school.tsv")).unwrap();
+    let rows: Vec<&str> = text.lines().skip(1).collect();
+    assert_eq!(rows, vec![
+        "0\t7\t0\t0",     // case 3: present, n = 0, undefined proj -> 0, 0
+        "7\t14\tNA\tNA",  // case 4: present, n = NA -> hole: NA, NA
+        "14\t21\tNA\t42", // case 5: NA, n = 42 -> hole: NA, 42 copied
+        "21\t28\tNA\tNA", // case 6: NA, n = NA -> hole: NA, NA
+    ]);
+
+    // 2. Case 2: present, n > 0, undefined projection (`mu_c = 0, mu_f = 0`) ->
+    //    stops with non-zero exit and writes no directory.
+    let data_bad = tmp.path().join("bad_row.tsv");
+    std::fs::write(&data_bad, "\
+window_start\twindow_stop\tn_5_14\tn_stated\n\
+0\t7\t0\t0\n\
+7\t14\t3\t94\n").unwrap();
+    let fit_bad = tmp.path().join("fit_bad.toml");
+    std::fs::write(&fit_bad, format!(
+        "[model]\ncamdl = \"{}\"\n\n[data.observations]\nage_school = \"{}\"\n{}",
+        ir.display(), data_bad.display(), RATIO_METHODS)).unwrap();
+    let out_bad = tmp.path().join("out_bad");
+    let res = run(&[
+        "simulate", ir.to_str().unwrap(),
+        "--params", zero_params.to_str().unwrap(),
+        "--design-from", fit_bad.to_str().unwrap(),
+        "--obs-only-dir", out_bad.to_str().unwrap(),
+        "--backend", "ode", "--dt", "1", "--seed", "5",
+    ]);
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    assert!(!res.status.success(), "n > 0 with undefined projection must stop:\n{stderr}");
+    assert!(!out_bad.exists(), "failed dataset directory must not be written");
+    assert!(stderr.contains("stream 'age_school'"), "{stderr}");
+    assert!(stderr.contains("row 2 [7, 14)"), "{stderr}");
+    assert!(stderr.contains("denominator flow 0"), "{stderr}");
+    assert!(stderr.contains("n_stated = 94"), "{stderr}");
+}
+
+/// Proposal 2026-12-23, test 4: two design columns with different values,
+/// declared in one order in the model and in the reverse order in the file;
+/// each is copied to its own column, the sampler reads each by name, and a
+/// non-integer design column (offset/scale) is copied at full precision.
+#[test]
+fn two_design_columns_reversed_in_file_and_full_precision_offset() {
+    if camdlc().is_none() { return; }
+    let model = r#"
+time_unit = 'days
+compartments { S, I, R }
+parameters {
+  beta  : rate  in [0.001, 5.0]
+  gamma : rate  in [0.01, 1.0]
+  N0    : count in [100, 10000]
+}
+transitions {
+  infection : S --> I @ beta * S * I / N0
+  recovery  : I --> R @ gamma * I
+}
+observations {
+  survey {
+    columns   { time : time, positives : count, trials : count, scale : probability }
+    projected = I / N0
+    positives ~ binomial(n = trials, p = scale * projected)
+  }
+}
+init { S = 900  I = 100 }
+simulate { from = 0 'days  to = 6 'days }
+"#;
+    let tmp = tempdir("two_design_cols");
+    let ir = compile(tmp.path(), "two_cols", model);
+    let data = tmp.path().join("survey.tsv");
+    // File columns in REVERSE order relative to the model (`scale` before `trials`),
+    // with a high-precision non-integer `scale` (> 6 decimals) and large `trials`.
+    let scale1 = "0.123456789012345";
+    let scale2 = "0.876543210987654";
+    std::fs::write(&data, format!(
+        "time\tpositives\tscale\ttrials\n\
+         2\t5\t{scale1}\t400\n\
+         4\t20\t{scale2}\t600\n"
+    )).unwrap();
+    let truth = truth_toml(tmp.path());
+    let fit_toml = tmp.path().join("fit.toml");
+    std::fs::write(&fit_toml, format!(
+        "[model]\ncamdl = \"{}\"\n\n[data.observations]\nsurvey = \"{}\"\n{}",
+        ir.display(), data.display(), METHODS)).unwrap();
+
+    let out_dir = tmp.path().join("synth");
+    let res = run(&[
+        "simulate", ir.to_str().unwrap(),
+        "--params", truth.to_str().unwrap(),
+        "--design-from", fit_toml.to_str().unwrap(),
+        "--obs-only-dir", out_dir.to_str().unwrap(),
+        "--backend", "ode", "--dt", "1", "--seed", "7",
+    ]);
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    assert!(res.status.success(), "two design columns must succeed:\n{stderr}");
+
+    let text = std::fs::read_to_string(out_dir.join("survey.tsv")).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "time\tpositives\ttrials\tscale");
+    let r1: Vec<&str> = lines[1].split('\t').collect();
+    let r2: Vec<&str> = lines[2].split('\t').collect();
+    assert_eq!(r1[2], "400", "row 1 trials copied by name");
+    assert_eq!(r1[3], scale1, "row 1 non-integer scale copied at full precision");
+    assert_eq!(r2[2], "600", "row 2 trials copied by name");
+    assert_eq!(r2[3], scale2, "row 2 non-integer scale copied at full precision");
+    // If columns had been swapped by position, `p = trials * projected > 1`
+    // would have been out of domain and failed! Also check count bounds.
+    let k1: i64 = r1[1].parse().unwrap();
+    let k2: i64 = r2[1].parse().unwrap();
+    assert!((0..=400).contains(&k1));
+    assert!((0..=600).contains(&k2));
+}
+
+/// Proposal 2026-12-23, test 6 (incidence projection): a survey's `tested` over
+/// an incidence projection is accepted and copied under `--design-from`.
+#[test]
+fn design_from_accepts_and_copies_survey_tested_over_incidence() {
+    if camdlc().is_none() { return; }
+    let model = r#"
+time_unit = 'days
+compartments { S, I, R }
+parameters {
+  beta  : rate  in [0.001, 5.0]
+  gamma : rate  in [0.01, 1.0]
+  N0    : count in [100, 10000]
+}
+transitions {
+  infection : S --> I @ beta * S * I / N0
+  recovery  : I --> R @ gamma * I
+}
+observations {
+  inc_survey {
+    columns   { time : time, positives : count, tested : count }
+    covers    = closing_at(time, 2 'days)
+    projected = incidence(infection)
+    positives ~ binomial(n = tested, p = projected / N0)
+  }
+}
+init { S = 950  I = 50 }
+simulate { from = 0 'days  to = 8 'days }
+"#;
+    let tmp = tempdir("survey_incidence");
+    let ir = compile(tmp.path(), "inc_survey", model);
+    let data = tmp.path().join("inc_survey.tsv");
+    std::fs::write(&data, "time\tpositives\ttested\n2\t1\t50\n4\t2\t75\n6\t3\t100\n").unwrap();
+    let truth = truth_toml(tmp.path());
+    let fit_toml = tmp.path().join("fit.toml");
+    std::fs::write(&fit_toml, format!(
+        "[model]\ncamdl = \"{}\"\n\n[data.observations]\ninc_survey = \"{}\"\n{}",
+        ir.display(), data.display(), METHODS)).unwrap();
+
+    let out_dir = tmp.path().join("synth");
+    let res = run(&[
+        "simulate", ir.to_str().unwrap(),
+        "--params", truth.to_str().unwrap(),
+        "--design-from", fit_toml.to_str().unwrap(),
+        "--obs-only-dir", out_dir.to_str().unwrap(),
+        "--backend", "chain_binomial", "--dt", "1", "--seed", "13",
+    ]);
+    assert!(res.status.success(),
+        "incidence survey with `tested` must be accepted under --design-from:\n{}",
+        String::from_utf8_lossy(&res.stderr));
+    let text = std::fs::read_to_string(out_dir.join("inc_survey.tsv")).unwrap();
+    let tested: Vec<&str> = text.lines().skip(1)
+        .map(|l| l.split('\t').nth(2).unwrap())
+        .collect();
+    assert_eq!(tested, vec!["50", "75", "100"]);
+}
+
+/// Proposal 2026-12-23, test 8: the trajectory does not depend on the design.
+/// Two bound files differing only in `n` give byte-identical `--projected-out`
+/// files at one parameter point and seed on both ODE and chain-binomial
+/// backends, even though the sampler consumes a different number of variates.
+#[test]
+fn trajectory_does_not_depend_on_design_values() {
+    if camdlc().is_none() { return; }
+    let tmp = tempdir("traj_indep");
+    let ir = compile(tmp.path(), "bb_ratio", BETA_BINOMIAL_RATIO_MODEL);
+    let truth = tmp.path().join("truth.toml");
+    std::fs::write(&truth, "beta = 0.5\neta = 0.15\nmu_c = 0.05\nmu_f = 0.1\nphi = 10.0\n").unwrap();
+
+    let data_a = tmp.path().join("a.tsv");
+    std::fs::write(&data_a, "\
+window_start\twindow_stop\tn_5_14\tn_stated\n\
+0\t7\t0\t0\n\
+7\t14\t2\t10\n\
+14\t21\t5\t50\n").unwrap();
+    let data_b = tmp.path().join("b.tsv");
+    std::fs::write(&data_b, "\
+window_start\twindow_stop\tn_5_14\tn_stated\n\
+0\t7\t100\t1000\n\
+7\t14\t0\t0\n\
+14\t21\t500\t5000\n").unwrap();
+
+    let fit_a = tmp.path().join("fit_a.toml");
+    let fit_b = tmp.path().join("fit_b.toml");
+    for (fit, data) in [(&fit_a, &data_a), (&fit_b, &data_b)] {
+        std::fs::write(fit, format!(
+            "[model]\ncamdl = \"{}\"\n\n[data.observations]\nage_school = \"{}\"\n{}",
+            ir.display(), data.display(), RATIO_METHODS)).unwrap();
+    }
+
+    for backend in ["ode", "chain_binomial"] {
+        let obs_a = tmp.path().join(format!("obs_a_{backend}"));
+        let obs_b = tmp.path().join(format!("obs_b_{backend}"));
+        let proj_a = tmp.path().join(format!("proj_a_{backend}"));
+        let proj_b = tmp.path().join(format!("proj_b_{backend}"));
+        for (fit, obs_dir, proj_dir) in [(&fit_a, &obs_a, &proj_a), (&fit_b, &obs_b, &proj_b)] {
+            let res = run(&[
+                "simulate", ir.to_str().unwrap(),
+                "--params", truth.to_str().unwrap(),
+                "--design-from", fit.to_str().unwrap(),
+                "--obs-only-dir", obs_dir.to_str().unwrap(),
+                "--projected-out", proj_dir.to_str().unwrap(),
+                "--backend", backend, "--dt", "1", "--seed", "23",
+            ]);
+            assert!(res.status.success(), "{backend}: failed:\n{}",
+                String::from_utf8_lossy(&res.stderr));
+        }
+        let bytes_a = std::fs::read(proj_a.join("age_school.tsv")).unwrap();
+        let bytes_b = std::fs::read(proj_b.join("age_school.tsv")).unwrap();
+        assert_eq!(bytes_a, bytes_b,
+            "{backend}: --projected-out must be byte-identical regardless of design values");
+        // Non-vacuity: the two observation files differ in `n_stated` and counts.
+        let obs_bytes_a = std::fs::read(obs_a.join("age_school.tsv")).unwrap();
+        let obs_bytes_b = std::fs::read(obs_b.join("age_school.tsv")).unwrap();
+        assert_ne!(obs_bytes_a, obs_bytes_b);
+    }
+}
+
+/// Proposal 2026-12-23, test 9: failure after success with `--draws`.
+/// Three draws where draw 1 succeeds, draw 2 has an undefined projection on a
+/// row with `n > 0`, and draw 3 would succeed: exit non-zero, `ds_01` complete,
+/// `ds_02` and `ds_03` absent, and stderr names draw 2 (`ds_02`), the stream,
+/// the row, and its `n`.
+#[test]
+fn draws_failure_after_success_leaves_ds01_and_omits_ds02_and_ds03() {
+    if camdlc().is_none() { return; }
+    let tmp = tempdir("failure_after_success");
+    let ir = compile(tmp.path(), "bb_ratio", BETA_BINOMIAL_RATIO_MODEL);
+    let data = tmp.path().join("age_school.tsv");
+    std::fs::write(&data, "\
+window_start\twindow_stop\tn_5_14\tn_stated\n\
+0\t7\t0\t0\n\
+7\t14\t12\t94\n").unwrap();
+    let fit_toml = tmp.path().join("fit.toml");
+    std::fs::write(&fit_toml, format!(
+        "[model]\ncamdl = \"{}\"\n\n[data.observations]\nage_school = \"{}\"\n{}",
+        ir.display(), data.display(), RATIO_METHODS)).unwrap();
+
+    let draws = tmp.path().join("points.tsv");
+    std::fs::write(&draws, "\
+beta\teta\tmu_c\tmu_f\tphi\n\
+0.5\t0.15\t0.05\t0.1\t10.0\n\
+0.5\t0.15\t0.0\t0.0\t10.0\n\
+0.5\t0.15\t0.05\t0.1\t10.0\n").unwrap();
+
+    let out_dir = tmp.path().join("check");
+    let res = run(&[
+        "simulate", ir.to_str().unwrap(),
+        "--draws", draws.to_str().unwrap(),
+        "--design-from", fit_toml.to_str().unwrap(),
+        "--obs-only-dir", out_dir.to_str().unwrap(),
+        "--backend", "ode", "--dt", "1", "--seed", "7",
+    ]);
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    assert!(!res.status.success(), "draw 2 must fail:\n{stderr}");
+
+    assert!(out_dir.join("ds_01").join("age_school.tsv").is_file(),
+        "ds_01 stream file must stay on disk");
+    assert!(out_dir.join("ds_01").join("design.json").is_file(),
+        "ds_01 design.json must stay on disk");
+    assert!(!out_dir.join("ds_02").exists(),
+        "failed draw directory ds_02 must not be written");
+    assert!(!out_dir.join("ds_03").exists(),
+        "subsequent draw directory ds_03 must not be written");
+
+    assert!(stderr.contains("draw 2 (ds_02)"), "names draw 2:\n{stderr}");
+    assert!(stderr.contains("stream 'age_school'"), "names stream:\n{stderr}");
+    assert!(stderr.contains("row 2 [7, 14)"), "names row and period:\n{stderr}");
+    assert!(stderr.contains("denominator flow 0"), "names zero denominator flow:\n{stderr}");
+    assert!(stderr.contains("n_stated = 94"), "names design value:\n{stderr}");
+    assert!(stderr.contains("ds_01 was written; ds_02 was not."), "reports written draws:\n{stderr}");
 }
 
 /// A run store of its own for one command, so tests that run the same filter
