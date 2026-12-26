@@ -563,11 +563,14 @@ correct conditional-on-`n` predictive. `beta` draws the fraction directly.
 `simulate --obs` has no data, passes `&[]`, and the binomial's `n` evaluates to
 `0`, so the synthetic column is identically `0` — gh#829, reported from exactly
 this stream shape (a community-death fraction with a data-column denominator).
-This proposal does not change that; it records, under "Decisions", the
-resolution it recommends for a ratio stream: unlike `tested`, the denominator
-here is a quantity the model generates, so the emitter can write the `n` column
-from the stream's own denominator bin (rounded on the ODE backend) and draw
-`k ~ binomial(n, ratio)` — a synthetic file that round-trips.
+This proposal originally recommended generating the ratio stream's `n` column
+from the model's denominator flow; that was amended by
+`docs/dev/proposals/2026-12-23-design-columns-in-simulated-datasets.md`. Under
+`camdl simulate --design-from <fit.toml>`, the ratio's `n` is a design column
+and is copied verbatim from the bound data, and only the scored count is drawn.
+Unbound writers (`simulate --obs` / `--obs-dir`, `[synthetic]`) refuse a ratio
+stream whose likelihood reads a data-column `n`, just as they refuse any other
+stream with a design column.
 
 ## The IR change is a human-loop change
 

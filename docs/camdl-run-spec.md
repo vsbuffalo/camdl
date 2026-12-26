@@ -4607,11 +4607,101 @@ the dataset is written from the parameter vector alone with no scenario applied;
 so nothing passed is silently dropped. To simulate a dataset under a scenario's
 parameter values, give the values through `--params`.
 
-A stream whose likelihood reads a data column — a binomial denominator
-`n = tested`, a person-time offset — is refused by name: there is no data file
-to read that column from when the data is what is being generated, and writing
-`0` would assert an observation the run never made (gh#829). A stratified
-(long-form) stream is refused for the same reason in a different shape: its
+**Design columns under `--design-from`.** A _design column_ is a non-temporal
+column of an observation data file that a stream's likelihood reads and for
+which the model specifies no sampling distribution — a binomial or beta-binomial
+denominator (`n = tested`, `n = n_stated`), a person-time offset, or a covariate
+in a likelihood argument (`Expr::ObsColumnRef`). Under `--design-from`, every
+design column is copied verbatim from the bound data (with continuous values at
+full round-trip precision), and only the scored column is drawn. camdl does not
+generate design columns: which columns are design columns is a property of the
+likelihood alone, regardless of the projection (ratio of flows, incidence, or
+prevalence). `simulate` prints one line per stream with a design column
+(`<stream>: <col> copied from the bound
+data (N rows)`).
+
+_Statistical contract._ Let $X$ be the latent trajectory, $D$ the copied design,
+and $Y$ the scored columns. At parameter point $\theta$, `--design-from` draws
+
+```text
+X ~ p_θ(X)
+Y ~ p_θ(Y | X, D)
+```
+
+conditional on the observation kernel being defined on every observed row of the
+simulated trajectory. This is the model the fit's likelihood assumes ($D$ is
+supplied, has no distribution, and does not inform $X$; it is not a draw from
+$p_\theta(X \mid D)$). Three consequences follow:
+
+- **A design column need not have been fixed in the real process.** For example,
+  the number of notifications of stated age depends on incidence, while the
+  model treats it as supplied. A self-consistency test on these datasets checks
+  parameter recovery under the fitted model, not whether treating $D$ as fixed
+  is appropriate.
+- **Streams are not made consistent with one another.** Two streams are drawn
+  independently given $X$ and their own bound designs, so a simulated total
+  count in one stream need not agree with a copied denominator in another.
+- **What is preserved** is the observation design: the rows and their periods,
+  the pattern of holes, and the nominal design values (sample sizes, offsets).
+  The information a fit extracts also depends on the trajectory, the parameters,
+  and the dispersion.
+
+_Row cases._ For a `binomial` or `beta_binomial` stream with design column `n`:
+
+| Scored cell | `n` cell | Projection | Written                            |
+| ----------- | -------- | ---------- | ---------------------------------- |
+| present     | `n > 0`  | defined    | `n` copied; count drawn            |
+| present     | `n > 0`  | undefined  | nothing; the command stops (below) |
+| present     | `n = 0`  | any        | `n = 0` copied; count is `0`       |
+| present     | `NA`     | any        | hole: count `NA`, `n` `NA`         |
+| `NA`        | present  | any        | hole: count `NA`, `n` copied       |
+| `NA`        | `NA`     | any        | hole: both `NA`                    |
+
+The `n = 0` row matches the likelihood, which scores $k = 0$ out of $n = 0$ with
+probability $1$ whatever the projected value is; the sampler returns `0` without
+reading the probability. Rows 4–6 preserve the loader's rule that a row is a
+hole whenever its scored cell or any design cell is `NA`, so the written file
+re-loads with the same holes. For any other likelihood family with a design
+column, a present row with an undefined likelihood argument stops the command as
+in row 2.
+
+_Failure on an undefined observation kernel._ A present row whose observation
+kernel is undefined (for example a ratio of flows with denominator flow `0` on a
+row with `n > 0`, or any likelihood argument evaluating to `NaN` or outside its
+domain) stops the command with a non-zero exit. Every stream of a dataset is
+projected and sampled before the dataset's directory or any file is created, so
+a failed dataset leaves no partial directory on disk. With `--draws`, earlier
+draws stay on disk and later draws are not run; the error names the draw
+(`ds_NN`), the stream, the 1-based row and its period, its design values, the
+projected value (and denominator flow for a ratio), and which directories were
+written.
+
+_Provenance (`design.json`) and data-sharing restrictions._ Each dataset
+directory written by `--design-from` contains `design.json` beside the stream
+files:
+
+```json
+{
+  "schema": "camdl.simulated_design/v1",
+  "conditioning": "fixed_design",
+  "streams": {
+    "age_school": {
+      "bound_file_sha256": "…",
+      "copied": ["window_start", "window_stop", "n_stated"],
+      "drawn": ["n_5_14"],
+      "rows": { "observed": 23, "holes": 2 }
+    }
+  }
+}
+```
+
+No command reads `design.json`; a simulated dataset bound back as data is keyed
+by the hash of its stream files, as any data file is. Because the dataset
+contains values copied from the original data file (temporal boundaries, holes,
+and design columns), any restriction on sharing the original data applies to the
+simulated dataset as well.
+
+A stratified (long-form) stream is still refused under `--design-from`: its
 family shares one file per `source`, which one file per stream would not
 re-load.
 
@@ -4649,13 +4739,13 @@ cell still stores `traj.tsv`. In every mode the sampled observations are an
 stored without them is simulated again to draw them, and its trajectory is
 checked against the stored one.
 
-These writers — `--obs`, `--obs-dir`, the stored `obs` by-product, and a
-generated quantity that reduces `observations.<stream>` — draw every stream from
-the model alone, with no data columns. So a stream whose likelihood reads a data
-column is refused by name before any cell runs, including a ratio stream's `n`
-that `--design-from` writes from the model: a missing column would otherwise be
-drawn as `0` (gh#829). A model with such a stream emits none of its streams this
-way; `--design-from` draws only the streams the fit binds.
+These writers — `--obs`, `--obs-dir`, the stored `obs` by-product, `[synthetic]`
+in a fit config, and a generated quantity that reduces `observations.<stream>` —
+draw every stream from the model alone, with no bound data. So a stream whose
+likelihood reads a design column is refused by name before any cell runs (over a
+ratio-of-flows projection as over any other): a missing column would otherwise
+be drawn as `0` (gh#829). Pass `--design-from <fit.toml>` to simulate such a
+stream on the rows and design columns of a bound data file.
 
 The observation RNG is seeded independently of the process RNG, so adding
 `--obs` does not change the trajectory.
