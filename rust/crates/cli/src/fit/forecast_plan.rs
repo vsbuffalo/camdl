@@ -560,7 +560,7 @@ fn stream_targets(
     let stream = s.obs.name.clone();
     // D81 (superseding D52): a stream whose likelihood reads design columns
     // is forecast only when a design supplies them.
-    let columns = crate::pfilter::stream_aux_columns(s.obs);
+    let columns = sim::inference::multi_stream_obs::aux_refs_in_likelihood(&s.obs.likelihood);
     if !columns.is_empty() && matches!(s.design, DesignInput::NotSupplied) {
         return Err(StreamRefusal::ReadsDataColumn { stream, columns });
     }

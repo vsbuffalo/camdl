@@ -115,7 +115,7 @@ pub(crate) fn observed_rows(
         // offset). A row where the scored value or any referenced aux is `NA`
         // is a hole (present-together-or-hole).
         let aux_cols: Vec<(String, crate::pfilter::CellDomain)> =
-            crate::pfilter::stream_aux_columns(obs).into_iter()
+            sim::inference::multi_stream_obs::aux_refs_in_likelihood(&obs.likelihood).into_iter()
                 .map(|c| { let d = crate::pfilter::CellDomain::of(obs, &c); (c, d) })
                 .collect();
         let (aux, force_hole) = crate::pfilter::load_stream_aux(path, &aux_cols, cells.len())?;
@@ -196,7 +196,7 @@ pub(crate) fn design_rows(
              design file is read only in wide form (one stream per file) so far",
             obs.name));
     }
-    let columns = crate::pfilter::stream_aux_columns(obs);
+    let columns = sim::inference::multi_stream_obs::aux_refs_in_likelihood(&obs.likelihood);
     let Some(first) = columns.first() else {
         return Err(format!(
             "--design {path}: stream '{}' reads no design column, so it needs no design file",

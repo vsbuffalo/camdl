@@ -563,7 +563,7 @@ pub(crate) fn check_data_columns_supplied(
     obs: &ObservationModel,
     supply: ColumnSupply,
 ) -> Result<(), String> {
-    let aux = crate::pfilter::stream_aux_columns(obs);
+    let aux = sim::inference::multi_stream_obs::aux_refs_in_likelihood(&obs.likelihood);
     if aux.is_empty() {
         return Ok(());
     }
@@ -620,7 +620,7 @@ pub(crate) fn model_denominator_column(obs: &ObservationModel) -> Option<(String
     };
     let Expr::ObsColumnRef(w) = n else { return None };
     let col = w.obs_column_ref.clone();
-    if crate::pfilter::stream_aux_columns(obs) != vec![col.clone()] {
+    if sim::inference::multi_stream_obs::aux_refs_in_likelihood(&obs.likelihood) != vec![col.clone()] {
         return None;
     }
     Some((col, denominator.clone()))

@@ -2897,7 +2897,7 @@ pub(crate) fn load_long_form_stream_as_written(
         .map(|d| Ok::<_, String>(((*d).to_string(), col_idx(d, "dimension")?)))
         .collect::<Result<_, _>>()?;
 
-    let aux_cols = stream_aux_columns(obs_block);
+    let aux_cols = sim::inference::multi_stream_obs::aux_refs_in_likelihood(&obs_block.likelihood);
     let aux_idxs: Vec<(String, usize)> = aux_cols.iter()
         .map(|c| Ok::<_, String>((c.clone(), col_idx(c, "covariate")?)))
         .collect::<Result<_, _>>()?;
@@ -3050,43 +3050,6 @@ pub(crate) fn load_long_form_stream_as_written(
     let written = crate::caltime_load::cells_as_written(&own_raw, &own_times, opts);
 
     Ok((own_times, written, cells, aux))
-}
-
-/// The aux column names a stream's likelihood references (`Expr::ObsColumnRef`):
-/// a binomial denominator `n = tested`, a person-time offset, a reporting
-/// fraction. Returns them in declaration-stable order (de-duplicated).
-pub fn stream_aux_columns(obs: &ir::observation::ObservationModel) -> Vec<String> {
-    fn walk(e: &ir::expr::Expr, out: &mut Vec<String>) {
-        use ir::expr::Expr;
-        match e {
-            Expr::ObsColumnRef(w) => {
-                if !out.iter().any(|n| n == &w.obs_column_ref) {
-                    out.push(w.obs_column_ref.clone());
-                }
-            }
-            Expr::BinOp(w) => { walk(&w.bin_op.left, out); walk(&w.bin_op.right, out); }
-            Expr::UnOp(w) => walk(&w.un_op.arg, out),
-            Expr::Cond(w) => { walk(&w.cond.pred, out); walk(&w.cond.then, out); walk(&w.cond.else_, out); }
-            Expr::TableLookup(w) => { for ix in &w.table_lookup.indices { walk(ix, out); } }
-            Expr::UncheckedDim(w) => walk(&w.unchecked_dim.inner, out),
-            Expr::Reduce(w) => { for t in &w.reduce { walk(t, out); } }
-            _ => {}
-        }
-    }
-    use ir::observation::Likelihood as L;
-    let args: Vec<&ir::expr::Expr> = match &obs.likelihood {
-        L::Poisson(p) => vec![&p.rate.expr],
-        L::NegBinomial(nb) => vec![&nb.mean.expr, &nb.dispersion.expr],
-        L::Normal(n) => vec![&n.mean.expr, &n.sd.expr],
-        L::Binomial(b) => vec![&b.n, &b.p.expr],
-        L::BetaBinomial(bb) => vec![&bb.n, &bb.alpha.expr, &bb.beta.expr],
-        L::Beta(b) => vec![&b.mean.expr, &b.concentration.expr],
-        L::Bernoulli(b) => vec![&b.p.expr],
-        L::ZeroInflatedNegBinomial(zi) => vec![&zi.mean.expr, &zi.dispersion.expr, &zi.pi.expr],
-    };
-    let mut out = Vec::new();
-    for e in args { walk(e, &mut out); }
-    out
 }
 
 /// Load the per-observation auxiliary data for one stream (§3, §6.1): one
@@ -4352,5 +4315,150 @@ mod tests {
         assert!(write_run(&mut run, &files(Some(b"t\n".to_vec()))).unwrap().is_empty());
         let stored = run.finish().expect("the by-products are stored");
         assert!(stored.folder().join(Trace::KIND).is_dir() && stored.folder().join(FinalState::KIND).is_dir());
+    }
+
+    /// Proposal 2026-12-23, test 12: every likelihood family extracts its
+    /// referenced design columns once each in order of first appearance,
+    /// walking binary/unary ops, conditionals, reductions, table-lookup
+    /// indices, and `unchecked_dim`.
+    #[test]
+    fn design_columns_in_likelihood_all_families_and_expr_forms() {
+        use ir::Diffable;
+        use ir::expr::{
+            BinOp, CondExpr, CondWrap, Expr, ReduceWrap, TableLookupExpr, TableLookupWrap,
+            UnOp, UnOpExpr, UnOpWrap, UncheckedDimExpr, UncheckedDimWrap,
+        };
+        use ir::observation::{
+            BernoulliLikelihood, BetaBinomialLikelihood, BetaLikelihood, BinomialLikelihood,
+            Likelihood, NegBinomialLikelihood, NormalLikelihood, ObservationModel,
+            PoissonLikelihood, Projection, ZeroInflatedNegBinomialLikelihood,
+        };
+
+        let col = |name: &str| Expr::obs_column_ref(name);
+        let complex = |a: &str, b: &str, c: &str, d: &str, e: &str| {
+            // References `a` twice, `b` beside `a` in one arg, `c` inside Cond,
+            // `d` inside Reduce, `e` inside TableLookup index, plus UnOp and
+            // UncheckedDim wrappers.
+            let two_in_one = Expr::bin_op(BinOp::Add, col(a), col(b));
+            let dup_a = Expr::UnOp(UnOpWrap {
+                un_op: UnOpExpr { op: UnOp::Abs, arg: Box::new(col(a)) },
+            });
+            let cond = Expr::Cond(CondWrap {
+                cond: CondExpr {
+                    pred: Box::new(Expr::const_(1.0)),
+                    then: Box::new(col(c)),
+                    else_: Box::new(col(b)),
+                },
+            });
+            let red = Expr::Reduce(ReduceWrap { reduce: vec![col(d), col(a)] });
+            let tbl = Expr::TableLookup(TableLookupWrap {
+                table_lookup: TableLookupExpr {
+                    table: "T".into(),
+                    indices: vec![Expr::UncheckedDim(UncheckedDimWrap {
+                        unchecked_dim: UncheckedDimExpr {
+                            inner: Box::new(col(e)),
+                            dim: (0, 0),
+                            reason: "test".into(),
+                        },
+                    })],
+                },
+            });
+            Expr::bin_op(
+                BinOp::Add,
+                Expr::bin_op(BinOp::Add, two_in_one, dup_a),
+                Expr::bin_op(BinOp::Add, cond, Expr::bin_op(BinOp::Add, red, tbl)),
+            )
+        };
+        let obs_with = |likelihood: Likelihood| ObservationModel {
+            name: "s".into(),
+            source: "s".into(),
+            columns: vec![],
+            scored: "y".into(),
+            emit_schedule: None,
+            stratum: vec![],
+            covers: None,
+            projection: Projection::CurrentPop("I".into()),
+            projection_state_grad: Default::default(),
+            likelihood,
+        };
+        let cols_of = |lik: Likelihood| {
+            sim::inference::multi_stream_obs::aux_refs_in_likelihood(&obs_with(lik).likelihood)
+        };
+        let want5: Vec<String> = ["a", "b", "c", "d", "e"].into_iter().map(String::from).collect();
+        let want6: Vec<String> = ["a", "b", "c", "d", "e", "f"].into_iter().map(String::from).collect();
+        let want7: Vec<String> = ["a", "b", "c", "d", "e", "f", "g"].into_iter().map(String::from).collect();
+
+        // 1. Poisson(rate)
+        assert_eq!(
+            cols_of(Likelihood::Poisson(PoissonLikelihood {
+                rate: Diffable::new(complex("a", "b", "c", "d", "e")),
+            })),
+            want5,
+            "Poisson"
+        );
+        // 2. NegBinomial(mean, dispersion)
+        assert_eq!(
+            cols_of(Likelihood::NegBinomial(NegBinomialLikelihood {
+                mean: Diffable::new(complex("a", "b", "c", "d", "e")),
+                dispersion: Diffable::new(Expr::bin_op(BinOp::Add, col("b"), col("f"))),
+            })),
+            want6,
+            "NegBinomial"
+        );
+        // 3. Normal(mean, sd)
+        assert_eq!(
+            cols_of(Likelihood::Normal(NormalLikelihood {
+                mean: Diffable::new(complex("a", "b", "c", "d", "e")),
+                sd: Diffable::new(Expr::bin_op(BinOp::Add, col("a"), col("f"))),
+            })),
+            want6,
+            "Normal"
+        );
+        // 4. Binomial(n, p) — `n` precedes `p`
+        assert_eq!(
+            cols_of(Likelihood::Binomial(BinomialLikelihood {
+                n: Expr::bin_op(BinOp::Add, col("a"), col("b")),
+                p: Diffable::new(complex("b", "c", "d", "e", "f")),
+            })),
+            want6,
+            "Binomial"
+        );
+        // 5. BetaBinomial(n, alpha, beta) — `n`, then `alpha`, then `beta`
+        assert_eq!(
+            cols_of(Likelihood::BetaBinomial(BetaBinomialLikelihood {
+                n: col("a"),
+                alpha: Diffable::new(complex("b", "c", "d", "e", "f")),
+                beta: Diffable::new(Expr::bin_op(BinOp::Add, col("c"), col("g"))),
+            })),
+            want7,
+            "BetaBinomial"
+        );
+        // 6. Beta(mean, concentration)
+        assert_eq!(
+            cols_of(Likelihood::Beta(BetaLikelihood {
+                mean: Diffable::new(complex("a", "b", "c", "d", "e")),
+                concentration: Diffable::new(Expr::bin_op(BinOp::Add, col("d"), col("f"))),
+            })),
+            want6,
+            "Beta"
+        );
+        // 7. Bernoulli(p)
+        assert_eq!(
+            cols_of(Likelihood::Bernoulli(BernoulliLikelihood {
+                p: Diffable::new(complex("a", "b", "c", "d", "e")),
+            })),
+            want5,
+            "Bernoulli"
+        );
+        // 8. ZeroInflatedNegBinomial(mean, dispersion, pi)
+        assert_eq!(
+            cols_of(Likelihood::ZeroInflatedNegBinomial(ZeroInflatedNegBinomialLikelihood {
+                mean: Diffable::new(complex("a", "b", "c", "d", "e")),
+                dispersion: Diffable::new(Expr::bin_op(BinOp::Add, col("a"), col("f"))),
+                pi: Diffable::new(Expr::bin_op(BinOp::Add, col("f"), col("g"))),
+            })),
+            want7,
+            "ZeroInflatedNegBinomial"
+        );
     }
 }

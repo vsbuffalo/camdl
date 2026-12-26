@@ -396,7 +396,7 @@ impl HeldOutValues {
             };
             let obs = model.observations.iter().find(|o| o.name == t.stream)
                 .ok_or_else(|| format!("internal error: no observation block '{}'", t.stream))?;
-            let reads_design = !crate::pfilter::stream_aux_columns(obs).is_empty();
+            let reads_design = !sim::inference::multi_stream_obs::aux_refs_in_likelihood(&obs.likelihood).is_empty();
             let screened: Result<f64, String> = match row.cell {
                 None => Err(format!("its {named} is NA")),
                 Some(ObsCell::HeldOut(_)) => return Err(format!(

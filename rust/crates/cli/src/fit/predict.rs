@@ -3814,7 +3814,7 @@ fn run_predict(
                 // every draw is 0. An identically-zero band presented as a
                 // projection is the worst outcome available here, so the stream
                 // has no rows past the data and the omission is announced.
-                let aux_cols = crate::pfilter::stream_aux_columns(obs_ir);
+                let aux_cols = sim::inference::multi_stream_obs::aux_refs_in_likelihood(&obs_ir.likelihood);
                 if !aux_cols.is_empty() {
                     if noted.insert(obs_ir.source.clone()) {
                         out.say(format_args!(

@@ -60,10 +60,11 @@ use super::obs_model::{
     sample_obs_resolved, eval_obs_mean_resolved,
 };
 
-/// Collect every aux column name referenced (by `Expr::ObsColumnRef`) anywhere
-/// in a likelihood's argument expressions. These are the per-observation aux
-/// columns that must be present at every row whose value is present.
-fn aux_refs_in_likelihood(lik: &ir::observation::Likelihood) -> Vec<String> {
+/// Collect every design (aux) column name referenced (by `Expr::ObsColumnRef`)
+/// anywhere in a likelihood's argument expressions, returned once each in order
+/// of first appearance. These are the per-observation columns that must be
+/// present at every row whose value is present.
+pub fn aux_refs_in_likelihood(lik: &ir::observation::Likelihood) -> Vec<String> {
     use ir::observation::Likelihood as L;
     let mut out: Vec<String> = Vec::new();
     // The argument *expressions* (a `Diffable` arg contributes its `.expr`; `n`

@@ -179,7 +179,7 @@ pub(crate) fn held_out_refusal(
             fmt_time(run_end)
         ));
     }
-    for column in crate::pfilter::stream_aux_columns(obs) {
+    for column in sim::inference::multi_stream_obs::aux_refs_in_likelihood(&obs.likelihood) {
         let missing: Vec<_> = rows.iter().filter(|r| !r.design.iter().any(|(k, _)| *k == column)).collect();
         if !missing.is_empty() {
             why.push(format!(
