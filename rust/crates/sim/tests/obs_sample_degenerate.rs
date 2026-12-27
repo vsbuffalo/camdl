@@ -435,11 +435,26 @@ fn beta_binomial_non_positive_shape_draws_zero_and_counts() {
     let y = draw_one(lik(projected(), const_expr(2.0)), 2.0, 42);
     assert!(y > 0.0, "alpha = beta = 2 must draw from the BetaBinomial, got {y}");
 
-    // One-sided boundary point masses: exact 0 and n without bumping obs_sample_nan.
-    let before = nan_counter();
-    assert_eq!(draw_one(lik(projected(), const_expr(2.0)), 0.0, 42), 0.0);
-    assert_eq!(draw_one(lik(const_expr(2.0), projected()), 0.0, 42), 100.0);
-    assert_eq!(nan_counter(), before, "one-sided boundary point masses must not increment obs_sample_nan");
+    // One-sided boundary point masses: exact Ok(0.0) and Ok(100.0) via the
+    // fallible sampler (proves they are defined draws and never fall into the
+    // undefined/obs_sample_nan path, without racing the process-global counter
+    // against parallel tests).
+    for (which, l, want) in [
+        ("alpha = 0, beta = 2", lik(projected(), const_expr(2.0)), 0.0),
+        ("alpha = 2, beta = 0", lik(const_expr(2.0), projected()), 100.0),
+    ] {
+        let compiled = model_with_likelihood(l);
+        let obs = &compiled.model.observations[0];
+        let params = compiled.default_params.clone();
+        let try_sampler =
+            sim::inference::obs_model::compile_obs_try_sample_pf(obs, compiled.clone(), &params)
+                .expect("the fixture resolves");
+        let counts = vec![0_i64];
+        let mut rng = StatefulRng::new(42);
+        let got = try_sampler(0.0, None, 7.0, &counts, &[], &mut rng)
+            .unwrap_or_else(|e| panic!("{which} must succeed as an exact boundary draw, got {e:?}"));
+        assert_eq!(got, want, "{which} must draw {want}, got {got}");
+    }
 
     // Negative shapes, (0, 0), and infinite shapes are out of domain.
     for (which, l, val) in [
