@@ -4581,10 +4581,12 @@ and `beta_binomial`'s `mean` are dimensionless fractions, fed by a proportion
 arguments, or `zero_inflated`'s `pi` (§12.2.2), that is a compile-time constant
 (a number, arithmetic on numbers, or an unindexed `let` of one, as for the
 weights of a destination split, §9.1.2) must be a finite number in `[0, 1]`,
-except the `mean` of `beta` and `beta_binomial`, which must lie in the open
-interval `(0, 1)`: a mean of 0 or 1 makes `alpha = mean · concentration` or
-`beta = (1 − mean) · concentration` zero, which is not a distribution. `p = 1.5`
-is **E379**, and so is `mean = 0` or `mean = 1` ("outside (0, 1)"). A parameter
+except the `mean` of `beta`, which must lie in the open interval `(0, 1)`: a
+continuous Beta density is undefined when `alpha = mean · concentration` or
+`beta = (1 − mean) · concentration` is zero (whereas `beta_binomial` carries
+exact point-mass limits at `mean = 0` and `mean = 1` for finite positive
+`concentration`, matching `binomial`). `p = 1.5` is **E379**, and so is
+`beta(mean = 0, ...)` or `beta(mean = 1, ...)` ("outside (0, 1)"). A parameter
 is not checked when the model is compiled; declaring it `probability` keeps its
 values in `[0, 1]` (§4.4).
 
@@ -8122,7 +8124,7 @@ information.
 | E360 | Error   | Arithmetic with no meaning on a definite instant: `Instant + Instant`, a `sum` of instants, `k * Instant`, `Duration − Instant`, `Instant +` a unitless constant, a conditional choosing between an Instant and a duration (§2.1) |
 | E377 | Error   | A stratified compartment is named without indices in a transition's stoichiometry (§8.3) |
 | E378 | Error   | A reactive trigger's threshold is neither a constant nor a parameter (§13.9) |
-| E379 | Error   | A probability-valued distribution argument (`p`, `pi`, a `diagnostic_test` `sens` or `spec`) that is a constant outside `[0, 1]`, or a `beta`/`beta_binomial` `mean` that is a constant outside `(0, 1)`, or either not a finite number, in a measurement or an initial-value law (§12.2) |
+| E379 | Error   | A probability-valued distribution argument (`p`, `pi`, `beta_binomial` `mean`, a `diagnostic_test` `sens` or `spec`) that is a constant outside `[0, 1]`, or a `beta` `mean` that is a constant outside `(0, 1)`, or either not a finite number, in a measurement or an initial-value law (§12.2) |
 | E380 | Error   | Table kind/unit mismatch: `rate` requires a per-time unit, `duration` requires a duration unit, `count`/`probability`/`instant` take no unit (§6.1) |
 | E381 | Error   | Table axis label error: repeated dimension without distinct labels, duplicate axis label, axis label colliding with the table name, or explicit label shadowing another declared dimension (§6.1) |
 | E382 | Error   | A constant table cell or `default` value is non-finite (before or after unit conversion) or outside its declared kind's range (§6.1) |

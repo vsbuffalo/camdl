@@ -10869,7 +10869,7 @@ let rec probability_args (l : likelihood_kind) (acc : test_accuracy option)
       | LikBeta _ ->
         [ ("beta", "mean", "", "a proportion", true) ]
       | LikBetaBinomial _ ->
-        [ ("beta_binomial", "mean", "", "a probability", true) ]
+        [ ("beta_binomial", "mean", "each of the `n` trials is a success", "a probability", false) ]
       | LikNegBinomial _ | LikPoisson _ | LikNormal _ | LikReported _ -> []
     in
     List.concat_map (fun (family, arg, meaning, noun, open_) ->
@@ -10905,13 +10905,14 @@ let check_probability_args ctx ~(subject : string) ~(loc : Diagnostics.loc)
            positive result, `sens * p + (1 - spec) * (1 - p)`, is a \
            probability only when `sens` and `spec` lie in [0, 1]"
           pa.pa_arg pa.pa_meaning
-      | ("beta" | "beta_binomial"), _ ->
-        Printf.sprintf
-          "`mean` is the expected %s, so it lies in (0, 1); `alpha = mean * \
-           concentration` and `beta = (1 - mean) * concentration` are \
-           positive only strictly inside it"
-          (if pa.pa_family = "beta" then "value of the observed proportion"
-           else "probability of success of each of the `n` trials")
+      | "beta", _ ->
+        "`mean` is the expected value of the observed proportion, so it lies \
+         in (0, 1); `alpha = mean * concentration` and `beta = (1 - mean) * \
+         concentration` are positive only strictly inside it"
+      | "beta_binomial", _ ->
+        "`mean` is the expected probability of success of each of the `n` \
+         trials, so it lies in [0, 1] (`mean = 0` and `mean = 1` are the \
+         exact point-mass limits at `k = 0` and `k = n`)"
       | _ ->
         Printf.sprintf "`%s` is the probability that %s, so it lies in [0, 1]"
           pa.pa_arg pa.pa_meaning

@@ -10689,9 +10689,11 @@ let test_probability_args_out_of_range_rejected () =
        "y ~ beta_binomial(n = N_tested, mean = 1.2, concentration = 10)",
        "beta_binomial `mean`") ]
 
-(** The `mean` of `beta` and `beta_binomial` lies in the open interval (0, 1):
-    an endpoint makes a shape parameter zero. Both endpoints are E379, and the
-    message says "outside (0, 1)". gh#1338 *)
+(** The `mean` of `beta` lies in the open interval (0, 1): an endpoint makes a
+    continuous Beta shape parameter zero, so both endpoints are E379 ("outside
+    (0, 1)"). `beta_binomial` carries exact point-mass limits at `mean = 0` and
+    `mean = 1` (gh#1456), so it lies in the closed interval [0, 1] alongside
+    `binomial`. gh#1338 / gh#1456 *)
 let test_beta_mean_open_interval () =
   List.iter (fun (columns, measurement, contains) ->
       compile_expect_error_code ~code:"E379" ~contains
@@ -10701,17 +10703,18 @@ let test_beta_mean_open_interval () =
       ("time : time, y : probability",
        "y ~ beta(mean = lab + 0.1, concentration = 10)", "`mean` is 1, outside (0, 1)");
       ("time : time, y : count",
-       "y ~ beta_binomial(n = N_tested, mean = 0, concentration = 10)",
-       "`mean` is 0, outside (0, 1)");
-      ("time : time, y : count",
-       "y ~ beta_binomial(n = N_tested, mean = 1, concentration = 10)",
-       "`mean` is 1, outside (0, 1)") ];
-  (* A value strictly inside compiles, and the closed families keep both
-     endpoints. *)
+       "y ~ beta_binomial(n = N_tested, mean = 0 - 0.1, concentration = 10)",
+       "`mean` is -0.1, outside [0, 1]") ];
+  (* A value strictly inside compiles for `beta`, and the closed families —
+     including `beta_binomial` — accept both endpoints 0 and 1. *)
   ignore (compile_expect_ok (probability_arg_src ~columns:"time : time, y : probability"
     ~measurement:"y ~ beta(mean = 0.5, concentration = 10)" ()));
   ignore (compile_expect_ok (probability_arg_src ~columns:"time : time, y : count"
-    ~measurement:"y ~ binomial(n = N_tested, p = 1)" ()))
+    ~measurement:"y ~ binomial(n = N_tested, p = 1)" ()));
+  ignore (compile_expect_ok (probability_arg_src ~columns:"time : time, y : count"
+    ~measurement:"y ~ beta_binomial(n = N_tested, mean = 0, concentration = 10)" ()));
+  ignore (compile_expect_ok (probability_arg_src ~columns:"time : time, y : count"
+    ~measurement:"y ~ beta_binomial(n = N_tested, mean = 1, concentration = 10)" ()))
 
 (** A `diagnostic_test`'s base `p` is checked as written, not as rewritten:
     with `sens = spec = 0.5` the rewritten `p` is 0.5 whatever the base's. *)

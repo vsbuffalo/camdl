@@ -60,20 +60,34 @@ pub fn negbin_logpmf_grad(y: f64, mu: f64, k: f64) -> (f64, f64) {
 /// observed count. The combinatorial `logC(n,k)` term has no α/β dependence
 /// and drops out. Mirrors the `(d_mu, d_k)` shape of `negbin_logpmf_grad`.
 ///
-/// Returns `(0.0, 0.0)` outside the domain (`α ≤ 0`, `β ≤ 0`, or `k > n`),
-/// matching the value function's `NEG_INFINITY` clamp — the gradient of a
-/// constant `-inf` floor is zero, consistent with the other helpers.
+/// Returns `(0.0, 0.0)` outside the domain (`α < 0`, `β < 0`, `(α, β) = (0, 0)`,
+/// non-finite shapes, or `k > n`), and at the impossible-outcome boundary points
+/// (`α = 0, β > 0, k > 0` or `β = 0, α > 0, k < n`), matching the value
+/// function's `NEG_INFINITY` floor. At the smooth one-sided boundary point
+/// masses (`α = 0, β > 0 finite, k = 0` and `β = 0, α > 0 finite, k = n`),
+/// returns the exact finite right-hand partial derivatives:
+/// `∂log P(K=0)/∂α|_{α=0+} = ψ(β) − ψ(n + β)`, `∂/∂β = 0`, and symmetrically
+/// for `k = n` at `β = 0+`.
 pub fn beta_binomial_logpmf_grad(k: f64, n: f64, alpha: f64, beta: f64) -> (f64, f64) {
     // See the value sibling: NaN passes every `<=` guard. Return the zero
     // gradient of the -inf floor rather than a NaN that would poison the
     // NUTS Hamiltonian.
     if alpha.is_nan() || beta.is_nan() || k.is_nan() || n.is_nan() { return (0.0, 0.0); }
-    if alpha <= 0.0 || beta <= 0.0 || k > n { return (0.0, 0.0); }
+    if !alpha.is_finite() || !beta.is_finite() || n < 0.0 || k > n { return (0.0, 0.0); }
+    let n_round = n.round().max(0.0);
+    if n_round == 0.0 { return (0.0, 0.0); }
     let k = k.round().max(0.0);
+    if alpha == 0.0 && beta > 0.0 {
+        return if k == 0.0 { (digamma(beta) - digamma(n_round + beta), 0.0) } else { (0.0, 0.0) };
+    }
+    if beta == 0.0 && alpha > 0.0 {
+        return if k == n_round { (0.0, digamma(alpha) - digamma(n_round + alpha)) } else { (0.0, 0.0) };
+    }
+    if alpha <= 0.0 || beta <= 0.0 { return (0.0, 0.0); }
     let psi_apb = digamma(alpha + beta);
-    let psi_napb = digamma(n + alpha + beta);
+    let psi_napb = digamma(n_round + alpha + beta);
     let d_alpha = digamma(k + alpha) - digamma(alpha) - psi_napb + psi_apb;
-    let d_beta = digamma(n - k + beta) - digamma(beta) - psi_napb + psi_apb;
+    let d_beta = digamma(n_round - k + beta) - digamma(beta) - psi_napb + psi_apb;
     (d_alpha, d_beta)
 }
 
@@ -595,39 +609,36 @@ pub fn beta_binomial_logpmf(k: u64, n: u64, alpha: f64, beta: f64) -> f64 {
     // A NaN argument is false for every `<=` / `<` comparison below, so
     // without this it walks past the domain guard into lgamma/ln and returns
     // NaN. A NaN poisons every downstream sum; the -inf floor kills one
-    // particle. (No zero branch here, unlike negbin/poisson/binomial — a zero
-    // shape is out of domain, not a boundary value; see the guard below.)
+    // particle.
     if alpha.is_nan() || beta.is_nan() { return f64::NEG_INFINITY; }
     if k > n { return f64::NEG_INFINITY; }
-    // Why this refuses where `n == 0` above returns a value, which reads as an
-    // inconsistency until you see that the two boundaries are different kinds.
+    // One-sided boundary point-mass limits (gh#1456):
     //
-    // `n` is a count: `n == 0` is inside the domain, one outcome is possible,
-    // and the density there is exactly 1. `alpha`/`beta` are Beta shape
-    // parameters: `Beta(a, 0)` is improper, so a zero shape is outside the
-    // domain and the value only exists as a limit (as `beta -> 0+` the
-    // beta-binomial tends to a point mass at `k == n`). We do not evaluate that
-    // limit, because a model reaching it is stating a certainty it cannot
-    // support -- most often a `mean` written as a ratio whose denominator lost
-    // a term, which is a modelling defect worth surfacing rather than smoothing
-    // over.
+    // Under the `(mean, concentration)` parameterization (`alpha = mean * phi`,
+    // `beta = (1 - mean) * phi`), discrete stochastic flow ratios routinely hit
+    // exact `mean = 0` (`0 / positive` -> `alpha = 0, beta = phi > 0`) or exact
+    // `mean = 1` (`positive / positive` -> `alpha = phi > 0, beta = 0`).
     //
-    // Stan draws the same line with two different validators, in
-    // `stan/math/prim/prob/beta_binomial_lpmf.hpp` (verified at tag v4.8.1):
-    // `check_nonnegative(..., "Population size parameter", N_ref)` admits
-    // `N == 0`, while `check_positive_finite(..., alpha_ref)` and the matching
-    // `beta_ref` call exclude zero and raise a domain error. Its sibling
-    // `binomial_lpmf.hpp` uses `check_bounded(..., theta_ref, 0.0, 1.0)`, which
-    // is inclusive -- so `p == 1` is in-domain there, which is why
-    // `binom_logpmf` above returns the limit at that boundary and this function
-    // does not at its own. The `n == 0` branch above matches Stan on the first
-    // of these (measured against CmdStan 2.39.0); this guard matches Stan on
-    // the second.
+    // Taking the exact limit at fixed finite positive opposite shape:
+    //   lim_{alpha -> 0+} P(K = k | n, alpha, beta) = 1_{k = 0}
+    //   lim_{beta  -> 0+} P(K = k | n, alpha, beta) = 1_{k = n}
+    // matching `binom_logpmf` at `p = 0` and `p = 1`.
     //
-    // We return -inf where Stan raises. In a particle filter that is the
-    // gentler form: it kills one particle and lets resampling continue, where
-    // an exception would tear down the run.
-    if alpha <= 0.0 || beta <= 0.0 { return f64::NEG_INFINITY; }
+    // This is an intentional, narrow departure from Stan's strict-positive
+    // validator (`check_positive_finite` in `beta_binomial_lpmf.hpp`) for the
+    // two well-defined one-sided limits only. When BOTH shapes are zero
+    // (`concentration = 0`, where the limit depends on the path ratio
+    // `alpha / (alpha + beta)`), or when either shape is negative or infinite,
+    // the distribution stays out of domain (`-inf`).
+    if alpha == 0.0 && beta > 0.0 && beta.is_finite() {
+        return if k == 0 { 0.0 } else { f64::NEG_INFINITY };
+    }
+    if beta == 0.0 && alpha > 0.0 && alpha.is_finite() {
+        return if k == n { 0.0 } else { f64::NEG_INFINITY };
+    }
+    if alpha <= 0.0 || beta <= 0.0 || !alpha.is_finite() || !beta.is_finite() {
+        return f64::NEG_INFINITY;
+    }
     let lbeta = |a: f64, b: f64| lgamma(a) + lgamma(b) - lgamma(a + b);
     lgamma(n as f64 + 1.0) - lgamma(k as f64 + 1.0) - lgamma((n - k) as f64 + 1.0)
         + lbeta(k as f64 + alpha, (n - k) as f64 + beta)
@@ -1272,9 +1283,55 @@ mod tests {
     /// floor that `beta_binomial_logpmf` produces there.
     #[test]
     fn test_beta_binomial_grad_out_of_domain() {
-        assert_eq!(beta_binomial_logpmf_grad(5.0, 10.0, 0.0, 3.0), (0.0, 0.0)); // α ≤ 0
-        assert_eq!(beta_binomial_logpmf_grad(5.0, 10.0, 2.0, -1.0), (0.0, 0.0)); // β ≤ 0
+        assert_eq!(beta_binomial_logpmf_grad(5.0, 10.0, 0.0, 3.0), (0.0, 0.0)); // boundary k > 0
+        assert_eq!(beta_binomial_logpmf_grad(5.0, 10.0, 3.0, 0.0), (0.0, 0.0)); // boundary k < n
+        assert_eq!(beta_binomial_logpmf_grad(0.0, 10.0, 0.0, 0.0), (0.0, 0.0)); // (0, 0)
+        assert_eq!(beta_binomial_logpmf_grad(5.0, 10.0, 2.0, -1.0), (0.0, 0.0)); // β < 0
+        assert_eq!(beta_binomial_logpmf_grad(0.0, 10.0, f64::INFINITY, 3.0), (0.0, 0.0)); // inf
         assert_eq!(beta_binomial_logpmf_grad(11.0, 10.0, 2.0, 3.0), (0.0, 0.0)); // k > n
+    }
+
+    /// gh#1456: exact one-sided boundary point-mass limits at `alpha = 0, beta > 0`
+    /// (`mean = 0`) and `alpha > 0, beta = 0` (`mean = 1`), plus right-hand
+    /// finite-difference gradient verification.
+    #[test]
+    fn test_beta_binomial_boundary_limits_and_grad() {
+        // Point mass at k = 0 when alpha = 0, beta > 0 finite.
+        assert_eq!(beta_binomial_logpmf(0, 10, 0.0, 5.0), 0.0);
+        assert_eq!(beta_binomial_logpmf(1, 10, 0.0, 5.0), f64::NEG_INFINITY);
+        assert_eq!(beta_binomial_logpmf(10, 10, 0.0, 5.0), f64::NEG_INFINITY);
+
+        // Point mass at k = n when alpha > 0 finite, beta = 0.
+        assert_eq!(beta_binomial_logpmf(10, 10, 5.0, 0.0), 0.0);
+        assert_eq!(beta_binomial_logpmf(9, 10, 5.0, 0.0), f64::NEG_INFINITY);
+        assert_eq!(beta_binomial_logpmf(0, 10, 5.0, 0.0), f64::NEG_INFINITY);
+
+        // Both zero (concentration = 0), negative, and infinite shapes remain -inf.
+        assert_eq!(beta_binomial_logpmf(0, 10, 0.0, 0.0), f64::NEG_INFINITY);
+        assert_eq!(beta_binomial_logpmf(10, 10, 0.0, 0.0), f64::NEG_INFINITY);
+        assert_eq!(beta_binomial_logpmf(0, 10, -1e-6, 5.0), f64::NEG_INFINITY);
+        assert_eq!(beta_binomial_logpmf(10, 10, 5.0, -1e-6), f64::NEG_INFINITY);
+        assert_eq!(beta_binomial_logpmf(0, 10, 0.0, f64::INFINITY), f64::NEG_INFINITY);
+        assert_eq!(beta_binomial_logpmf(10, 10, f64::INFINITY, 0.0), f64::NEG_INFINITY);
+        assert_eq!(beta_binomial_logpmf(5, 10, f64::INFINITY, 3.0), f64::NEG_INFINITY);
+
+        // Right-hand FD gradient at (alpha = 0+, beta, k = 0) and (alpha, beta = 0+, k = n).
+        let h = 1e-7;
+        for &(n, phi) in &[(1u64, 2.5_f64), (10, 5.0), (40, 15.0)] {
+            let (da0, db0) = beta_binomial_logpmf_grad(0.0, n as f64, 0.0, phi);
+            let fd_a0 = (beta_binomial_logpmf(0, n, h, phi) - beta_binomial_logpmf(0, n, 0.0, phi)) / h;
+            let fd_b0 = (beta_binomial_logpmf(0, n, 0.0, phi + h) - beta_binomial_logpmf(0, n, 0.0, phi)) / h;
+            assert!((da0 - fd_a0).abs() < 1e-5, "n={n}, phi={phi}: da0={da0} vs fd={fd_a0}");
+            assert_eq!(db0, 0.0);
+            assert_eq!(fd_b0, 0.0);
+
+            let (da1, db1) = beta_binomial_logpmf_grad(n as f64, n as f64, phi, 0.0);
+            let fd_a1 = (beta_binomial_logpmf(n, n, phi + h, 0.0) - beta_binomial_logpmf(n, n, phi, 0.0)) / h;
+            let fd_b1 = (beta_binomial_logpmf(n, n, phi, h) - beta_binomial_logpmf(n, n, phi, 0.0)) / h;
+            assert_eq!(da1, 0.0);
+            assert_eq!(fd_a1, 0.0);
+            assert!((db1 - fd_b1).abs() < 1e-5, "n={n}, phi={phi}: db1={db1} vs fd={fd_b1}");
+        }
     }
 }
 

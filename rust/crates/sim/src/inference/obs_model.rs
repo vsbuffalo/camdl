@@ -398,9 +398,16 @@ pub(crate) fn explain_likelihood_neg_inf(
                 nan("beta")
             } else if k > n_int {
                 NegInfCause::CountExceedsTrials
-            } else if a <= 0.0 {
+            } else if (a == 0.0 && b > 0.0 && b.is_finite() && k != 0)
+                || (b == 0.0 && a > 0.0 && a.is_finite() && k != n_int)
+            {
+                // One-sided boundary point-mass limits (`mean = 0` or `mean = 1`
+                // with positive finite concentration): valid degenerate
+                // distribution whose support excludes `k`, matching Binomial.
+                outside
+            } else if a <= 0.0 || !a.is_finite() {
                 domain("alpha", a)
-            } else if b <= 0.0 {
+            } else if b <= 0.0 || !b.is_finite() {
                 domain("beta", b)
             } else {
                 NegInfCause::Unclassified
@@ -1055,10 +1062,19 @@ pub(crate) fn try_sample_obs_resolved(
             // matching `beta_binomial_logpmf`, without consuming RNG.
             if n_int == 0 { return Ok(0.0); }
             let alpha_raw = eval_resolved(alpha, &ctx(projected));
+            let beta_raw = eval_resolved(beta, &ctx(projected));
+            // Exact one-sided boundary point masses (`mean = 0` → k = 0,
+            // `mean = 1` → k = n), consuming zero RNG, matching
+            // `beta_binomial_logpmf` and `Binomial`.
+            if alpha_raw == 0.0 && is_positive_finite(beta_raw) {
+                return Ok(0.0);
+            }
+            if beta_raw == 0.0 && is_positive_finite(alpha_raw) {
+                return Ok(n_int as f64);
+            }
             if !is_positive_finite(alpha_raw) {
                 return Err(SampleUndefined { arg: "alpha", value: alpha_raw });
             }
-            let beta_raw = eval_resolved(beta, &ctx(projected));
             if !is_positive_finite(beta_raw) {
                 return Err(SampleUndefined { arg: "beta", value: beta_raw });
             }
@@ -1182,12 +1198,14 @@ pub(crate) fn eval_obs_mean_resolved(
         }
         ResolvedLikelihood::Binomial { n, p, .. } => {
             let n_val = eval_resolved(n, &ctx(projected));
+            if n_val == 0.0 { return 0.0; }
             let p_val = eval_resolved(p, &ctx(projected));
             n_val * p_val
         }
         ResolvedLikelihood::BetaBinomial { n, alpha, beta, .. } => {
             // E[BetaBinomial(n, α, β)] = n · α / (α + β)
             let n_val = eval_resolved(n, &ctx(projected));
+            if n_val == 0.0 { return 0.0; }
             let alpha_val = eval_resolved(alpha, &ctx(projected));
             let beta_val  = eval_resolved(beta,  &ctx(projected));
             let denom = (alpha_val + beta_val).max(LOG_PROB_FLOOR);
@@ -1810,11 +1828,91 @@ mod tests {
         ).unwrap_err();
         assert_eq!(err.arg, "alpha");
 
-        let err = try_sample_obs_resolved(
-            &beta_binomial_likelihood(10.0, 0.0, 1.0), 0.0, 0.0, &[], &params,
-            &compiled, &int_s, &real_s, &mut rng,
-        ).unwrap_err();
-        assert_eq!(err.arg, "alpha");
+        // One-sided boundary point masses (`mean = 0` → 0, `mean = 1` → n)
+        // succeed without consuming RNG (gh#1456).
+        let mut rng_b0 = StatefulRng::new(99);
+        let mut fresh_b0 = StatefulRng::new(99);
+        assert_eq!(
+            try_sample_obs_resolved(
+                &beta_binomial_likelihood(10.0, 0.0, 3.0), 0.0, 0.0, &[], &params,
+                &compiled, &int_s, &real_s, &mut rng_b0,
+            ),
+            Ok(0.0)
+        );
+        assert_eq!(rng_b0.uniform(), fresh_b0.uniform(), "alpha = 0, beta > 0 consumes no RNG");
+
+        let mut rng_b1 = StatefulRng::new(99);
+        let mut fresh_b1 = StatefulRng::new(99);
+        assert_eq!(
+            try_sample_obs_resolved(
+                &beta_binomial_likelihood(10.0, 3.0, 0.0), 0.0, 1.0, &[], &params,
+                &compiled, &int_s, &real_s, &mut rng_b1,
+            ),
+            Ok(10.0)
+        );
+        assert_eq!(rng_b1.uniform(), fresh_b1.uniform(), "alpha > 0, beta = 0 consumes no RNG");
+
+        // Both shapes zero (`concentration = 0`), negative, or infinite stay rejected.
+        for (a, b, expected_arg) in [
+            (0.0, 0.0, "alpha"),
+            (-1.0, 3.0, "alpha"),
+            (3.0, -1.0, "beta"),
+            (f64::INFINITY, 3.0, "alpha"),
+            (3.0, f64::INFINITY, "beta"),
+        ] {
+            let err = try_sample_obs_resolved(
+                &beta_binomial_likelihood(10.0, a, b), 0.0, 0.0, &[], &params,
+                &compiled, &int_s, &real_s, &mut rng,
+            ).unwrap_err();
+            assert_eq!(err.arg, expected_arg, "beta_binomial({a}, {b})");
+        }
+
+        // `explain_likelihood_neg_inf` classifies impossible boundary counts as
+        // `ObservedOutsideSupport` (genuine zero weight), while `(0, 0)` and
+        // negative/infinite shapes remain `ArgumentOutOfDomain`.
+        assert_eq!(
+            explain_likelihood_neg_inf(
+                &beta_binomial_likelihood(10.0, 0.0, 3.0), 0.0, 0.0, 1.0, &[], &params,
+                &compiled, &int_s, &real_s,
+            ),
+            NegInfCause::ObservedOutsideSupport { observed: 1.0 }
+        );
+        assert_eq!(
+            explain_likelihood_neg_inf(
+                &beta_binomial_likelihood(10.0, 3.0, 0.0), 0.0, 1.0, 9.0, &[], &params,
+                &compiled, &int_s, &real_s,
+            ),
+            NegInfCause::ObservedOutsideSupport { observed: 9.0 }
+        );
+        assert!(matches!(
+            explain_likelihood_neg_inf(
+                &beta_binomial_likelihood(10.0, 0.0, 0.0), 0.0, 0.0, 0.0, &[], &params,
+                &compiled, &int_s, &real_s,
+            ),
+            NegInfCause::ArgumentOutOfDomain { ref arg, .. } if arg == "alpha"
+        ));
+        // `eval_obs_mean_resolved` returns exact 0 / n at boundaries and 0 at n = 0 even with NaN shapes.
+        assert_eq!(
+            eval_obs_mean_resolved(
+                &beta_binomial_likelihood(10.0, 0.0, 3.0), 0.0, 0.0, &[], &params,
+                &compiled, &int_s, &real_s,
+            ),
+            0.0
+        );
+        assert_eq!(
+            eval_obs_mean_resolved(
+                &beta_binomial_likelihood(10.0, 3.0, 0.0), 0.0, 1.0, &[], &params,
+                &compiled, &int_s, &real_s,
+            ),
+            10.0
+        );
+        assert_eq!(
+            eval_obs_mean_resolved(
+                &beta_binomial_likelihood(0.0, f64::NAN, f64::NAN), 0.0, f64::NAN, &[], &params,
+                &compiled, &int_s, &real_s,
+            ),
+            0.0
+        );
 
         // Negative or NaN n is rejected even if probability is valid.
         for bad_n in [-1.0, f64::NAN] {

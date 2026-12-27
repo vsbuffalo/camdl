@@ -417,11 +417,12 @@ fn binomial_out_of_range_p_draws_zero_and_counts() {
     }
 }
 
-/// gh#925 sibling: a non-positive BetaBinomial shape is outside the domain —
-/// `beta_binomial_logpmf` returns `-inf` for `alpha <= 0` or `beta <= 0` —
-/// so it has no defined draw. Pre-fix the sampler floored each shape at
-/// `LOG_PROB_FLOOR` and drew from `Beta(1e-300, ·)`: a point mass at 0 or at
-/// `n`, uncounted.
+/// gh#925 / gh#1456: negative BetaBinomial shapes, `(0, 0)` (zero
+/// concentration), and infinite shapes are outside the domain and have no
+/// defined draw — `sample_obs_resolved` emits `0` and counts `obs_sample_nan`.
+/// One-sided zero shapes (`alpha = 0, beta > 0` finite and `alpha > 0 finite,
+/// beta = 0`) are exact boundary point masses at `0` and `n` respectively and
+/// succeed without incrementing `obs_sample_nan`.
 #[test]
 fn beta_binomial_non_positive_shape_draws_zero_and_counts() {
     let lik = |alpha: Expr, beta: Expr| Likelihood::BetaBinomial(BetaBinomialLikelihood {
@@ -433,16 +434,24 @@ fn beta_binomial_non_positive_shape_draws_zero_and_counts() {
     let y = draw_one(lik(projected(), const_expr(2.0)), 2.0, 42);
     assert!(y > 0.0, "alpha = beta = 2 must draw from the BetaBinomial, got {y}");
 
-    for shape in [0.0, -1.0] {
-        for (which, l) in [
-            ("beta", lik(const_expr(2.0), projected())),
-            ("alpha", lik(projected(), const_expr(2.0))),
-        ] {
-            let before = nan_counter();
-            let y = draw_one(l, shape, 42);
-            assert_eq!(y, 0.0, "{which} = {shape} must draw 0, got {y}");
-            assert!(nan_counter() > before, "{which} = {shape} must increment obs_sample_nan");
-        }
+    // One-sided boundary point masses: exact 0 and n without bumping obs_sample_nan.
+    let before = nan_counter();
+    assert_eq!(draw_one(lik(projected(), const_expr(2.0)), 0.0, 42), 0.0);
+    assert_eq!(draw_one(lik(const_expr(2.0), projected()), 0.0, 42), 100.0);
+    assert_eq!(nan_counter(), before, "one-sided boundary point masses must not increment obs_sample_nan");
+
+    // Negative shapes, (0, 0), and infinite shapes are out of domain.
+    for (which, l, val) in [
+        ("beta = -1", lik(const_expr(2.0), projected()), -1.0),
+        ("alpha = -1", lik(projected(), const_expr(2.0)), -1.0),
+        ("alpha = beta = 0", lik(projected(), projected()), 0.0),
+        ("alpha = inf", lik(projected(), const_expr(2.0)), f64::INFINITY),
+        ("beta = inf", lik(const_expr(2.0), projected()), f64::INFINITY),
+    ] {
+        let before = nan_counter();
+        let y = draw_one(l, val, 42);
+        assert_eq!(y, 0.0, "{which} must draw 0, got {y}");
+        assert!(nan_counter() > before, "{which} must increment obs_sample_nan");
     }
 }
 
