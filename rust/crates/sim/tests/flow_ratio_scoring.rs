@@ -312,13 +312,24 @@ fn a_window_with_no_denominator_events_projects_nan_under_every_family() {
         let a = &obs.stream_attempts(1, &live, 0, &params)[0];
         assert_eq!(
             a.neg_inf_causes,
-            vec![(NegInfCause::ArgumentNaN { arg: arg.into() }, 1)],
-            "{label}: the refusal names the argument: {a}"
+            vec![(NegInfCause::UndefinedFlowKernel { arg: arg.into(), n_trials: Some(5) }, 1)],
+            "{label}: the refusal names the undefined flow kernel and trial count: {a}"
+        );
+        // An undefined observation kernel is NOT a genuine zero likelihood
+        // (`is_genuine_zero_weight == false`, stays `ReplicateOutcome::Failed`).
+        assert!(!a.neg_inf_causes[0].0.is_genuine_zero_weight());
+        assert!(
+            !sim::inference::particle_filter::FilterCollapse {
+                obs_index: 1,
+                attempts: vec![a.clone()],
+            }
+            .is_genuine_zero_likelihood(),
+            "{label}: 0 / 0 with n > 0 must remain Failed, never Collapsed"
         );
     }
 
     // A fraction reported directly, and a binary outcome: no `n` to be zero,
-    // so the row is refused outright, and the refusal names the argument.
+    // so the row is refused outright, and the refusal names the undefined flow kernel.
     for (label, lik, kind, observed, arg) in [
         ("beta", beta(), ParamKind::Probability, 0.4, "mean"),
         ("bernoulli", bernoulli(), ParamKind::Count, 1.0, "p"),
@@ -334,8 +345,79 @@ fn a_window_with_no_denominator_events_projects_nan_under_every_family() {
         let a = &obs.stream_attempts(0, &live, 0, &params)[0];
         assert_eq!(
             a.neg_inf_causes,
-            vec![(NegInfCause::ArgumentNaN { arg: arg.into() }, 1)],
-            "{label}: the refusal names the argument: {a}"
+            vec![(NegInfCause::UndefinedFlowKernel { arg: arg.into(), n_trials: None }, 1)],
+            "{label}: the refusal names the undefined flow kernel: {a}"
         );
+        assert!(!a.neg_inf_causes[0].0.is_genuine_zero_weight());
     }
+}
+
+/// An `n = 0, k = 0` row on a `FlowRatio` stream with `0 / 0` defines a valid
+/// degenerate kernel (`P(K=0|n=0) = 1`, `log_lik = 0.0`), so its `NaN`
+/// projection must not turn an unrelated sibling stream's genuine zero-weight
+/// collapse (`ObservedOutsideSupport`) into `Failed`.
+#[test]
+fn zero_trial_flow_ratio_does_not_poison_sibling_genuine_collapse() {
+    let ratio_obs = ratio_stream(
+        "comm_frac",
+        ParamKind::Count,
+        Likelihood::BetaBinomial(BetaBinomialLikelihood {
+            n: Expr::obs_column_ref("n_deaths"),
+            alpha: Diffable::new(Expr::bin_op(BinOp::Mul, projected(), Expr::const_(50.0))),
+            beta: Diffable::new(Expr::bin_op(
+                BinOp::Mul,
+                Expr::bin_op(BinOp::Sub, Expr::const_(1.0), projected()),
+                Expr::const_(50.0),
+            )),
+        }),
+        &["n_deaths"],
+    );
+    let count_obs = ir::observation::ObservationModel {
+        name: "deaths".into(),
+        source: "deaths".into(),
+        columns: vec![
+            ObsColumn { name: "time".into(), role: ColumnRole::Time },
+            ObsColumn { name: "deaths".into(), role: ColumnRole::Value(ParamKind::Count) },
+        ],
+        scored: "deaths".into(),
+        emit_schedule: None,
+        stratum: vec![],
+        covers: Some(Covers::Until { offset: 0.0, span: 7.0 }),
+        projection: Projection::CumulativeFlow("comm".into()),
+        projection_state_grad: Default::default(),
+        likelihood: Likelihood::Poisson(ir::observation::PoissonLikelihood {
+            rate: Diffable::new(projected()),
+        }),
+    };
+    let compiled = model(0.0, 0.0, vec![ratio_obs.clone(), count_obs.clone()]);
+    let p_ratio = StreamProjection::from_ir(&ratio_obs.projection, &compiled, &ratio_obs.name).unwrap();
+    let p_count = StreamProjection::from_ir(&count_obs.projection, &compiled, &count_obs.name).unwrap();
+    let specs = vec![
+        StreamSpec {
+            projection: p_ratio.clone(),
+            ir_model: ratio_obs,
+            observations: dense_cells(vec![0.0]),
+            times: StreamTimes::contiguous_for(&p_ratio, 0.0, vec![7.0]).unwrap(),
+            aux: vec![vec![("n_deaths".into(), 0.0)]],
+        },
+        StreamSpec::dense(0.0, p_count, count_obs, dense_cells(vec![3.0]), vec![7.0]),
+    ];
+    let (bound, _) = BoundObs::bind(0.0, specs).expect("bind");
+    let obs = MultiStreamObsModel::new(bound, compiled.clone()).expect("obs");
+    let params = compiled.default_params.clone();
+    let counts = vec![0i64; compiled.int_local_to_global.len()];
+    // acc: [ratio_num=0, ratio_den=0, deaths=0].
+    let acc = vec![0u64, 0, 0];
+    let live: Vec<(&[u64], &[i64])> = vec![(&acc[..], &counts[..])];
+    let attempts = obs.stream_attempts(0, &live, 0, &params);
+    assert_eq!(attempts[0].n_neg_inf, 0, "n = 0 row scored 0.0");
+    assert_eq!(attempts[1].n_neg_inf, 1, "Poisson(0) against k = 3 scored -inf");
+    assert!(
+        sim::inference::particle_filter::FilterCollapse {
+            obs_index: 0,
+            attempts,
+        }
+        .is_genuine_zero_likelihood(),
+        "sibling genuine collapse beside n = 0 FlowRatio must stay Collapsed"
+    );
 }

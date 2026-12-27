@@ -52,7 +52,7 @@ use super::traits::ObservationModel;
 use super::types::ParticleState;
 use super::obs_attempt::{NegInfCause, ObsCellState, StreamAttempt};
 use super::obs_model::{
-    explain_likelihood_neg_inf,
+    eval_trial_count, explain_likelihood_neg_inf,
     resolve_likelihood_from_model, eval_likelihood_resolved,
     eval_likelihood_resolved_with_override,
     eval_likelihood_resolved_grad, eval_likelihood_resolved_grad_with_override,
@@ -2563,6 +2563,16 @@ impl MultiStreamObsModel {
         .ok()
     }
 
+    /// Whether stream `si`'s accumulated flow bins are empty in a way that
+    /// leaves a windowed-flow observation kernel undefined (e.g. a `FlowRatio`
+    /// with zero denominator events over the row's window).
+    fn is_zero_flow_undefined(&self, si: usize, acc: &[u64]) -> bool {
+        match (&self.streams[si].projection, self.stream_bins[si]) {
+            (StreamProjection::FlowRatio { .. }, Some(b)) => acc[b.first + 1] == 0,
+            _ => false,
+        }
+    }
+
     /// What the ensemble managed at union index `obs_idx`, one record per
     /// declared stream. For the failure path only: it re-scores and
     /// re-projects, and is called when a chain is being abandoned.
@@ -2622,12 +2632,33 @@ impl MultiStreamObsModel {
                 }
                 let s = &self.streams[si];
                 let local = s.at_union[obs_idx].expect("a scored cell has a local index");
-                let cause = with_scratch_int_from_counts(counts, |int_s| {
+                let mut cause = with_scratch_int_from_counts(counts, |int_s| {
                     explain_likelihood_neg_inf(
                         &s.resolved, t, projected, observed, &s.aux[local], params,
                         &self.compiled, int_s, &self.real_s,
                     )
                 });
+                // Dedicated diagnostic when a windowed-flow stream evaluates a
+                // likelihood argument to NaN because its denominator flow was
+                // zero over the window (gh#1456). `UndefinedFlowKernel` keeps
+                // `is_genuine_zero_weight() == false`, so the collapse stays
+                // `ReplicateOutcome::Failed` (never reinterpreted as genuine
+                // zero likelihood). No fabricated probes: reads only the actual
+                // particle state and trial count `n`.
+                if let NegInfCause::ArgumentNaN { arg } = &cause {
+                    if arg != "n" && self.is_zero_flow_undefined(si, acc) {
+                        let n_trials = with_scratch_int_from_counts(counts, |int_s| {
+                            eval_trial_count(
+                                &s.resolved, t, projected, &s.aux[local], params,
+                                &self.compiled, int_s, &self.real_s,
+                            )
+                        });
+                        cause = NegInfCause::UndefinedFlowKernel {
+                            arg: arg.clone(),
+                            n_trials,
+                        };
+                    }
+                }
                 match causes[si].iter_mut().find(|(c, _)| *c == cause) {
                     Some((_, n)) => *n += 1,
                     None => causes[si].push((cause, 1)),

@@ -235,6 +235,37 @@ pub(crate) fn eval_likelihood_resolved_with_override(
     }
 }
 
+/// Evaluate the trial count `n` of a `Binomial` or `BetaBinomial` likelihood
+/// on the actual particle state (diagnostic path only — never fabricates a
+/// probe). Returns `None` for other families or if `n` is non-finite / negative.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_trial_count(
+    likelihood: &ResolvedLikelihood,
+    t: f64,
+    projected: f64,
+    aux: &[(String, f64)],
+    params: &[f64],
+    compiled: &CompiledModel,
+    int_s: &IntState,
+    real_s: &RealState,
+) -> Option<u64> {
+    let n_expr = match likelihood {
+        ResolvedLikelihood::Binomial { n, .. }
+        | ResolvedLikelihood::BetaBinomial { n, .. } => n,
+        _ => return None,
+    };
+    let ctx = EvalCtx {
+        model: compiled, int_s, real_s, params, t, dt: 0.0, projected: Some(projected),
+        aux: Some(aux), int_float_override: None, per_eval: None,
+    };
+    let n_val = eval_resolved(n_expr, &ctx);
+    if is_trial_count(n_val) && n_val.is_finite() {
+        Some(n_val.round().max(0.0) as u64)
+    } else {
+        None
+    }
+}
+
 /// Says which `−∞` guard [`eval_likelihood_resolved`] took, for one particle
 /// at one stream.
 ///

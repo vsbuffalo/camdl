@@ -141,11 +141,11 @@ impl FilterCollapse {
     pub fn is_genuine_zero_likelihood(&self) -> bool {
         let mut saw_zero_weight = false;
         for attempt in &self.attempts {
-            if attempt.n_live == 0 || attempt.n_projected_nan > 0 {
+            if attempt.n_live == 0 {
                 return false;
             }
             if attempt.n_neg_inf > 0 {
-                if attempt.neg_inf_causes.is_empty() {
+                if attempt.n_projected_nan > 0 || attempt.neg_inf_causes.is_empty() {
                     return false;
                 }
                 for (cause, _) in &attempt.neg_inf_causes {

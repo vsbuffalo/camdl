@@ -169,6 +169,21 @@ pub enum NegInfCause {
     /// side: a mean written `k * projected / denom` is NaN exactly where
     /// `denom` is zero.
     ArgumentNaN { arg: String },
+    /// A windowed-flow observation (`FlowRatio` or `FlowBindings`) evaluated a
+    /// likelihood argument to NaN while its referenced flow bin(s) accumulated
+    /// zero events over the row's window (e.g. `0 / 0` against `n > 0` trials).
+    ///
+    /// The observation kernel is undefined (not a valid zero-likelihood
+    /// realization): [`Self::is_genuine_zero_weight`] is `false`, so
+    /// all-particle collapse remains `ReplicateOutcome::Failed` rather than
+    /// introducing an implicit parameter-dependent penalty for empty windows.
+    UndefinedFlowKernel {
+        arg: String,
+        /// Observed trial count `n` for `binomial` / `beta_binomial`; `None`
+        /// for families without a trial count (`beta`, `bernoulli`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        n_trials: Option<u64>,
+    },
     /// A likelihood argument is finite but outside the family's domain (a
     /// non-positive shape, a non-positive dispersion, a non-positive scale).
     /// Model side.
@@ -215,6 +230,18 @@ impl std::fmt::Display for NegInfCause {
                 write!(f, "the observed count exceeds the denominator")
             }
             NegInfCause::ArgumentNaN { arg } => write!(f, "likelihood argument '{arg}' is NaN"),
+            NegInfCause::UndefinedFlowKernel { arg, n_trials: Some(n) } => write!(
+                f,
+                "observation kernel undefined: likelihood argument '{arg}' is NaN with zero \
+                 accumulated flow over the window against n = {n} trials (e.g. 0 / 0; \
+                 regularize with stream-local flow bindings)"
+            ),
+            NegInfCause::UndefinedFlowKernel { arg, n_trials: None } => write!(
+                f,
+                "observation kernel undefined: likelihood argument '{arg}' is NaN with zero \
+                 accumulated flow over the window (e.g. 0 / 0; regularize with stream-local \
+                 flow bindings)"
+            ),
             NegInfCause::ArgumentOutOfDomain { arg, value } => {
                 write!(f, "likelihood argument '{arg}' = {value} is outside its domain")
             }
