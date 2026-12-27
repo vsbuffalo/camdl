@@ -2513,7 +2513,7 @@ fn materialize_obs_for_quantities(
             None => continue, // fit-only — consumes no RNG, mirroring `--obs`
         };
         let sampler =
-            sim::inference::obs_model::compile_obs_sample_pf(obs_ir, compiled.clone(), params)
+            sim::inference::obs_model::compile_obs_try_sample_pf(obs_ir, compiled.clone(), params)
                 .map_err(|e| e.to_string())?;
         // The rows the stream's declaration assigns to these times:
         // the same rows `--obs` writes, so a quantity sourced from a stream
@@ -2530,7 +2530,12 @@ fn materialize_obs_for_quantities(
         let mut vals = Vec::with_capacity(times.len());
         for (ti, row) in plan.rows.iter().enumerate() {
             let snap = snap_at(traj, row.at);
-            vals.push(sampler(projected[ti], row.at, &snap.int_state.counts, &[], &mut obs_rng));
+            let y = sampler(projected[ti], row.at, &snap.int_state.counts, &[], &mut obs_rng)
+                .map_err(|undef| format!(
+                    "quantity observations.{} at t = {} has an undefined observation draw ({undef})",
+                    obs_ir.name, row.label
+                ))?;
+            vals.push(y);
         }
         out.insert(obs_ir.name.clone(), (times, vals));
     }

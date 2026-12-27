@@ -1453,7 +1453,7 @@ impl crate::engine::RunSink for PredictiveSink {
             if times.is_empty() {
                 continue;
             }
-            let sampler = sim::inference::obs_model::compile_obs_sample_pf(
+            let sampler = sim::inference::obs_model::compile_obs_try_sample_pf(
                 obs_ir,
                 self.compiled.clone(),
                 &params,
@@ -1500,7 +1500,13 @@ impl crate::engine::RunSink for PredictiveSink {
                 // into the draw; `&[]` when the leaf has no aux (aligned 1:1 with
                 // `times`, so a wrong index is impossible).
                 let aux: &[(String, f64)] = leaf_aux.get(ti).map(|v| v.as_slice()).unwrap_or(&[]);
-                let y = sampler(projected[ti], at, &snap.int_state.counts, aux, &mut obs_rng);
+                let y = sampler(projected[ti], at, &snap.int_state.counts, aux, &mut obs_rng)
+                    .map_err(|undef| format!(
+                        "free-forward predictive draw for stream '{}' at t = {} is undefined ({undef}) — \
+                         for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
+                         regularize with stream-local flow bindings",
+                        obs_ir.name, times[ti]
+                    ))?;
                 stream_vals.push(y);
                 stream_means.push(meaner(projected[ti], at, &snap.int_state.counts, aux));
                 if let (Some(density), Some(o)) = (&density, &self.outcomes) {
@@ -6155,13 +6161,20 @@ fn pool_one_step_draws(
             let dead = &preq.dead[obs_idx];
             for (stream_idx, particles) in per_stream.iter().enumerate() {
                 let live: Vec<f64> = particles.iter().zip(dead).filter(|(_, &d)| !d).map(|(&y, _)| y).collect();
-                if live.iter().all(|y| !y.is_finite()) {
+                // Skip only when this stream is not scheduled/scored at this
+                // stop. If it IS scored and every live particle returned NaN
+                // (e.g. every particle hit 0 / 0 against n > 0 trials), do NOT
+                // silently skip the stop (gh#1458).
+                let is_scored = stops.get(obs_idx)
+                    .is_some_and(|st| st.streams.iter().any(|n| n == &stream_names[stream_idx]));
+                if !is_scored && live.iter().all(|y| !y.is_finite()) {
                     continue;
                 }
                 if let Some(y) = live.iter().find(|y| !y.is_finite()) {
                     return Err(format!(
                         "the one-step predictive draw of stream '{}' at t = {} is not finite ({y}) at a live particle \
-                         of {}",
+                         of {} — the observation kernel is undefined here (for example, an unregularized 0 / 0 flow \
+                         ratio against n > 0 trials; regularize with stream-local flow bindings)",
                         stream_names[stream_idx], obs_times[obs_idx], draws[draw_idx].name
                     ));
                 }
@@ -7977,6 +7990,22 @@ mod tests {
         let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, REWEIGHT, |_, _, _, _| {
             let mut r = fake_pf_result(10.0);
             r.prequential.as_mut().unwrap().per_stream_samples[1][0] = vec![10.0, f64::NAN];
+            Ok(r)
+        })
+        .unwrap_err();
+        assert!(err.contains("stream 'cases' at t = 14 is not finite (NaN) at a live particle"), "{err}");
+    }
+
+    /// gh#1458: when EVERY live particle at a scored stop returns `NaN` from
+    /// an undefined observation kernel (e.g. `0 / 0` flow ratio with `n > 0`),
+    /// the pool must fail loudly rather than misclassifying the stop as
+    /// unscheduled and silently skipping it.
+    #[test]
+    fn the_one_step_pool_refuses_all_particles_undefined_at_scored_stop() {
+        let param_sets = vec![vec![0.0]];
+        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, REWEIGHT, |_, _, _, _| {
+            let mut r = fake_pf_result(10.0);
+            r.prequential.as_mut().unwrap().per_stream_samples[1][0] = vec![f64::NAN, f64::NAN];
             Ok(r)
         })
         .unwrap_err();

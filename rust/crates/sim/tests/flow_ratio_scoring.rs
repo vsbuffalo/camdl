@@ -421,3 +421,56 @@ fn zero_trial_flow_ratio_does_not_poison_sibling_genuine_collapse() {
         "sibling genuine collapse beside n = 0 FlowRatio must stay Collapsed"
     );
 }
+
+/// gh#1458: `MultiStreamObsModel::sample` / `sample_from_flows_and_counts_real`
+/// must never silently substitute `0.0` when an observation kernel is undefined
+/// (`0 / 0` flow ratio with `n > 0`): it returns `NaN` without consuming RNG and
+/// without incrementing `obs_sample_nan`. When `n == 0`, it still returns `0.0`
+/// cleanly with zero RNG.
+#[test]
+fn multi_stream_sample_returns_nan_on_zero_over_zero_with_positive_trials() {
+    use sim::inference::traits::ObservationModel as ObsTrait;
+    let lik = Likelihood::BetaBinomial(BetaBinomialLikelihood {
+        n: Expr::obs_column_ref("n_deaths"),
+        alpha: Diffable::new(Expr::bin_op(BinOp::Mul, projected(), Expr::const_(50.0))),
+        beta: Diffable::new(Expr::bin_op(
+            BinOp::Mul,
+            Expr::bin_op(BinOp::Sub, Expr::const_(1.0), projected()),
+            Expr::const_(50.0),
+        )),
+    });
+    let compiled = model(0.0, 0.0, vec![ratio_stream("comm_frac", ParamKind::Count, lik, &["n_deaths"])]);
+    let aux = vec![
+        vec![("n_deaths".to_string(), 0.0)],
+        vec![("n_deaths".to_string(), 5.0)],
+    ];
+    let obs = bind_ratio(compiled.clone(), vec![7.0, 14.0], vec![0.0, 2.0], aux);
+    let params = compiled.default_params.clone();
+    let state = sim::inference::types::ParticleState::new(
+        compiled.int_local_to_global.len(),
+        compiled.model.transitions.len(),
+        obs.n_interval_streams(),
+    );
+
+    let before_nan = sim::eval_stats::EvalStats::snapshot().obs_sample_nan;
+    let mut rng0 = sim::rng::StatefulRng::new(77);
+    let mut fresh0 = sim::rng::StatefulRng::new(77);
+    let draw0 = obs.sample(&state, 0, &params, &mut rng0);
+    assert_eq!(draw0, vec![0.0], "n = 0 must draw 0.0");
+    assert_eq!(rng0.uniform(), fresh0.uniform(), "n = 0 must consume no RNG");
+
+    let mut rng1 = sim::rng::StatefulRng::new(77);
+    let mut fresh1 = sim::rng::StatefulRng::new(77);
+    let draw1 = obs.sample(&state, 1, &params, &mut rng1);
+    assert!(draw1[0].is_nan(), "0 / 0 with n = 5 must yield NaN, never fabricated 0.0; got {:?}", draw1);
+    assert_eq!(rng1.uniform(), fresh1.uniform(), "undefined kernel must consume no RNG");
+    assert_eq!(
+        sim::eval_stats::EvalStats::snapshot().obs_sample_nan, before_nan,
+        "MultiStreamObsModel::sample must not route through legacy sample_obs_resolved"
+    );
+
+    // Real-accumulator (ODE) sibling behaves identically.
+    let mut rng_ode = sim::rng::StatefulRng::new(77);
+    let draw_ode = obs.sample_from_flows_and_counts_real(&[0.0, 0.0], &state.counts, 1, &params, &mut rng_ode);
+    assert!(draw_ode[0].is_nan(), "ODE real-acc 0 / 0 with n = 5 must yield NaN; got {:?}", draw_ode);
+}

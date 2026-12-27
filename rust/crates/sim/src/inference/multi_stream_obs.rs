@@ -57,7 +57,7 @@ use super::obs_model::{
     eval_likelihood_resolved_with_override,
     eval_likelihood_resolved_grad, eval_likelihood_resolved_grad_with_override,
     dlogp_dprojected,
-    sample_obs_resolved, eval_obs_mean_resolved,
+    try_sample_obs_resolved, eval_obs_mean_resolved,
 };
 
 /// Collect every design (aux) column name referenced (by `Expr::ObsColumnRef`)
@@ -2430,6 +2430,12 @@ impl MultiStreamObsModel {
     /// projected value, the only thing that differs between the integer
     /// (particle) and real (ODE) accumulator paths. A stream not scheduled at
     /// this union index (a sibling's cadence) yields NaN and consumes no RNG.
+    ///
+    /// Uses [`try_sample_obs_resolved`] rather than infallible
+    /// `sample_obs_resolved` (gh#1458): when the observation kernel is
+    /// undefined (for example, an unregularized `0 / 0` flow ratio against
+    /// `n > 0` trials), returns `f64::NAN` without consuming RNG and never
+    /// fabricates `0.0`.
     fn sample_streams(
         &self,
         obs_idx: usize,
@@ -2449,10 +2455,13 @@ impl MultiStreamObsModel {
             // Likelihood arguments are evaluated against the actual state,
             // as in `score_streams`.
             with_scratch_int_from_counts(counts, |int_s| {
-                sample_obs_resolved(
+                match try_sample_obs_resolved(
                     &s.resolved, t, projected, &s.aux[local], params,
                     &self.compiled, int_s, &self.real_s, rng,
-                )
+                ) {
+                    Ok(v) => v,
+                    Err(_) => f64::NAN,
+                }
             })
         }).collect()
     }

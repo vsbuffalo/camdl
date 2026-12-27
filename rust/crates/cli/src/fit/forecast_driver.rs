@@ -666,7 +666,10 @@ pub(crate) fn fixed_origin_forecast(
             let ys = &preq.per_stream_samples[ui][si];
             if let Some(p) = ys.iter().position(|y| !y.is_finite()) {
                 return Err(fail(Some(union_times[ui]), format!(
-                    "particle {p}'s draw for stream '{}' is not finite ({})", names[si], ys[p])));
+                    "particle {p}'s draw for stream '{}' is not finite ({}) — the observation \
+                     kernel is undefined here (for example, an unregularized 0 / 0 flow ratio \
+                     against n > 0 trials; regularize with stream-local flow bindings)",
+                    names[si], ys[p])));
             }
             draws[k].extend_from_slice(ys);
             if let Some(ll) = held_out_log_liks[k].as_mut() {

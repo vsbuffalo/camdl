@@ -112,6 +112,7 @@ pub fn ode_prequential_recorded(
         // kills: an error of the trajectory fails the whole record.
         dead: Vec::with_capacity(obs_times.len()),
     };
+    let mut sample_err: Option<crate::error::SimError> = None;
     walk_ode_observations(
         compiled, obs_model, obs_times, dt, params, burnin_dt,
         |obs_idx, acc, counts| {
@@ -127,6 +128,21 @@ pub fn ode_prequential_recorded(
                     acc, counts, obs_idx, params, rng,
                 );
                 for (si, v) in y.into_iter().enumerate() {
+                    if !v.is_finite()
+                        && matches!(
+                            obs_model.cell_state(si, obs_idx),
+                            crate::inference::obs_attempt::ObsCellState::Scored { .. }
+                                | crate::inference::obs_attempt::ObsCellState::HeldOut { .. }
+                        )
+                    {
+                        sample_err = Some(crate::error::SimError::Validation(format!(
+                            "ODE prequential draw for stream '{}' at t = {} is undefined ({v}) \
+                             — for example, an unregularized 0 / 0 flow ratio against n > 0 \
+                             trials; regularize with stream-local flow bindings",
+                            recorded.stream_names[si], obs_times[obs_idx]
+                        )));
+                        return ControlFlow::Break(());
+                    }
                     draws[si].push(v);
                 }
             }
@@ -138,6 +154,9 @@ pub fn ode_prequential_recorded(
             ControlFlow::Continue(())
         },
     )?;
+    if let Some(err) = sample_err {
+        return Err(err);
+    }
     if recorded.obs_times.len() != obs_times.len() {
         return Err(crate::error::SimError::Validation(format!(
             "internal error: the ODE walk recorded {} of {} observations",
