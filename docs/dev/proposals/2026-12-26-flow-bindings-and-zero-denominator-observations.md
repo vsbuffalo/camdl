@@ -1,6 +1,6 @@
 # Stream-local accumulated flow bindings and zero-denominator observation semantics
 
-- **Status:** Approved (D1(a), D2(a), D3(a), IR bump `0.56` → `0.57` approved
+- **Status:** Implemented (D1(a), D2(a), D3(a), IR bump `0.56` → `0.57` approved
   2026-12-26; Part 2 revised per review)
 - **Date:** 2026-12-26
 - **Issues:** [#1456](https://github.com/vsbuffalo/camdl/issues/1456),

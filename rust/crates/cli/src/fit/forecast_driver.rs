@@ -1053,9 +1053,7 @@ pub(crate) fn run_rolling_checkpoints(
                 // Any draw failing during the full rolling pass disables
                 // precomputed checkpoints so each origin runs its own exact
                 // failure/collapse reporting path.
-                for slot in &mut per_origin {
-                    *slot = None;
-                }
+                per_origin.fill(None);
                 break;
             }
         }

@@ -409,7 +409,7 @@ fn zero_trial_flow_ratio_does_not_poison_sibling_genuine_collapse() {
     let params = compiled.default_params.clone();
     let counts = vec![0i64; compiled.int_local_to_global.len()];
     // acc: [ratio_num=0, ratio_den=0, deaths=0].
-    let acc = vec![0u64, 0, 0];
+    let acc = [0u64, 0, 0];
     let live: Vec<(&[u64], &[i64])> = vec![(&acc[..], &counts[..])];
     let attempts = obs.stream_attempts(0, &live, 0, &params);
     assert_eq!(attempts[0].n_neg_inf, 0, "n = 0 row scored 0.0");

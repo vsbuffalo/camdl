@@ -144,7 +144,7 @@ fn setup_fixture(tag: &str) -> (Tmp, PathBuf, PathBuf, PathBuf) {
     for line in lines {
         let cols: Vec<&str> = line.split('\t').collect();
         let t: f64 = cols[t_col].parse().unwrap();
-        if t >= 1.0 && t <= 45.0 {
+        if (1.0..=45.0).contains(&t) {
             data_tsv.push_str(&format!("{}\t{}\n", cols[t_col], cols[y_col]));
         }
     }
