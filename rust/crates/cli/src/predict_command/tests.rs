@@ -323,6 +323,7 @@ fn argv(inv: &PredictInvocation) -> Vec<String> {
                 condition,
                 horizon,
                 origin,
+                origins,
                 parameter_update,
                 design,
                 design_provenance,
@@ -383,6 +384,7 @@ fn argv(inv: &PredictInvocation) -> Vec<String> {
     opt("--condition", condition.map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().to_string()));
     opt("--horizon", horizon.clone());
     opt("--origin", origin.clone());
+    opt("--origins", origins.clone());
     opt("--parameter-update", parameter_update.map(|p| serde_json::to_value(p).unwrap().as_str().unwrap().to_string()));
     for d in design {
         opt("--design", Some(d.clone()));
@@ -541,6 +543,10 @@ impl Harness {
             "origin" => predict_from(&[
                 "@fit", "--horizon", "1 weeks", "--origin", "28", "--data", "daily_cases=daily_cases.tsv", "--stream",
                 "daily_cases", "--n-draws", "4", "--particles", "20",
+            ]),
+            "origins" => predict_from(&[
+                "@fit", "--horizon", "1 weeks", "--origins", "28,30", "--data", "daily_cases=daily_cases.tsv",
+                "--stream", "daily_cases", "--n-draws", "4", "--particles", "20",
             ]),
             "design" | "design_provenance" => predict_from(&[
                 "@fit", "--horizon", "2 weeks", "--stream", "survey", "--design", "survey=design.tsv",

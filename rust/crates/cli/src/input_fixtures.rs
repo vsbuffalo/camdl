@@ -375,6 +375,12 @@ pub(crate) fn predict_origin() -> Option<String> {
     Some("30".into())
 }
 
+/// Rolling origins for the class-check harness, differing from the base
+/// `"28,30"`.
+pub(crate) fn predict_origins() -> Option<String> {
+    Some("28,32".into())
+}
+
 /// A design file of the survey stream whose first target's number tested
 /// differs from the base's `design.tsv`.
 pub(crate) fn predict_design() -> Vec<String> {

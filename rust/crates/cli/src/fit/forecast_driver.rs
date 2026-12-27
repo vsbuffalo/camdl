@@ -30,8 +30,8 @@ use std::sync::Arc;
 use sim::inference::multi_stream_obs::{MultiStreamObsModel, StreamSpec};
 use sim::inference::obs_attempt::ObsCellState;
 use sim::inference::traits::{ObservationModel, SMCConfig};
-use sim::inference::particle_filter::{bootstrap_filter_from, SwarmCheckpoint, SwarmStart};
-use sim::inference::{bootstrap_filter_recording_at, BoundObs, ChainBinomialProcess, Period, PrequentialStops, ProcessModel, StreamTimes};
+use sim::inference::particle_filter::{bootstrap_filter_capturing, bootstrap_filter_from, SwarmCheckpoint, SwarmStart};
+use sim::inference::{BoundObs, ChainBinomialProcess, Period, PrequentialStops, ProcessModel, StreamTimes};
 
 use super::forecast_plan::ForecastPlan;
 use super::observed_rows::Measures;
@@ -73,11 +73,45 @@ impl StateConditioning {
     }
 }
 
+/// Pre-computed filter checkpoint at one origin, captured during a single
+/// multi-origin rolling pass ([`run_rolling_checkpoints`]).
+#[derive(Clone)]
+pub(crate) struct OriginCheckpoint {
+    /// Index of the origin's stop on the conditioning observation axis.
+    pub stop: usize,
+    /// Filtered swarm immediately after `stop` (post-resampling and flow reset),
+    /// including exact RNG streams for bit-identical continuation.
+    pub checkpoint: SwarmCheckpoint,
+    /// Per-stop incremental log-likelihoods for stops `0..=stop`.
+    pub ll_increments: Vec<f64>,
+    /// Last assimilating stop at or before `stop`, for manifest diagnostics.
+    pub last_assimilation: Option<LastAssimilation>,
+    /// Interval slot names (`obs_model.incidence_streams()`) in the rolling
+    /// filter's `acc` order, verified against each origin's observation model.
+    pub slots: Vec<String>,
+}
+
 /// Where each draw's state at the origin comes from, with the parameter
 /// vectors of the draws, one per draw, in the driver's order.
 pub(crate) enum OriginInputs<'a> {
     /// Each draw's filter runs from `t_start` through the conditioning rows.
     Filter { param_sets: &'a [Vec<f64>] },
+    /// Fixed parameter point (`PlugIn`): run ONE `P`-particle filter from
+    /// `t_start` through the origin stop (capturing its `SwarmCheckpoint`) and
+    /// fan out draws `1..n_draws` from that checkpoint with independent forward
+    /// RNG streams, skipping all pre-origin filtering for draws `1..n_draws`.
+    FilterSharedPoint { params: &'a [f64], n_draws: usize },
+    /// Pre-computed checkpoints captured by [`run_rolling_checkpoints`].
+    /// For `PlugIn`, `checkpoints.len() == 1` while `param_sets.len() >= 1`:
+    /// draw 0 resumes directly from `checkpoints[0]` (bit-identical to a
+    /// standalone `--origin` run) and draws `1..n_draws` fan out via
+    /// `checkpoints[0].checkpoint.with_seed(...)`. For `Posterior`,
+    /// `checkpoints.len() == param_sets.len()` and draw `d` resumes directly
+    /// from `checkpoints[d]`.
+    FilterCheckpoints {
+        param_sets: &'a [Vec<f64>],
+        checkpoints: &'a [OriginCheckpoint],
+    },
     /// Each draw starts after the origin from replicates of the restart state
     /// the fit stored with it; `ensemble.draws()[d]` is draw `d`.
     Fit { param_sets: &'a [Vec<f64>], ensemble: &'a crate::fit::origin_ensemble::OriginEnsemble },
@@ -473,18 +507,40 @@ pub(crate) fn fixed_origin_forecast(
         return Err(setup(format!(
             "internal error: {} held-out values for {} targets", held_out.len(), plan.targets().len())));
     }
-    let (param_sets, ensemble) = match origin_inputs {
-        OriginInputs::Filter { param_sets } => (param_sets, None),
-        OriginInputs::Fit { param_sets, ensemble } => (param_sets, Some(ensemble)),
+    let (n_draws, shared_point_params, precomputed_cps, ensemble) = match origin_inputs {
+        OriginInputs::Filter { param_sets } => (param_sets.len(), None, None, None),
+        OriginInputs::FilterSharedPoint { params, n_draws } => (n_draws, Some(params), None, None),
+        OriginInputs::FilterCheckpoints { param_sets, checkpoints } => {
+            (param_sets.len(), None, Some((param_sets, checkpoints)), None)
+        }
+        OriginInputs::Fit { param_sets, ensemble } => (param_sets.len(), None, None, Some((param_sets, ensemble))),
     };
-    if let Some(e) = ensemble {
-        if e.draws().len() != param_sets.len() {
+    let param_at = |d: usize| -> &[f64] {
+        match origin_inputs {
+            OriginInputs::Filter { param_sets } => &param_sets[d],
+            OriginInputs::FilterSharedPoint { params, .. } => params,
+            OriginInputs::FilterCheckpoints { param_sets, .. } => &param_sets[d],
+            OriginInputs::Fit { param_sets, .. } => &param_sets[d],
+        }
+    };
+    if let Some((ps, e)) = ensemble {
+        if e.draws().len() != ps.len() {
             return Err(setup(format!(
-                "internal error: {} stored states for {} parameter sets", e.draws().len(), param_sets.len())));
+                "internal error: {} stored states for {} parameter sets", e.draws().len(), ps.len())));
         }
         if config.trace_pre_origin || config.record_expected {
             return Err(setup(
                 "internal error: a forecast from the fit's states compares no arms and records no ancestry"));
+        }
+    }
+    if let Some((ps, cps)) = precomputed_cps {
+        if cps.len() != 1 && cps.len() != ps.len() {
+            return Err(setup(format!(
+                "internal error: {} rolling checkpoints for {} parameter sets", cps.len(), ps.len())));
+        }
+        if config.trace_pre_origin || config.record_expected {
+            return Err(setup(
+                "internal error: a checkpointed rolling forecast compares no arms and records no ancestry"));
         }
     }
     let expected = plan.conditioning().prefixes().map_err(setup)?;
@@ -534,23 +590,25 @@ pub(crate) fn fixed_origin_forecast(
     // stops after the origin (the death check) and the targets, and, when
     // scenario arms are to be compared, every stop at or before the origin
     // too, which feeds each draw's [`PreOriginTrace`].
+    let after_record_at = PrequentialStops::only(after_origin.iter().copied().chain(at.iter().map(|&(_, ui)| ui)));
     let record_at = match config.trace_pre_origin {
         true => PrequentialStops::every(),
-        false => PrequentialStops::only(after_origin.iter().copied().chain(at.iter().map(|&(_, ui)| ui))),
+        false => after_record_at.clone(),
     };
 
     let n = config.n_particles;
-    let mut draws: Vec<Vec<f64>> = vec![Vec::with_capacity(param_sets.len() * n); at.len()];
+    let mut draws: Vec<Vec<f64>> = vec![Vec::with_capacity(n_draws * n); at.len()];
     let mut held_out_log_liks: Vec<Option<Vec<f64>>> = (0..at.len())
-        .map(|k| held_out.at(k).map(|_| Vec::with_capacity(param_sets.len() * n)))
+        .map(|k| held_out.at(k).map(|_| Vec::with_capacity(n_draws * n)))
         .collect();
     let mut expected: Option<Vec<Vec<f64>>> =
-        config.record_expected.then(|| vec![Vec::with_capacity(param_sets.len() * n); at.len()]);
+        config.record_expected.then(|| vec![Vec::with_capacity(n_draws * n); at.len()]);
     let before_origin: Vec<usize> = (0..n_union).filter(|i| !after_origin.contains(i)).collect();
-    let mut pre_origin: Vec<PreOriginTrace> = Vec::with_capacity(param_sets.len());
-    let mut last_assimilation: Vec<Option<LastAssimilation>> = Vec::with_capacity(param_sets.len());
+    let shared_origin_stop: Option<usize> = before_origin.last().copied();
+    let mut pre_origin: Vec<PreOriginTrace> = Vec::with_capacity(n_draws);
+    let mut last_assimilation: Vec<Option<LastAssimilation>> = Vec::with_capacity(n_draws);
     let mut origin_states: Option<Vec<(Vec<Vec<f64>>, Vec<f64>)>> =
-        config.record_expected.then(|| Vec::with_capacity(param_sets.len()));
+        config.record_expected.then(|| Vec::with_capacity(n_draws));
     // The stops at or before the origin are a prefix of the axis; a stop
     // there updates the weights when it assimilates a row ending after T.
     let after_training = |i: usize| union_times[i] > config.training_extent + TIME_TIE_EPS;
@@ -566,8 +624,17 @@ pub(crate) fn fixed_origin_forecast(
         MultiStreamObsModel::new(bound, compiled.clone())
             .map_err(|e| setup(format!("observation model construction failed: {e:?}")))
     };
-    let mut filters: Vec<crate::fit::draw_weights::DrawFilter> = Vec::with_capacity(param_sets.len());
-    for (d, params) in param_sets.iter().enumerate() {
+    let mut filters: Vec<crate::fit::draw_weights::DrawFilter> = Vec::with_capacity(n_draws);
+    // For FilterSharedPoint with n_draws > 1, draw 0 captures the swarm at
+    // `shared_origin_stop` so draws 1..n_draws fan out from it without
+    // re-running the pre-origin filter.
+    let mut shared_cp: Option<(usize, SwarmCheckpoint)> = None;
+    let use_shared_fanout = shared_point_params.is_some()
+        && n_draws > 1
+        && shared_origin_stop.is_some()
+        && !config.record_expected;
+    for d in 0..n_draws {
+        let params = param_at(d);
         let fail = |time: Option<f64>, cause: String| ForecastFailure { draw: Some(d), time, cause, remedy: None };
         let stopped = |e: sim::SimError| {
             let (time, remedy) = match &e {
@@ -579,41 +646,189 @@ pub(crate) fn fixed_origin_forecast(
             };
             ForecastFailure { remedy, ..fail(time, format!("the particle filter stopped: {e}")) }
         };
+        // Fast path A: pre-computed rolling checkpoints (`--origins`).
+        if let Some((_, cps)) = precomputed_cps {
+            let cp = if cps.len() == 1 { &cps[0] } else { &cps[d] };
+            let stop = shared_origin_stop.ok_or_else(|| fail(
+                Some(origin),
+                format!("internal error: no stop of the observation axis at the origin t = {origin}"),
+            ))?;
+            if cp.stop != stop || (cp.checkpoint.t() - union_times[stop]).abs() > TIME_TIE_EPS || cp.slots != slots {
+                return Err(fail(
+                    Some(origin),
+                    format!(
+                        "internal error: rolling checkpoint at stop {} (t = {}) does not match origin stop {} (t = {})",
+                        cp.stop, cp.checkpoint.t(), stop, union_times[stop]
+                    ),
+                ));
+            }
+            let mut active_cp = if cps.len() == 1 && d > 0 {
+                cp.checkpoint.with_seed(draw_seed(config.base_seed, d), config.binomial)
+            } else {
+                cp.checkpoint.clone()
+            };
+            // Target periods appended after `origin` may open at `stop` where
+            // the conditioning-only rolling model had no opening period; apply
+            // `obs_model`'s due resets at `stop` so newly-opened target bins
+            // start at zero while spanning bins keep their accumulation.
+            active_cp.apply_resets_at(&obs_model, stop);
+            let (result, _) = bootstrap_filter_from(
+                &process, &obs_model, params, &smc, draw_seed(config.base_seed, d),
+                &after_record_at, SwarmStart::At { stop, checkpoint: &active_cp }, None,
+            ).map_err(stopped)?;
+            if let Some(c) = &result.collapse {
+                return Err(fail(union_times.get(c.obs_index).copied(), format!("the filter collapsed: {c}")));
+            }
+            filters.push(crate::fit::draw_weights::DrawFilter::new(cp.ll_increments.clone(), None));
+            let preq = result.prequential
+                .ok_or_else(|| fail(None, "internal error: no prequential record".into()))?;
+            for &i in &after_origin {
+                if preq.log_liks[i].len() != n {
+                    return Err(fail(Some(union_times[i]), format!(
+                        "internal error: the death check has {} of {n} particles' weights at this stop",
+                        preq.log_liks[i].len())));
+                }
+                if let Some(p) = preq.log_liks[i].iter().position(|w| !w.is_finite()) {
+                    return Err(fail(Some(union_times[i]), format!(
+                        "particle {p} died after the forecast origin t = {origin} (a numerical \
+                         failure of the step, such as a negative count, not epidemic extinction)")));
+                }
+            }
+            for (k, &(si, ui)) in at.iter().enumerate() {
+                let ys = &preq.per_stream_samples[ui][si];
+                if let Some(p) = ys.iter().position(|y| !y.is_finite()) {
+                    return Err(fail(Some(union_times[ui]), format!(
+                        "particle {p}'s draw for stream '{}' is not finite ({}) — the observation \
+                         kernel is undefined here (for example, an unregularized 0 / 0 flow ratio \
+                         against n > 0 trials; regularize with stream-local flow bindings)",
+                        names[si], ys[p])));
+                }
+                draws[k].extend_from_slice(ys);
+                if let Some(ll) = held_out_log_liks[k].as_mut() {
+                    let lls = preq.per_stream_held_out_log_liks.get(ui).and_then(|v| v.get(si))
+                        .filter(|v| v.len() == n)
+                        .ok_or_else(|| fail(Some(union_times[ui]), format!(
+                            "internal error: the filter kept no held-out log-likelihood for stream '{}' \
+                             at this target", names[si])))?;
+                    if let Some(p) = lls.iter().position(|l| l.is_nan()) {
+                        return Err(fail(Some(union_times[ui]), format!(
+                            "particle {p}'s log-likelihood of the held-out value of stream '{}' is NaN",
+                            names[si])));
+                    }
+                    ll.extend_from_slice(lls);
+                }
+            }
+            last_assimilation.push(cp.last_assimilation);
+            continue;
+        }
+        // Fast path B: FilterSharedPoint fan-out for draws `1..n_draws` using
+        // draw 0's captured checkpoint at `shared_origin_stop`.
+        if let Some((stop, ref cp)) = shared_cp {
+            let reseeded = cp.with_seed(draw_seed(config.base_seed, d), config.binomial);
+            let (result, _) = bootstrap_filter_from(
+                &process, &obs_model, params, &smc, draw_seed(config.base_seed, d),
+                &after_record_at, SwarmStart::At { stop, checkpoint: &reseeded }, None,
+            ).map_err(stopped)?;
+            if let Some(c) = &result.collapse {
+                return Err(fail(union_times.get(c.obs_index).copied(), format!("the filter collapsed: {c}")));
+            }
+            filters.push(filters[0].clone());
+            let preq = result.prequential
+                .ok_or_else(|| fail(None, "internal error: no prequential record".into()))?;
+            for &i in &after_origin {
+                if preq.log_liks[i].len() != n {
+                    return Err(fail(Some(union_times[i]), format!(
+                        "internal error: the death check has {} of {n} particles' weights at this stop",
+                        preq.log_liks[i].len())));
+                }
+                if let Some(p) = preq.log_liks[i].iter().position(|w| !w.is_finite()) {
+                    return Err(fail(Some(union_times[i]), format!(
+                        "particle {p} died after the forecast origin t = {origin} (a numerical \
+                         failure of the step, such as a negative count, not epidemic extinction)")));
+                }
+            }
+            for (k, &(si, ui)) in at.iter().enumerate() {
+                let ys = &preq.per_stream_samples[ui][si];
+                if let Some(p) = ys.iter().position(|y| !y.is_finite()) {
+                    return Err(fail(Some(union_times[ui]), format!(
+                        "particle {p}'s draw for stream '{}' is not finite ({}) — the observation \
+                         kernel is undefined here (for example, an unregularized 0 / 0 flow ratio \
+                         against n > 0 trials; regularize with stream-local flow bindings)",
+                        names[si], ys[p])));
+                }
+                draws[k].extend_from_slice(ys);
+                if let Some(ll) = held_out_log_liks[k].as_mut() {
+                    let lls = preq.per_stream_held_out_log_liks.get(ui).and_then(|v| v.get(si))
+                        .filter(|v| v.len() == n)
+                        .ok_or_else(|| fail(Some(union_times[ui]), format!(
+                            "internal error: the filter kept no held-out log-likelihood for stream '{}' \
+                             at this target", names[si])))?;
+                    if let Some(p) = lls.iter().position(|l| l.is_nan()) {
+                        return Err(fail(Some(union_times[ui]), format!(
+                            "particle {p}'s log-likelihood of the held-out value of stream '{}' is NaN",
+                            names[si])));
+                    }
+                    ll.extend_from_slice(lls);
+                }
+            }
+            if config.trace_pre_origin {
+                pre_origin.push(pre_origin[0].clone());
+            }
+            last_assimilation.push(last_assimilation[0]);
+            continue;
+        }
         // Under the fit source, the draw's stored state as the forecast's
         // observation model holds it after the origin's stop, replicated.
         let checkpoint = match (ensemble, origin_stop) {
-            (Some(e), Some(stop)) => Some(fit_checkpoint(
+            (Some((_, e)), Some(stop)) => Some(fit_checkpoint(
                 &e.draws()[d], stop, &obs_model, &plan, &slots, process.n_transitions(), &config,
                 draw_seed(config.base_seed, d),
             ).map_err(|why| fail(Some(origin), why))?),
             _ => None,
         };
-        let run = |model: &MultiStreamObsModel| match (&checkpoint, origin_stop) {
+        let capture_for_fanout = if d == 0 && use_shared_fanout { shared_origin_stop } else { None };
+        let run = |model: &MultiStreamObsModel, capture: Option<usize>| match (&checkpoint, origin_stop) {
             (Some(c), Some(stop)) => bootstrap_filter_from(&process, model, params, &smc, draw_seed(config.base_seed, d),
-                &record_at, SwarmStart::At { stop, checkpoint: c }, None).map(|(r, _)| r),
-            _ => bootstrap_filter_recording_at(&process, model, params, &smc, draw_seed(config.base_seed, d), &record_at),
+                &record_at, SwarmStart::At { stop, checkpoint: c }, None),
+            _ => bootstrap_filter_from(&process, model, params, &smc, draw_seed(config.base_seed, d),
+                &record_at, SwarmStart::InitialLaw, capture),
         };
         // A zero likelihood at stop `c`: the draw's weight is zero from it on
         // when the draws are reweighted and `c` lies after T; otherwise the
         // forecast fails.
         let zero_after_training = |c: usize| config.reweight && after_training(c);
-        let (first, zero_at) = match run(&obs_model) {
-            Ok(r) => match r.collapse.as_ref() {
-                None => (r, None),
-                Some(c) if zero_after_training(c.obs_index) => {
-                    let at = c.obs_index;
-                    (r, Some(at))
+        let run_res = match run(&obs_model, capture_for_fanout) {
+            // If checkpoint capture failed because a non-assimilating origin stop
+            // held dead particles, fall back to a normal uncaptured filter run.
+            Err(sim::SimError::Validation(ref msg)) if capture_for_fanout.is_some() && msg.contains("dead particles") => {
+                run(&obs_model, None)
+            }
+            other => other,
+        };
+        let (first, zero_at) = match run_res {
+            Ok((r, captured)) => {
+                if let (Some(stop), Some(cp)) = (capture_for_fanout, captured) {
+                    if r.collapse.is_none() {
+                        shared_cp = Some((stop, cp));
+                    }
                 }
-                Some(c) => return Err(fail(union_times.get(c.obs_index).copied(), format!("the filter collapsed: {c}"))),
-            },
+                match r.collapse.as_ref() {
+                    None => (r, None),
+                    Some(c) if zero_after_training(c.obs_index) => {
+                        let at = c.obs_index;
+                        (r, Some(at))
+                    }
+                    Some(c) => return Err(fail(union_times.get(c.obs_index).copied(), format!("the filter collapsed: {c}"))),
+                }
+            }
             // After a zero likelihood the degeneracy check often stops the
             // filter a few stops later with no record. The same draw at the
             // same seed with every value from the stop it stopped at withheld
             // computes the same up to that stop, and records the zero.
             Err(e @ sim::SimError::PFDegenerate { obs_window: b, .. }) if config.reweight => {
-                let again = union_times.get(b).map(|&t| withholding_from(t)).transpose()?.map(|m| run(&m));
+                let again = union_times.get(b).map(|&t| withholding_from(t)).transpose()?.map(|m| run(&m, None));
                 match again {
-                    Some(Ok(r)) => match r.collapse.as_ref().map(|c| c.obs_index) {
+                    Some(Ok((r, _))) => match r.collapse.as_ref().map(|c| c.obs_index) {
                         Some(c) if c < b && zero_after_training(c) => (r, Some(c)),
                         _ => return Err(stopped(e)),
                     },
@@ -633,7 +848,7 @@ pub(crate) fn fixed_origin_forecast(
         let result = match zero_at {
             None => first,
             Some(c) => {
-                let r = run(&withholding_from(union_times[c])?).map_err(stopped)?;
+                let (r, _) = run(&withholding_from(union_times[c])?, None).map_err(stopped)?;
                 if let Some(c) = &r.collapse {
                     return Err(fail(union_times.get(c.obs_index).copied(), format!(
                         "internal error: the filter with every value from its zero likelihood on withheld \
@@ -711,14 +926,142 @@ pub(crate) fn fixed_origin_forecast(
     }
     let computed = match ensemble {
         None => StateComputed::Filter { n_particles: n, last_assimilation },
-        Some(e) => StateComputed::Fit { counts: e.counts(), digest: e.digest().to_string(), replicates: n },
+        Some((_, e)) => StateComputed::Fit { counts: e.counts(), digest: e.digest().to_string(), replicates: n },
     };
     Ok(Forecast {
-        plan, state, n_draws: param_sets.len(), n_particles: n, binomial: config.binomial, draws,
+        plan, state, n_draws, n_particles: n, binomial: config.binomial, draws,
         held_out_log_liks, not_scored: held_out.not_scored.clone(), expected, pre_origin,
         computed, origin_states,
         ratios: OriginRatios { stops: union_times[..n_before].to_vec(), updates, filters },
     })
+}
+
+/// Run a single forward particle-filter pass per unique parameter vector across
+/// `origins` (strictly ascending), capturing an [`OriginCheckpoint`] at every
+/// origin without restarting from `t_start`.
+///
+/// Returns one entry per origin (`out[origin_idx]`): `Some(checkpoints)` when
+/// every parameter draw succeeded cleanly through that origin (so
+/// [`fixed_origin_forecast`] can resume directly via
+/// [`OriginInputs::FilterCheckpoints`]), or `None` if a draw collapsed or could
+/// not capture a live checkpoint at that origin (letting the caller fall back to
+/// a standard per-origin filter with full collapse diagnostics).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_rolling_checkpoints(
+    compiled: Arc<sim::CompiledModel>,
+    full_streams: &[ObsStream],
+    origins: &[f64],
+    unique_param_sets: &[Vec<f64>],
+    n_particles: usize,
+    dt: f64,
+    base_seed: u64,
+    binomial: sim::rng::BinomialAlgorithm,
+) -> Result<Vec<Option<Vec<OriginCheckpoint>>>, String> {
+    if origins.is_empty() || unique_param_sets.is_empty() {
+        return Ok(vec![None; origins.len()]);
+    }
+    let max_origin = *origins.last().expect("non-empty origins");
+    let t_start = compiled.model.simulation.t_start;
+    let trimmed_streams: Vec<ObsStream> = full_streams
+        .iter()
+        .map(|s| {
+            let keep = s.rows.iter().take_while(|r| r.measures.end() <= max_origin + TIME_TIE_EPS).count();
+            let mut trimmed = s.clone();
+            trimmed.truncate_rows(keep);
+            trimmed
+        })
+        .collect();
+    let specs = crate::fit::runner::stream_specs_from_obs_streams(&trimmed_streams);
+    let (bound, _report) = BoundObs::bind(t_start, specs)
+        .map_err(|r| format!("rolling conditioning rows do not bind:\n{}", r.render()))?;
+    let obs_model = MultiStreamObsModel::new(bound, compiled.clone())
+        .map_err(|e| format!("rolling observation model construction failed: {e:?}"))?;
+    let n_union = obs_model.n_observations();
+    let union_times: Vec<f64> = (0..n_union).map(|i| obs_model.obs_time(i)).collect();
+    let slots: Vec<String> = obs_model.incidence_streams().into_iter().map(|(n, _)| n).collect();
+
+    let mut capture_stops: Vec<usize> = Vec::with_capacity(origins.len());
+    for &orig in origins {
+        let stop = (0..n_union)
+            .rev()
+            .find(|&i| (union_times[i] - orig).abs() <= TIME_TIE_EPS)
+            .ok_or_else(|| format!("internal error: rolling pass found no observation stop at origin t = {orig}"))?;
+        capture_stops.push(stop);
+    }
+
+    crate::fit::methods::check_model_capabilities(
+        crate::run_meta::InferenceBackend::ChainBinomial,
+        &compiled,
+    )?;
+    let process = ChainBinomialProcess::new(compiled);
+    // Keep `record_prequential = true` with an empty `PrequentialStops` so
+    // `prequential_rngs` advance identically to standalone `fixed_origin_forecast`
+    // while allocating zero prequential sample/loglik buffers.
+    let smc = SMCConfig {
+        n_particles,
+        dt,
+        t_start,
+        skip_first_obs_from_loglik: false,
+        record_ancestry: false,
+        path_recording: Default::default(),
+        record_prequential: true,
+        record_predictions: false,
+        record_stream_means: false,
+        max_substeps: sim::inference::degeneracy::ITER_BUDGET,
+        binomial,
+    };
+    let empty_record = PrequentialStops::only(std::iter::empty());
+
+    let mut per_origin: Vec<Option<Vec<OriginCheckpoint>>> =
+        vec![Some(Vec::with_capacity(unique_param_sets.len())); origins.len()];
+
+    for (d, params) in unique_param_sets.iter().enumerate() {
+        let res = bootstrap_filter_capturing(
+            &process,
+            &obs_model,
+            params,
+            &smc,
+            draw_seed(base_seed, d),
+            &empty_record,
+            SwarmStart::InitialLaw,
+            &capture_stops,
+        );
+        match res {
+            Ok((pf_res, cps)) => {
+                let collapse_at = pf_res.collapse.as_ref().map(|c| c.obs_index);
+                for (j, (stop, cp)) in cps.into_iter().enumerate() {
+                    if collapse_at.is_some_and(|c| c <= stop) {
+                        per_origin[j] = None;
+                        continue;
+                    }
+                    let last_assim = (0..=stop)
+                        .rev()
+                        .find(|&i| obs_model.assimilates_at(i))
+                        .map(|i| LastAssimilation { time: union_times[i], ess: pf_res.ess_trace[i] });
+                    if let Some(vec) = per_origin[j].as_mut() {
+                        vec.push(OriginCheckpoint {
+                            stop,
+                            checkpoint: cp,
+                            ll_increments: pf_res.ll_increments[..=stop].to_vec(),
+                            last_assimilation: last_assim,
+                            slots: slots.clone(),
+                        });
+                    }
+                }
+            }
+            Err(_) => {
+                // Any draw failing during the full rolling pass disables
+                // precomputed checkpoints so each origin runs its own exact
+                // failure/collapse reporting path.
+                for slot in &mut per_origin {
+                    *slot = None;
+                }
+                break;
+            }
+        }
+    }
+
+    Ok(per_origin)
 }
 
 /// The swarm draw `draw` starts from under the fit source: `config.n_particles`

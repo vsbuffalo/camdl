@@ -1763,6 +1763,20 @@ pub struct PredictFlags {
     #[input(identity, vary = crate::input_fixtures::predict_origin)]
     pub origin: Option<String>,
 
+    /// Rolling-origin forecast schedule: run a single particle filter pass
+    /// through the series, checkpointing the filtered swarm at every requested
+    /// origin and forecasting `--horizon` forward from each checkpoint instead
+    /// of restarting from `t_start`. Accepts a comma-separated list of times or
+    /// dates (`30,37,44` or `1961-01-01,1961-01-29`) or a step range
+    /// `START..END:STEP` (`4018..5383:28`, `1961-01-01..1964-12-27:28 days`).
+    /// Each origin is stored as its own standard prediction artifact (and
+    /// exported under `DIR/origin_<label>/` with an `origins.tsv` index when
+    /// `-o DIR` is given). Mutually exclusive with `--origin` and `--label`;
+    /// requires `--horizon`.
+    #[arg(long, value_name = "SPEC")]
+    #[input(identity, vary = crate::input_fixtures::predict_origins)]
+    pub origins: Option<String>,
+
     /// Whether the rows after the fit's training rows that the prediction
     /// assimilates change the weights of the posterior draws. `reweight` (the
     /// default) weights each draw by the likelihood its own filter gives those
@@ -1812,16 +1826,17 @@ pub struct PredictFlags {
     #[input(identity, vary = crate::input_fixtures::predict_covariate)]
     pub covariate: Vec<crate::args::types::CovariateSpec>,
 
-    /// The draws the bands pool over (default 200; 4000 for a forecast from
-    /// a PGAS fit's stored states, --state-source fit): from a stored fit, a cap
-    /// on the posterior subsample; from a model file or an optimizer fit
-    /// (IF2, NLopt), the number of copies of the point, each under its own
-    /// seed. Each prediction pools plenty at a few
-    /// hundred draws (one-step over `draws × particles`, free-forward over one
-    /// forward replay per draw), so a larger posterior cloud is evenly
-    /// subsampled — a strided pick across the whole cloud, never silently run
-    /// at full size (a full free-forward replay of a long-burn-in ODE fit is
-    /// hours of solves).
+    /// The draws the bands pool over (default 200 for posterior fits and
+    /// free-forward replays; 1 for a fixed-point filtered forecast where the
+    /// filter's `--particles` already sample the predictive distribution; 4000
+    /// for a forecast from a PGAS fit's stored states, --state-source fit):
+    /// from a stored fit, a cap on the posterior subsample; from a model file
+    /// or an optimizer fit (IF2, NLopt), the number of copies of the point,
+    /// each under its own seed (a filtered forecast runs one filter to the
+    /// origin and fans out forward continuations from that checkpoint when
+    /// `--n-draws > 1`). Each prediction pools plenty at a few hundred draws,
+    /// so a larger posterior cloud is evenly subsampled — a strided pick across
+    /// the whole cloud, never silently run at full size.
     #[arg(long, value_name = "N")]
     #[input(identity, vary = crate::input_fixtures::predict_n_draws)]
     pub n_draws: Option<usize>,

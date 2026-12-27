@@ -292,6 +292,9 @@ pub(crate) struct ForecastJob<'a> {
     /// How the extent of the training rows is known, which `forecast.json`
     /// records beside them.
     pub training_extent: crate::fit_store::TrainingExtent,
+    /// Pre-computed checkpoints captured during a multi-origin rolling pass
+    /// (`--origins`), when available; `None` for standalone single-origin runs.
+    pub precomputed_checkpoints: Option<&'a [crate::fit::forecast_driver::OriginCheckpoint]>,
 }
 
 /// What [`run_forecast`] computed: the directory and the files written, the
@@ -631,6 +634,7 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     // swarm, and a draw costs no filtering.
     let source = resolve_state_source(&job, &plan)?;
     let cap = job.args.flags.n_draws.unwrap_or(match source {
+        StateSource::Filter if job.posterior.treatment() == crate::fit::predict::TreatmentKind::PlugIn => 1,
         StateSource::Filter => crate::fit::predict::DEFAULT_PREDICT_DRAWS,
         StateSource::Fit => crate::fit::predict::DEFAULT_FIT_STATE_DRAWS,
     });
@@ -733,7 +737,9 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     covariates.apply_holds(&mut compiled, plan.origin())?;
     let compiled = Arc::new(compiled);
 
-    if idx.len() < job.posterior.n_draws() {
+    if idx.len() < job.posterior.n_draws()
+        && job.posterior.treatment() == crate::fit::predict::TreatmentKind::Posterior
+    {
         out.say(format_args!(
             "predict: forecast — subsampling {} of {} posterior draws (raise with --n-draws)",
             idx.len(), job.posterior.n_draws()));
@@ -788,8 +794,21 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
             false => format!("{s} (forecast arm {})", arm.label.describe()),
         };
         let origin_inputs = match &ensemble {
-            None => OriginInputs::Filter { param_sets: &arm.param_sets },
             Some(e) => OriginInputs::Fit { param_sets: &arm.param_sets, ensemble: e },
+            None => match job.precomputed_checkpoints {
+                Some(cps) if !config.trace_pre_origin => {
+                    OriginInputs::FilterCheckpoints { param_sets: &arm.param_sets, checkpoints: cps }
+                }
+                _ if job.posterior.treatment() == crate::fit::predict::TreatmentKind::PlugIn
+                    && !arm.param_sets.is_empty() =>
+                {
+                    OriginInputs::FilterSharedPoint {
+                        params: &arm.param_sets[0],
+                        n_draws: arm.param_sets.len(),
+                    }
+                }
+                _ => OriginInputs::Filter { param_sets: &arm.param_sets },
+            },
         };
         let fc = fixed_origin_forecast(plan.clone(), &streams, &held_out_values, arm.compiled.clone(), origin_inputs, config)
             .map_err(|f| name_arm(f.describe(|d| match job.posterior.treatment() {

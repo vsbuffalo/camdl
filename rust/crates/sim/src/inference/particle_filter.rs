@@ -401,6 +401,29 @@ impl SwarmCheckpoint {
     pub fn states(&self) -> &[ParticleState] {
         &self.states
     }
+
+    /// Clone this checkpoint with fresh per-particle RNG streams derived from
+    /// `seed`, so multiple independent forward continuations can fan out from
+    /// one filtered swarm without re-running the pre-origin filter.
+    pub fn with_seed(&self, seed: u64, binomial: crate::rng::BinomialAlgorithm) -> Self {
+        SwarmCheckpoint {
+            t: self.t,
+            states: self.states.clone(),
+            streams: FilterStreams::fresh(seed, self.states.len(), binomial),
+        }
+    }
+
+    /// Apply `obs_model.reset_due_acc(stop, &mut state.acc)` to every particle
+    /// in this checkpoint. Needed when resuming a checkpoint captured at the
+    /// end of a conditioning series onto an observation model that appends
+    /// target periods opening at `stop` (so slots whose target period opens at
+    /// `stop` start at zero, while slots whose period spans `stop` keep their
+    /// running accumulation).
+    pub fn apply_resets_at(&mut self, obs_model: &dyn ObservationModel<ParticleState>, stop: usize) {
+        for state in &mut self.states {
+            obs_model.reset_due_acc(stop, &mut state.acc);
+        }
+    }
 }
 
 /// [`bootstrap_filter_recording_at`], with its swarm started at `start`, and
@@ -426,6 +449,29 @@ pub fn bootstrap_filter_from<P: ProcessModel<State = ParticleState>>(
     start: SwarmStart<'_>,
     capture_after: Option<usize>,
 ) -> Result<(PFilterResult, Option<SwarmCheckpoint>), SimError> {
+    let stops: Vec<usize> = capture_after.into_iter().collect();
+    let (res, mut cps) = bootstrap_filter_capturing(
+        process, obs_model, params, config, seed, record_at, start, &stops,
+    )?;
+    Ok((res, cps.pop().map(|(_, cp)| cp)))
+}
+
+/// [`bootstrap_filter_from`], capturing a [`SwarmCheckpoint`] after every stop
+/// in `capture_stops` (which must be strictly ascending and within bounds) in a
+/// single forward filter pass. Used by multi-origin rolling forecasts so one
+/// pass through the conditioning series produces every origin's checkpoint
+/// without restarting from `t_start`.
+#[allow(clippy::too_many_arguments)]
+pub fn bootstrap_filter_capturing<P: ProcessModel<State = ParticleState>>(
+    process: &P,
+    obs_model: &(dyn ObservationModel<ParticleState> + Sync),
+    params: &[f64],
+    config: &SMCConfig,
+    seed: u64,
+    record_at: &PrequentialStops,
+    start: SwarmStart<'_>,
+    capture_stops: &[usize],
+) -> Result<(PFilterResult, Vec<(usize, SwarmCheckpoint)>), SimError> {
     let n_particles = config.n_particles;
     let dt = config.dt;
     let n_obs = obs_model.n_observations();
@@ -447,9 +493,16 @@ pub fn bootstrap_filter_from<P: ProcessModel<State = ParticleState>>(
             Some((stop, checkpoint))
         }
     };
-    if let Some(c) = capture_after.filter(|&c| c >= n_obs) {
-        return Err(SimError::Validation(format!(
-            "a checkpoint was asked for after stop {c}, but the observation axis has {n_obs} stops")));
+    for (k, &c) in capture_stops.iter().enumerate() {
+        if c >= n_obs {
+            return Err(SimError::Validation(format!(
+                "a checkpoint was asked for after stop {c}, but the observation axis has {n_obs} stops")));
+        }
+        if k > 0 && c <= capture_stops[k - 1] {
+            return Err(SimError::Validation(format!(
+                "checkpoint stops must be strictly ascending: stop {} followed stop {}",
+                c, capture_stops[k - 1])));
+        }
     }
 
     // Per-particle RNG streams (deterministic, derived from seed).
@@ -709,7 +762,8 @@ pub fn bootstrap_filter_from<P: ProcessModel<State = ParticleState>>(
         deaths.absorb(outcomes)?;
     }
 
-    let mut checkpoint: Option<SwarmCheckpoint> = None;
+    let mut checkpoints: Vec<(usize, SwarmCheckpoint)> = Vec::with_capacity(capture_stops.len());
+    let mut next_capture: usize = 0;
     for obs_idx in 0..n_obs {
         let obs_time = obs_model.obs_time(obs_idx);
         // A started swarm is already past its stop: the earlier stops hold
@@ -1137,13 +1191,13 @@ pub fn bootstrap_filter_from<P: ProcessModel<State = ParticleState>>(
         // Reset weights
         for lw in &mut swarm.log_weights { *lw = 0.0; }
 
-        if capture_after == Some(obs_idx) {
+        if capture_stops.get(next_capture) == Some(&obs_idx) {
             if deaths.count() > 0 {
                 return Err(SimError::Validation(format!(
                     "the swarm after stop {obs_idx} holds {} dead particles; a checkpoint holds \
                      a live swarm", deaths.count())));
             }
-            checkpoint = Some(SwarmCheckpoint {
+            checkpoints.push((obs_idx, SwarmCheckpoint {
                 t,
                 states: swarm.states.clone(),
                 streams: FilterStreams {
@@ -1151,7 +1205,8 @@ pub fn bootstrap_filter_from<P: ProcessModel<State = ParticleState>>(
                     resample: resample_rng.clone(),
                     prequential: prequential_rngs.clone(),
                 },
-            });
+            }));
+            next_capture += 1;
         }
     }
 
@@ -1198,7 +1253,7 @@ pub fn bootstrap_filter_from<P: ProcessModel<State = ParticleState>>(
         prequential,
         stream_means: if config.record_stream_means { Some(stream_means) } else { None },
         collapse,
-    }, checkpoint))
+    }, checkpoints))
 }
 
 /// The refusals of [`SwarmStart::At`]: a stop on the axis at the

@@ -442,7 +442,7 @@ impl crate::args::PredictFlags {
         RequestFlags {
             condition: self.condition,
             horizon: self.horizon.as_deref(),
-            origin: self.origin.as_deref(),
+            origin: self.origin.as_deref().or(self.origins.as_deref()),
             parameter_update: self.parameter_update,
         }
     }

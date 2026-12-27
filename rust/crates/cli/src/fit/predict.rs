@@ -1889,6 +1889,10 @@ pub(crate) fn predict(
     // predict has no `--no-color`: its painters follow the environment
     // and whether each stream is a terminal.
     let out = crate::out::Out::new(false);
+    if args.flags.origins.is_some() {
+        predict_rolling(&out, args, compile, info, request, output, bindings);
+        return;
+    }
     let source = resolve_source(&out, args, compile, &info, request).unwrap_or_else(|e| out.fail(format!("error: {e}")));
     match run_predict(&out, args, compile, source, &info, request.reuse(), None, None) {
         Ok(Outcome::Reused { stored, source }) => {
@@ -1965,6 +1969,455 @@ pub(crate) fn predict(
             out.fail(format!("error: {e}"));
         }
     }
+}
+
+/// Parse `--origins SPEC` into strictly ascending `(time, origin_arg_string)`
+/// pairs.
+///
+/// Accepts:
+/// - Comma-separated list of origins: `"30,37,44"` or `"1961-01-01,1961-01-29"`.
+/// - Step range: `"START..END:STEP"` or `"START..=END:STEP"`, where `START`
+///   and `END` are model times or calendar dates and `STEP` is a positive
+///   duration (e.g. `"28"`, `"28 days"`, `"4 weeks"`).
+pub(crate) fn parse_origins_spec(
+    spec: &str,
+    times: &crate::fit::forecast_plan::ModelTimes,
+    calendar: &ir::caltime::CalendarAxis,
+) -> Result<Vec<(f64, String)>, String> {
+    use crate::fit::prediction_request::ForecastTimes;
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err("--origins cannot be empty".to_string());
+    }
+    let format_origin = |t: f64| -> String {
+        match calendar.date_of(t) {
+            Some(d) => d.into_string(),
+            None => crate::quantile::fmt_time(t),
+        }
+    };
+    let mut parsed: Vec<(f64, String)> = Vec::new();
+    if let Some((range_part, step_raw)) = trimmed.split_once(':') {
+        let (start_raw, end_raw) = range_part
+            .split_once("..=")
+            .or_else(|| range_part.split_once(".."))
+            .ok_or_else(|| {
+                format!(
+                    "--origins {spec:?}: expected START..END:STEP (or comma-separated list)"
+                )
+            })?;
+        let start = times.origin(start_raw.trim())?;
+        let end = times.origin(end_raw.trim())?;
+        let step = times.reach(step_raw.trim())?;
+        if !step.is_finite() || step <= 0.0 {
+            return Err(format!("--origins {spec:?}: step must be positive, got {step}"));
+        }
+        if start > end + sim::time::TIME_TIE_EPS {
+            return Err(format!(
+                "--origins {spec:?}: start ({start}) is after end ({end})"
+            ));
+        }
+        let mut k = 0usize;
+        loop {
+            let t = start + (k as f64) * step;
+            if t > end + sim::time::TIME_TIE_EPS {
+                break;
+            }
+            parsed.push((t, format_origin(t)));
+            k += 1;
+            if k > 100_000 {
+                return Err(format!("--origins {spec:?}: range generates too many origins (> 100000)"));
+            }
+        }
+    } else {
+        for part in trimmed.split(',') {
+            let p = part.trim();
+            if p.is_empty() {
+                return Err(format!("--origins {spec:?}: empty entry in origin list"));
+            }
+            let t = times.origin(p)?;
+            parsed.push((t, format_origin(t)));
+        }
+        parsed.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for w in parsed.windows(2) {
+            if (w[1].0 - w[0].0).abs() <= sim::time::TIME_TIE_EPS {
+                return Err(format!(
+                    "--origins {spec:?}: duplicate origin at t = {}",
+                    crate::quantile::fmt_time(w[0].0)
+                ));
+            }
+        }
+    }
+    if parsed.is_empty() {
+        return Err(format!("--origins {spec:?}: produced no origins"));
+    }
+    Ok(parsed)
+}
+
+/// Multi-origin rolling forecast (`camdl predict ... --origins SPEC --horizon DURATION`):
+/// runs a single checkpointed particle-filter pass per unique parameter draw
+/// through the latest requested origin and simulates `--horizon` forward from
+/// each checkpoint without restarting from `t_start`.
+fn predict_rolling(
+    out: &crate::out::Out,
+    args: &crate::args::PredictArgs,
+    compile: crate::util::CompileSettings,
+    info: store::RunInfo,
+    request: &store::StoreRequest,
+    output: Option<&Path>,
+    bindings: &crate::bindings::Bindings,
+) {
+    if let Err(e) = predict_rolling_inner(out, args, compile, info, request, output, bindings) {
+        out.fail(format!("error: {e}"));
+    }
+}
+
+fn predict_rolling_inner(
+    out: &crate::out::Out,
+    args: &crate::args::PredictArgs,
+    compile: crate::util::CompileSettings,
+    info: store::RunInfo,
+    request: &store::StoreRequest,
+    output: Option<&Path>,
+    bindings: &crate::bindings::Bindings,
+) -> Result<(), String> {
+    if args.flags.origin.is_some() {
+        return Err("--origin and --origins cannot be used together".into());
+    }
+    if args.flags.horizon.is_none() {
+        return Err("--origins requires --horizon DURATION".into());
+    }
+    if request.label().is_some() {
+        return Err(
+            "--label names one stored prediction, and --origins produces one prediction per origin; \
+             use --manifest or -o DIR"
+                .into(),
+        );
+    }
+    if args.flags.state_source == Some(crate::fit::prediction_request::StateSource::Fit) {
+        return Err("--state-source fit is only available at the end of the training rows, not with --origins".into());
+    }
+    args.flags.request_flags().check()?;
+
+    let spec = args.flags.origins.as_deref().expect("checked is_some").to_string();
+    let text = args.source.as_deref().ok_or_else(|| {
+        "a stored fit run or a model file is required: a run's @label, a run-id prefix or its folder, or a \
+         .camdl or .ir.json model"
+            .to_string()
+    })?;
+    let is_fixed_point = crate::fit::fixed_point::names_a_model(text);
+    if is_fixed_point {
+        refuse_fixed_point_flags(args)?;
+    }
+
+    // 1. Load model metadata once to parse `--origins SPEC` into strictly
+    //    ascending `(t, origin_str)` pairs before storing anything.
+    let (probe_model, _probe_ir_tmp): (ir::Model, Option<PathBuf>) = if is_fixed_point {
+        let (ir_path, tmp) = crate::util::resolve_ir_path(text, false, compile)?;
+        let (m, _) = crate::util::load_ir(&ir_path)?;
+        (m, tmp)
+    } else {
+        let opened_src = resolve_source(out, args, compile, &info, request)?;
+        let reads = SourceReads::of(out, args, compile, &opened_src)?;
+        let (m, _) = crate::util::load_ir(&reads.compiled_ir)?;
+        (m, None)
+    };
+    let calendar = ir::caltime::CalendarAxis::from_model(&probe_model).map_err(|e| e.to_string())?;
+    let model_times = crate::fit::forecast_plan::ModelTimes::of(&probe_model);
+    let origins = parse_origins_spec(&spec, &model_times, &calendar)?;
+    let origin_times: Vec<f64> = origins.iter().map(|(t, _)| *t).collect();
+    let (max_origin_t, max_origin_str) = origins.last().expect("non-empty origins").clone();
+
+    // 2. Resolve the source at the latest origin (`max_origin_str`), which
+    //    gives us the full conditioning series through `max_origin_t`, the
+    //    parameter draw(s), `dt`, `particles`, `binomial`, and `seed`.
+    let mut last_args = args.clone();
+    last_args.flags.origin = Some(max_origin_str.clone());
+    last_args.flags.origins = None;
+    let last_source = resolve_source(out, &last_args, compile, &info, request)?;
+    let last_reads = SourceReads::of(out, &last_args, compile, &last_source)?;
+    let particles = PredictParticles::resolve(last_args.flags.particles, last_reads.fit_particles)?;
+    let (mut last_model, _) = crate::util::load_ir(&last_reads.compiled_ir)?;
+    let dt = last_reads.config.config.dt;
+    let eval = sim::compiled_model::EvalSettings {
+        allow_degenerate_rates: last_reads.config.config.allow_degenerate_rates,
+        ..Default::default()
+    };
+    let fit_base = crate::util::FitBase::of(&last_reads.config)?;
+
+    // Seed parameter values on a copy of the model for compilation + rolling filter.
+    if let Some(first) = last_reads.posterior.draws().first() {
+        for p in &mut last_model.parameters {
+            if let Some(&v) = first.get(&p.name) {
+                p.value = p.value.with_value(v);
+            }
+        }
+    }
+    let mut fitted_rolling = last_model.clone();
+    fit_base.filter(&mut fitted_rolling)?;
+    if max_origin_t > fitted_rolling.simulation.t_end {
+        fitted_rolling.simulation.t_end = max_origin_t;
+    }
+    let compiled_rolling = std::sync::Arc::new(
+        sim::CompiledModel::new(fitted_rolling)
+            .map_err(|e| format!("compiling model for rolling forecast: {e:?}"))?
+            .with_eval_settings(eval),
+    );
+
+    // Build full conditioning streams up through `max_origin_t`, matching the
+    // exact streams each per-origin forecast will bind.
+    let data_spec = last_reads
+        .config
+        .data_spec()
+        .map_err(|e| format!("this prediction binds no [data] block: {e}"))?;
+    let stream_bindings = crate::fit::stream_bindings::StreamBindings::resolve(&last_model, data_spec)
+        .map_err(|e| format!("resolving [data]: {e}"))?;
+    let time_opts = crate::caltime_load::TimeOpts {
+        origin: last_model.origin.as_deref(),
+        time_unit: &last_model.time_unit,
+        dt,
+        t_start: last_model.simulation.t_start,
+        format: crate::caltime_load::TimeFormat::Auto,
+    };
+    let mut full_streams = crate::fit::runner::resolve_and_load_obs_streams(
+        &last_model,
+        &compiled_rolling,
+        stream_bindings.training_by_source(),
+        &time_opts,
+    )?;
+    // Replace rows with full supplied rows through `max_origin_t` when extra
+    // rows past the training partition are supplied (posterior fits with
+    // `--data`/`--data-held-out`, or fixed-point with `--holdout-after`).
+    let training_rows = TrainingRows::read(
+        &last_model,
+        &compiled_rolling,
+        &last_reads.config,
+        dt,
+        &last_reads.partition,
+        &last_reads.held_out,
+    )?;
+    let req_last = crate::fit::prediction_request::ResolvedPredict::from_command(
+        last_args.flags.request_flags(),
+        &crate::fit::prediction_request::FitKind::of(&last_reads.posterior),
+        &model_times,
+    )?
+    .at_training_end(training_rows.partition.extent(), |t| match calendar.date_of(t) {
+        Some(d) => format!("t = {} ({})", crate::quantile::fmt_time(t), d.into_string()),
+        None => format!("t = {}", crate::quantile::fmt_time(t)),
+    })?;
+    let training_files: BTreeMap<String, String> = stream_bindings
+        .training_by_source()
+        .iter()
+        .map(|(s, p)| (s.clone(), p.clone()))
+        .collect();
+    let streams_in = select_streams(
+        &last_model.observations,
+        |o| training_files.contains_key(&o.source),
+        &last_args.flags.stream,
+    )?;
+    let predicted_streams: std::collections::BTreeSet<String> = training_rows
+        .rows
+        .keys()
+        .filter(|s| streams_in.includes(s))
+        .cloned()
+        .collect();
+    let fit_rows = crate::fit::supplied_rows::FitRows {
+        model: &last_model,
+        model_ir: Path::new(&last_reads.compiled_ir),
+        config_dt: last_reads.config.config.dt,
+        training_files: &training_files,
+        partition: &training_rows.partition,
+        training: &training_rows.rows,
+        predicted: &predicted_streams,
+    };
+    let supplied_last = match &last_source {
+        PredictSource::Posterior(_)
+            if !last_args.data.is_empty()
+                || !last_args.posterior.data_held_out.is_empty()
+                || req_last.later_origin().is_some() =>
+        {
+            crate::fit::supplied_rows::bind(
+                &fit_rows,
+                &last_args.data,
+                &last_args.posterior.data_held_out,
+                &req_last,
+            )?
+        }
+        PredictSource::FixedPoint(p) if req_last.later_origin().is_some() => {
+            let named: Vec<crate::args::types::DataSpec> = p
+                .given_observations
+                .iter()
+                .map(|(name, path)| crate::args::types::DataSpec::Named {
+                    name: name.clone(),
+                    path: PathBuf::from(path),
+                })
+                .collect();
+            crate::fit::supplied_rows::bind(&fit_rows, &named, &[], &req_last)?
+        }
+        _ => crate::fit::supplied_rows::SuppliedRows::default(),
+    };
+    for s in &mut full_streams {
+        s.truncate_rows(training_rows.partition.rows(&s.name));
+    }
+    if !supplied_last.is_empty() {
+        let sp = supplied_last.split(&fit_rows)?;
+        for s in &mut full_streams {
+            let rows = sp.conditioning.rows(&s.name);
+            if rows.len() != s.rows.len() {
+                let path = training_files.get(&s.obs_model_ir.source).cloned().unwrap_or_default();
+                s.replace_rows(rows.to_vec(), &path, &time_opts)?;
+            }
+        }
+    }
+
+    // 3. Determine unique parameter vectors for the single-pass rolling filter:
+    //    1 vector for `PlugIn` (regardless of `--n-draws`), or `D` subsampled
+    //    vectors for `Posterior`.
+    let cap = last_args.flags.n_draws.unwrap_or(match last_reads.posterior.treatment() {
+        TreatmentKind::PlugIn => 1,
+        TreatmentKind::Posterior => DEFAULT_PREDICT_DRAWS,
+    });
+    let idx = last_reads.posterior.subsample(cap);
+    let build_param_vec = |draw_idx: usize| -> Vec<f64> {
+        let mut p = compiled_rolling.default_params.clone();
+        for (name, &v) in &last_reads.posterior.draws()[draw_idx] {
+            if let Some(&k) = compiled_rolling.param_index.get(name.as_str()) {
+                p[k] = v;
+            }
+        }
+        p
+    };
+    let unique_param_sets: Vec<Vec<f64>> = match last_reads.posterior.treatment() {
+        TreatmentKind::PlugIn => vec![build_param_vec(idx[0])],
+        TreatmentKind::Posterior => idx.iter().map(|&i| build_param_vec(i)).collect(),
+    };
+    let n_passes = unique_param_sets.len();
+
+    // Validate every requested origin falls on an observation boundary before
+    // running the filter.
+    let boundaries = crate::fit::observation_boundaries::ObservationBoundaries::new(
+        last_model.simulation.t_start,
+        full_streams.iter().flat_map(|s| &s.rows),
+    );
+    for &(orig_t, ref orig_str) in &origins {
+        if !boundaries.is_boundary(orig_t) {
+            return Err(format!(
+                "--origins: origin {orig_str} (t = {}) does not fall on the end of any bound observation row",
+                crate::quantile::fmt_time(orig_t)
+            ));
+        }
+    }
+
+    // Run ONE checkpointed filter pass per unique parameter draw when there are
+    // no multi-arm scenario/sweep comparisons (multi-arm falls back cleanly to
+    // per-origin filtering with FilterSharedPoint).
+    let seed = last_args.flags.seed.unwrap_or(1);
+    let multi_arm = !last_args.flags.scenarios.is_empty() || !last_args.flags.sweep.is_empty();
+    let per_origin_checkpoints = if !multi_arm {
+        crate::fit::forecast_driver::run_rolling_checkpoints(
+            compiled_rolling.clone(),
+            &full_streams,
+            &origin_times,
+            &unique_param_sets,
+            particles.n,
+            dt,
+            seed,
+            last_reads.binomial,
+        )?
+    } else {
+        vec![None; origins.len()]
+    };
+
+    // 4. For each origin, run the forward horizon from its precomputed
+    //    checkpoint, store/reuse the standard `Prediction` artifact, and
+    //    optionally export under `-o DIR/origin_<label>/`.
+    let mut index_rows: Vec<(String, String, String, String)> = Vec::with_capacity(origins.len());
+    let mut last_store: Option<store::Store> = None;
+    let last_idx = origins.len() - 1;
+    let mut last_source_opt = Some(last_source);
+
+    for (j, (orig_t, orig_str)) in origins.iter().enumerate() {
+        let mut args_j = args.clone();
+        args_j.flags.origin = Some(orig_str.clone());
+        args_j.flags.origins = None;
+        let source_j = if j == last_idx {
+            last_source_opt.take().expect("last_source consumed once")
+        } else if !is_fixed_point {
+            last_source_opt.as_ref().expect("posterior source kept until last").clone()
+        } else {
+            resolve_source(out, &args_j, compile, &info, request)?
+        };
+        let cps = per_origin_checkpoints[j].as_deref();
+        let stored = match run_predict_with_checkpoints(
+            out,
+            &args_j,
+            compile,
+            source_j,
+            &info,
+            request.reuse(),
+            None,
+            None,
+            cps,
+        ) {
+            Ok(Outcome::Reused { stored, source }) => {
+                let st = source.store()?;
+                source.record_source(&st, &info)?;
+                last_store = Some(st);
+                out.say(format_args!(
+                    "predict: origin {orig_str}: reused stored prediction {}",
+                    stored.folder().display()
+                ));
+                stored
+            }
+            Ok(Outcome::Computed(outcome)) => {
+                let stored = store_prediction(&outcome.stored, &info, request.reuse())?;
+                let st = outcome.stored.source.store()?;
+                outcome.stored.source.record_source(&st, &info)?;
+                last_store = Some(st);
+                stored
+            }
+            Err(e) => return Err(format!("origin {orig_str}: {e}")),
+        };
+        if let Some(dir) = output {
+            let sub = dir.join(format!("origin_{orig_str}"));
+            export(out, &stored, Some(&sub));
+        }
+        let date_str = calendar
+            .date_of(*orig_t)
+            .map(ir::caltime::RenderedInstant::into_string)
+            .unwrap_or_default();
+        index_rows.push((
+            crate::quantile::fmt_time(*orig_t),
+            date_str,
+            stored.id().key().to_hex(),
+            stored.folder().to_string_lossy().into_owned(),
+        ));
+    }
+
+    if let Some(dir) = output {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let mut tsv = String::from("origin\torigin_date\tprediction_id\tfolder\n");
+        for (t_s, d_s, id, folder) in &index_rows {
+            tsv.push_str(&format!("{t_s}\t{d_s}\t{id}\t{folder}\n"));
+        }
+        let index_path = dir.join("origins.tsv");
+        std::fs::write(&index_path, tsv)
+            .map_err(|e| format!("cannot write {}: {e}", index_path.display()))?;
+        out.say(format_args!("wrote {}", index_path.display()));
+    }
+
+    if let Some(store) = last_store {
+        let invocation = info.finish(&store).map_err(|e| e.to_string())?;
+        crate::bindings::write(out, bindings, &store, &invocation);
+    }
+    out.say(format_args!(
+        "predict: rolling forecast completed for {} origins ({}..{}) from {} filter pass(es)",
+        origins.len(),
+        origins.first().unwrap().1,
+        origins.last().unwrap().1,
+        n_passes
+    ));
+    Ok(())
 }
 
 /// The refusals of a fixed-point prediction that its flags alone decide, made
@@ -2998,6 +3451,21 @@ fn run_predict(
     binding: Option<&crate::fit::scoring::OutcomeBinding>,
     restored: Option<&crate::fit::supplied_rows::SuppliedRows>,
 ) -> Result<Outcome, String> {
+    run_predict_with_checkpoints(out, args, compile, source, info, reuse, binding, restored, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_predict_with_checkpoints(
+    out: &crate::out::Out,
+    args: &crate::args::PredictArgs,
+    compile: crate::util::CompileSettings,
+    source: PredictSource,
+    info: &store::RunInfo,
+    reuse: store::Reuse,
+    binding: Option<&crate::fit::scoring::OutcomeBinding>,
+    restored: Option<&crate::fit::supplied_rows::SuppliedRows>,
+    precomputed_checkpoints: Option<&[crate::fit::forecast_driver::OriginCheckpoint]>,
+) -> Result<Outcome, String> {
     let SourceReads {
         config,
         binomial,
@@ -3498,6 +3966,7 @@ fn run_predict(
                 conditioning: split.as_ref().map(|s| &s.conditioning),
                 origin: later_origin,
                 training_extent: source.training_extent(),
+                precomputed_checkpoints,
             },
         )?;
         written.extend(target_row_files);
@@ -8897,5 +9366,87 @@ mod tests {
         for t in [0.0, 1.0, 3.0] {
             assert_eq!(cum(&out, t), cum(&traj, t), "cumulative flow at t = {t}");
         }
+    }
+
+    #[test]
+    fn parse_origins_spec_handles_lists_ranges_dates_and_rejections() {
+        let model_num = ir::Model {
+            name: "num".into(),
+            version: "0.3".into(),
+            time_unit: "days".into(),
+            description: None,
+            origin: None,
+            origin_rata_die: None,
+            compartments: vec![],
+            derived_compartments: vec![],
+            transitions: vec![],
+            noise_processes: vec![],
+            ode_equations: vec![],
+            time_functions: vec![],
+            tables: vec![],
+            interventions: vec![],
+            observations: vec![],
+            bindings: vec![],
+            per_eval_bindings: vec![],
+            parameters: vec![],
+            constants: vec![],
+            reparameterizations: vec![],
+            ic_grad: Default::default(),
+            initial_conditions: ir::model::InitialConditions::constants(std::iter::empty()),
+            output: ir::model::OutputConfig {
+                times: ir::model::OutputSchedule::AtTimes(vec![0.0]),
+                trajectory: true,
+                observations: false,
+            },
+            simulation: ir::model::SimulationConfig {
+                t_start: 0.0,
+                t_end: 100.0,
+                dt: Some(1.0),
+                rng_seed: None,
+                integrator: Default::default(),
+                t_start_anchor: None,
+                t_end_anchor: None,
+            },
+            presets: vec![],
+            model_structure: None,
+            balance: None,
+            identity_tracked_compartments: vec![],
+            quantities: vec![],
+            contrasts: vec![],
+            lets: vec![],
+        };
+        let cal_num = ir::caltime::CalendarAxis::from_model(&model_num).unwrap();
+        let times_num = crate::fit::forecast_plan::ModelTimes::of(&model_num);
+
+        // Unsorted list sorts strictly ascending.
+        let list = parse_origins_spec("44, 30, 37", &times_num, &cal_num).unwrap();
+        assert_eq!(list, vec![(30.0, "30".into()), (37.0, "37".into()), (44.0, "44".into())]);
+
+        // Range with bare step and duration step.
+        let r1 = parse_origins_spec("21..35:7", &times_num, &cal_num).unwrap();
+        let r2 = parse_origins_spec("21..=35:1 weeks", &times_num, &cal_num).unwrap();
+        assert_eq!(r1, vec![(21.0, "21".into()), (28.0, "28".into()), (35.0, "35".into())]);
+        assert_eq!(r1, r2);
+
+        // Calendar-anchored date range.
+        let mut model_cal = model_num.clone();
+        model_cal.origin = Some("2020-01-01".into());
+        let cal = ir::caltime::CalendarAxis::from_model(&model_cal).unwrap();
+        let times_cal = crate::fit::forecast_plan::ModelTimes::of(&model_cal);
+        let d_range = parse_origins_spec("2020-01-08..2020-01-22:7 days", &times_cal, &cal).unwrap();
+        assert_eq!(
+            d_range,
+            vec![
+                (7.0, "2020-01-08".into()),
+                (14.0, "2020-01-15".into()),
+                (21.0, "2020-01-22".into()),
+            ]
+        );
+
+        // Error rejections.
+        assert!(parse_origins_spec("", &times_num, &cal_num).is_err());
+        assert!(parse_origins_spec("30,30", &times_num, &cal_num).is_err());
+        assert!(parse_origins_spec("40..20:7", &times_num, &cal_num).is_err());
+        assert!(parse_origins_spec("20..40:0", &times_num, &cal_num).is_err());
     }
 }
