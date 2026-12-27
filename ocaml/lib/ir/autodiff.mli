@@ -36,10 +36,18 @@ val differentiate_rate_state :
 
 (** The derivative of an observation's projection with respect to each
     compartment: its [projection_state_grad], for the ODE observation
-    gradient. Only a [DerivedExpr] projection has entries; the other
-    projections give an empty list. *)
+    gradient. Only a [DerivedExpr] or a [FlowBindings] with [projected = Some _]
+    has entries; the other projections give an empty list. *)
 val differentiate_projection :
   projection -> string list -> time_function list -> table list -> binding list ->
+  (string * deriv_entry) list
+
+(** The derivative of a [FlowBindings] projection's [projected] expression with
+    respect to each of its stream-local flow bindings: its
+    [projection_flow_grad], for the ODE observation gradient. Empty for all
+    other projections and when [projected = None]. *)
+val differentiate_projection_flows :
+  projection -> time_function list -> table list ->
   (string * deriv_entry) list
 
 (** The derivative of one compartment's initial value with respect to each

@@ -72,6 +72,7 @@ fn build_betabinomial_obs_block(alpha_param: &str) -> ir::observation::Observati
         covers: None,
         projection: Projection::CumulativeFlow("infection".into()),
         projection_state_grad: Default::default(),
+        projection_flow_grad: Default::default(),
         likelihood: Likelihood::BetaBinomial(BetaBinomialLikelihood {
             n, alpha: ir::Diffable::new(alpha), beta: ir::Diffable::new(beta),
         }),
@@ -136,7 +137,15 @@ fn build_parametric_derived_proj_block(scale_param: &str) -> ir::observation::Ob
         covers: None,
         projection: Projection::DerivedExpr(projection_expr),
         projection_state_grad: Default::default(),
-        likelihood: Likelihood::Poisson(PoissonLikelihood { rate: ir::Diffable { expr: rate, grad: rate_grad, proj_grad: None } }),
+        projection_flow_grad: Default::default(),
+        likelihood: Likelihood::Poisson(PoissonLikelihood {
+            rate: ir::Diffable {
+                expr: rate,
+                grad: rate_grad,
+                proj_grad: None,
+                flow_grad: Default::default(),
+            },
+        }),
     }
 }
 

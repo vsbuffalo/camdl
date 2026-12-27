@@ -135,6 +135,7 @@ fn ir_incidence_obs(name: &str) -> IrObs {
         covers: None,
         projection: Projection::CumulativeFlow("inflow".into()),
         projection_state_grad: Default::default(),
+        projection_flow_grad: Default::default(),
         likelihood: Likelihood::Normal(NormalLikelihood {
             mean: ir::Diffable::new(Expr::Projected(ProjectedExpr { projected: () })),
             sd: ir::Diffable::new(Expr::Const(ConstExpr { value: 50.0 })),

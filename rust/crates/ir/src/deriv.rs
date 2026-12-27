@@ -145,6 +145,23 @@ impl CompGradMap {
     }
 }
 
+/// A flow-binding-keyed gradient map, `binding_name → DerivEntry`, carrying
+/// `∂expr/∂flow_binding` for stream-local accumulated flow bindings (`FlowBindings`).
+/// A newtype, mirroring [`CompGradMap`], so it cannot be accidentally resolved
+/// against parameters or compartments. Serializes transparently as the inner map.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FlowGradMap(pub GradMap);
+
+impl FlowGradMap {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn iter(&self) -> std::collections::hash_map::Iter<'_, String, DerivEntry> {
+        self.0.iter()
+    }
+}
+
 /// A differentiable position: an expression paired with its per-parameter
 /// classified gradient. Bundling the two into one value means a derivative
 /// has a slot only beside its expression, and a new position cannot be added
@@ -167,12 +184,17 @@ pub struct Diffable {
     /// factors of the same argument along θ and along the projection output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proj_grad: Option<DerivEntry>,
+    /// `∂expr/∂flow_binding` for stream-local accumulated flow bindings referenced
+    /// directly in this likelihood argument (un-inlined; `projected`'s dependence
+    /// enters via `proj_grad * projection_flow_grad` to avoid double-counting).
+    #[serde(default, skip_serializing_if = "FlowGradMap::is_empty")]
+    pub flow_grad: FlowGradMap,
 }
 
 impl Diffable {
     /// A position with no computed gradient (an empty map reads as all zeros).
     pub fn new(expr: Expr) -> Self {
-        Diffable { expr, grad: GradMap::new(), proj_grad: None }
+        Diffable { expr, grad: GradMap::new(), proj_grad: None, flow_grad: FlowGradMap::default() }
     }
 }
 
@@ -318,7 +340,7 @@ mod tests {
 
         let mut grad = GradMap::new();
         grad.insert("beta".into(), DerivEntry::Grad(Expr::const_(1.0)));
-        let d = Diffable { expr: Expr::param("mu"), grad, proj_grad: None };
+        let d = Diffable { expr: Expr::param("mu"), grad, proj_grad: None, flow_grad: FlowGradMap::default() };
         assert_eq!(
             serde_json::to_string(&d).unwrap(),
             r#"{"expr":{"param":"mu"},"grad":{"beta":{"grad":{"const":1.0}}}}"#

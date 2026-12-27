@@ -77,6 +77,7 @@ fn model(likelihood: Likelihood) -> Arc<CompiledModel> {
             covers: None,
             projection: Projection::CumulativeFlow("inflow".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood,
         }],
         bindings: vec![],
@@ -113,7 +114,7 @@ fn density(likelihood: Likelihood, y: f64, projected: f64, aux: &[(String, f64)]
     let obs = &compiled.model.observations[0];
     let f = sim::inference::obs_model::compile_obs_loglik_pf(obs, compiled.clone(), &compiled.default_params)
         .expect("the fixture resolves");
-    f(y, projected, 7.0, &[0], aux)
+    f(y, projected, None, 7.0, &[0], aux)
 }
 
 #[test]

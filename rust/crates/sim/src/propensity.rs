@@ -97,6 +97,15 @@ pub struct EvalCtx<'a> {
     /// `None` means on-demand eval (byte-identical, not amortized), so a path
     /// that has not staged the values is still correct.
     pub per_eval: Option<&'a [f64]>,
+    /// Accumulated flow values for a `FlowBindings` observation stream, indexed
+    /// in the stream's declared `bindings` order (`ResolvedExpr::ObsFlowRef(slot)`).
+    /// `None` outside a `FlowBindings` observation evaluation.
+    pub obs_flows: Option<&'a [f64]>,
+    /// True while evaluating an observation projection or likelihood expression.
+    /// Prevents `--allow-degenerate-rates` from coercing `0 / 0` (or other
+    /// undefined observation arithmetic) to `0.0`, preserving exact semantic
+    /// equivalence between `FlowRatio` and `FlowBindings`.
+    pub in_observation: bool,
 }
 
 /// What [`eval_expr`] gives a degenerate operation: one with no defined value,
@@ -108,6 +117,11 @@ pub struct EvalCtx<'a> {
 /// setting (`resolved_expr::degenerate`).
 #[cold]
 fn collapse(ctx: &EvalCtx<'_>, kind: CollapseKind, count: fn()) -> Result<f64, SimError> {
+    if ctx.in_observation {
+        // Observation expressions never coerce undefined arithmetic (e.g. 0/0)
+        // to 0.0 under --allow-degenerate-rates.
+        return Ok(f64::NAN);
+    }
     if ctx.model.eval.allow_degenerate_rates {
         count();
         Ok(0.0)
@@ -325,6 +339,12 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
                      observation (no per-observation value bound)"
                 )))
         }
+
+        Expr::ObsFlowRef(w) => Err(SimError::Validation(format!(
+            "observation flow binding '{}' referenced without a flow-binding context \
+             (ObsFlowRef is only valid via eval_resolved inside its enclosing observation stream)",
+            w.obs_flow_ref
+        ))),
 
         // Unreachable when `CompiledModel::new` was used; see the arm in
         // `resolve_expr`. A hard error rather than a fabricated number,
@@ -753,7 +773,7 @@ pub fn eval_propensities(
         }
     }
 
-    let ctx = EvalCtx { model, int_s, real_s, params, t, dt, projected: None, aux: None, int_float_override: None, per_eval };
+    let ctx = EvalCtx { model, int_s, real_s, params, t, dt, projected: None, aux: None, int_float_override: None, per_eval, obs_flows: None, in_observation: false };
 
     // Bench/validation switch (`EvalSettings::eval_unresolved`): on → every
     // rate through the string-keyed `eval_expr` path. Read once per propensity

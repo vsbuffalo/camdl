@@ -296,6 +296,7 @@ mod tests {
             covers: None,
             projection: Projection::CurrentPop("I".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: Likelihood::Poisson(PoissonLikelihood {
                 rate: Diffable::new(Expr::Const(ConstExpr { value: 1.0 })),
             }),

@@ -129,7 +129,7 @@ let rec mentions (param : string) (e : expr) : bool =
   match e with
   | Param n -> n = param
   | ConstRef _ -> false   (* a model constant is not a parameter *)
-  | Const _ | Pop _ | Time | Dt | Projected | ObsColumnRef _ | ObsAnchor _ -> false
+  | Const _ | Pop _ | Time | Dt | Projected | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _ -> false
   | PopSum _ -> false
   | BinOp b -> mentions param b.left || mentions param b.right
   | UnOp u -> mentions param u.arg
@@ -151,7 +151,7 @@ let rec mentions_projected (e : expr) : bool =
   match e with
   | Projected -> true
   | Param _ | ConstRef _ | Const _ | Pop _ | PopSum _ | Time | Dt | ObsColumnRef _
-  | ObsAnchor _ -> false
+  | ObsFlowRef _ | ObsAnchor _ -> false
   | BinOp b -> mentions_projected b.left || mentions_projected b.right
   | UnOp u -> mentions_projected u.arg
   | Cond c -> mentions_projected c.pred || mentions_projected c.then_ || mentions_projected c.else_
@@ -161,6 +161,25 @@ let rec mentions_projected (e : expr) : bool =
   | UnitLiteral _ -> false
   | Reduce terms -> List.exists mentions_projected terms
   | BindingRef _ -> false
+  | PerEvalRef _ -> failwith "PerEvalRef before LICM (gh#272 compiler invariant)"
+
+(** Does [e] reference the stream-local flow binding [flow] ([ObsFlowRef flow])?
+    The [WrtObsFlow] analogue of [mentions_projected]. *)
+let rec mentions_obs_flow (flow : string) (e : expr) : bool =
+  match e with
+  | ObsFlowRef f -> f = flow
+  | Param _ | ConstRef _ | Const _ | Pop _ | PopSum _ | Time | Dt | Projected
+  | ObsColumnRef _ | ObsAnchor _ | TimeFunc _ | ForcingBasis _ | UnitLiteral _
+  | BindingRef _ -> false
+  | BinOp b -> mentions_obs_flow flow b.left || mentions_obs_flow flow b.right
+  | UnOp u -> mentions_obs_flow flow u.arg
+  | Cond c ->
+    mentions_obs_flow flow c.pred
+    || mentions_obs_flow flow c.then_
+    || mentions_obs_flow flow c.else_
+  | TableLookup (_, args) -> List.exists (mentions_obs_flow flow) args
+  | UncheckedDim u -> mentions_obs_flow flow u.inner
+  | Reduce terms -> List.exists (mentions_obs_flow flow) terms
   | PerEvalRef _ -> failwith "PerEvalRef before LICM (gh#272 compiler invariant)"
 
 (** The variable a derivative is taken with respect to.
@@ -186,6 +205,10 @@ type diff_target =
           the projection with respect to the parameters. Everything else is
           constant. It is meaningful only for a likelihood argument, the one
           place [Projected] occurs. *)
+  | WrtObsFlow of string
+      (** The stream-local accumulated flow binding ([ObsFlowRef name]) inside
+          a [FlowBindings] projection or likelihood argument, for
+          [projection_flow_grad] and [flow_grad]. Everything else is constant. *)
 
 module SS = Set.Make (String)
 
@@ -250,7 +273,7 @@ let binding_reach : binding list -> string -> SS.t =
       | Pop n -> SS.add n acc
       | PopSum members -> List.fold_left (fun a m -> SS.add m a) acc members
       | Param _ | ConstRef _ | Const _ | Time | Dt | Projected | ObsColumnRef _
-      | ObsAnchor _ | TimeFunc _ | ForcingBasis _ | UnitLiteral _ -> acc
+      | ObsFlowRef _ | ObsAnchor _ | TimeFunc _ | ForcingBasis _ | UnitLiteral _ -> acc
       | BindingRef name -> SS.union (reach path name) acc
       | TableLookup (_, args) | Reduce args -> List.fold_left pops acc args
       | BinOp b -> pops (pops acc b.left) b.right
@@ -272,7 +295,7 @@ let rec mentions_pop (bindings : binding list) (c : string) (e : expr) : bool =
   | Pop n -> n = c
   | PopSum members -> List.mem c members
   | Param _ | ConstRef _ | Const _ | Time | Dt | Projected | ObsColumnRef _
-  | ObsAnchor _ -> false
+  | ObsFlowRef _ | ObsAnchor _ -> false
   | TimeFunc _ | ForcingBasis _ -> false   (* forcings are state-free *)
   | BindingRef name -> SS.mem c (binding_reach bindings name)
   | TableLookup (_, args) -> List.exists (mentions_pop bindings c) args
@@ -402,7 +425,7 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
      refusal trigger. *)
   let hits_state e =
     match target with
-    | WrtParam _ | WrtProjected -> false
+    | WrtParam _ | WrtProjected | WrtObsFlow _ -> false
     | WrtPop c -> mentions_pop bindings c e
   in
   (* The bindings whose bodies are being differentiated, innermost first: a
@@ -484,11 +507,19 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
 
     (* The projection output. The target leaf under [WrtProjected]
        (∂projected/∂projected = 1, the seed of [proj_grad]); constant w.r.t. a
-       parameter or a compartment (it is an independent input to the likelihood). *)
+       parameter, compartment, or stream-local flow binding. *)
     | Projected ->
       (match target with
        | WrtProjected -> Known (Const 1.0)
-       | WrtParam _ | WrtPop _ -> Known (Const 0.0))
+       | WrtParam _ | WrtPop _ | WrtObsFlow _ -> Known (Const 0.0))
+
+    (* Stream-local accumulated flow binding: Kronecker delta under
+       [WrtObsFlow]; constant w.r.t. parameters (trajectory/bins fixed),
+       compartments, and [Projected]. *)
+    | ObsFlowRef f ->
+      (match target with
+       | WrtObsFlow b -> Known (Const (if f = b then 1.0 else 0.0))
+       | WrtParam _ | WrtPop _ | WrtProjected -> Known (Const 0.0))
 
     (* Dimensional escape: differentiate the inner, drop the wrapper. *)
     | UncheckedDim u -> d u.inner
@@ -497,28 +528,27 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
     | UnitLiteral _ -> Known (Const 0.0)
 
     (* State. Constant w.r.t. a parameter (WrtParam: the gradient is taken with
-       the trajectory X fixed) and w.r.t. the projection output
-       (WrtProjected); a Kronecker delta w.r.t. the target compartment (WrtPop) —
-       the source of the on-diagonal J_x, and via PopSum the off-diagonal coupling
-       (force of infection). *)
+       the trajectory X fixed), w.r.t. the projection output (WrtProjected),
+       and w.r.t. flow bins (WrtObsFlow); a Kronecker delta w.r.t. the target
+       compartment (WrtPop). *)
     | Pop n ->
       (match target with
-       | WrtParam _ | WrtProjected -> Known (Const 0.0)
+       | WrtParam _ | WrtProjected | WrtObsFlow _ -> Known (Const 0.0)
        | WrtPop c -> Known (Const (if n = c then 1.0 else 0.0)))
     | PopSum members ->
       (match target with
-       | WrtParam _ | WrtProjected -> Known (Const 0.0)
+       | WrtParam _ | WrtProjected | WrtObsFlow _ -> Known (Const 0.0)
        (* A member may repeat (`I + I` normalises to [PopSum ["I"; "I"]]) and the
           runtime sums every occurrence, so the derivative is the multiplicity. *)
        | WrtPop c ->
          Known (Const (float_of_int (List.length (List.filter (( = ) c) members)))))
 
     (* Parameter reference — 1 if it's the target param (WrtParam); constant
-       w.r.t. state (WrtPop) and w.r.t. the projection output (WrtProjected). *)
+       w.r.t. state (WrtPop), projection output (WrtProjected), and flow bins. *)
     | Param p ->
       (match target with
        | WrtParam param -> Known (if p = param then Const 1.0 else Const 0.0)
-       | WrtPop _ | WrtProjected -> Known (Const 0.0))
+       | WrtPop _ | WrtProjected | WrtObsFlow _ -> Known (Const 0.0))
 
     (* Forcing. Cases, in order:
        - lag guard (any kind): if [param] drives the forcing's evaluation-time
@@ -553,7 +583,7 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
       (match target with
        (* forcings are state-free (∂forcing/∂x = 0) and projection-free
           (∂forcing/∂projected = 0). *)
-       | WrtPop _ | WrtProjected -> Known (Const 0.0)
+       | WrtPop _ | WrtProjected | WrtObsFlow _ -> Known (Const 0.0)
        | WrtParam param ->
       (match find_tf tfs fname with
        | Some tf when lag_mentions param tf ->
@@ -615,7 +645,7 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
        are not differentiated again, so this arm only keeps the rule total. *)
     | ForcingBasis { forcing; _ } ->
       (match target with
-       | WrtPop _ | WrtProjected -> Known (Const 0.0)
+       | WrtPop _ | WrtProjected | WrtObsFlow _ -> Known (Const 0.0)
        | WrtParam param ->
          (match find_tf tfs forcing with
           | Some tf when lag_mentions param tf ->
@@ -699,6 +729,16 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
                 "table `%s` is indexed by the projection output — a discrete \
                  cell-selection whose derivative w.r.t. the projected value is not \
                  defined, so a gradient method cannot use it" name }
+        else Known (Const 0.0)
+       | WrtObsFlow flow ->
+        if List.exists (mentions_obs_flow flow) args then
+          Unsupported
+            { code = URNonConstTableIndex;
+              node = Printf.sprintf "table `%s`" name;
+              reason = Printf.sprintf
+                "table `%s` is indexed by accumulated flow binding '%s' — a discrete \
+                 cell-selection whose derivative is not defined, so a gradient method \
+                 cannot use it" name flow }
         else Known (Const 0.0))
 
     (* Binary operations — standard calculus rules; Unsupported propagates. *)
@@ -770,6 +810,14 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
                  reason = "derivative of `min` w.r.t. the projection output is not \
                            smooth (a kink at the crossover); a gradient method \
                            cannot use it" }
+           else Known (Const 0.0)
+         | WrtObsFlow flow ->
+           if mentions_obs_flow flow b.left || mentions_obs_flow flow b.right then
+             Unsupported
+               { code = URNonsmoothState; node = "min expression";
+                 reason = "derivative of `min` w.r.t. an accumulated flow binding is \
+                           not smooth (a kink at the crossover); a gradient method \
+                           cannot use it" }
            else Known (Const 0.0))
       | Max ->
         (match target with
@@ -791,6 +839,14 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
                { code = URNonsmoothState; node = "max expression";
                  reason = "derivative of `max` w.r.t. the projection output is not \
                            smooth (a kink at the crossover); a gradient method \
+                           cannot use it" }
+           else Known (Const 0.0)
+         | WrtObsFlow flow ->
+           if mentions_obs_flow flow b.left || mentions_obs_flow flow b.right then
+             Unsupported
+               { code = URNonsmoothState; node = "max expression";
+                 reason = "derivative of `max` w.r.t. an accumulated flow binding is \
+                           not smooth (a kink at the crossover); a gradient method \
                            cannot use it" }
            else Known (Const 0.0))
       (* Mod: a genuine 0 when neither operand depends on the differentiation
@@ -820,6 +876,14 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
              Unsupported
                { code = URMod; node = "mod expression";
                  reason = "derivative of `mod` w.r.t. the projection output is \
+                           undefined: `mod` is discontinuous where it wraps, so a \
+                           gradient method cannot use it" }
+           else Known (Const 0.0)
+         | WrtObsFlow flow ->
+           if mentions_obs_flow flow b.left || mentions_obs_flow flow b.right then
+             Unsupported
+               { code = URMod; node = "mod expression";
+                 reason = "derivative of `mod` w.r.t. an accumulated flow binding is \
                            undefined: `mod` is discontinuous where it wraps, so a \
                            gradient method cannot use it" }
            else Known (Const 0.0))
@@ -863,10 +927,16 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
                { code = URNonsmoothState; node = "abs expression";
                  reason = "derivative of `abs` w.r.t. the projection output is not \
                            smooth (a kink at 0); a gradient method cannot use it" }
+           else Known (Const 0.0)
+         | WrtObsFlow flow ->
+           if mentions_obs_flow flow u.arg then
+             Unsupported
+               { code = URNonsmoothState; node = "abs expression";
+                 reason = "derivative of `abs` w.r.t. an accumulated flow binding is \
+                           not smooth (a kink at 0); a gradient method cannot use it" }
            else Known (Const 0.0))
-      (* Floor/Ceil: derivative 0 a.e. w.r.t. a parameter; w.r.t. state or the
-         projection output it is a step function (nonsmooth at each integer) —
-         refuse for WrtPop and WrtProjected. *)
+      (* Floor/Ceil: derivative 0 a.e. w.r.t. a parameter; w.r.t. state, the
+         projection output, or a flow binding it is a step function — refuse. *)
       | Floor | Ceil ->
         (match target with
          | WrtParam _ -> Known (Const 0.0)
@@ -884,6 +954,14 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
                { code = URNonsmoothState; node = "floor/ceil expression";
                  reason = "derivative of `floor`/`ceil` w.r.t. the projection \
                            output is not smooth (a step at each integer); a \
+                           gradient method cannot use it" }
+           else Known (Const 0.0)
+         | WrtObsFlow flow ->
+           if mentions_obs_flow flow u.arg then
+             Unsupported
+               { code = URNonsmoothState; node = "floor/ceil expression";
+                 reason = "derivative of `floor`/`ceil` w.r.t. an accumulated flow \
+                           binding is not smooth (a step at each integer); a \
                            gradient method cannot use it" }
            else Known (Const 0.0))
       | Sin -> map1 (d u.arg)
@@ -934,7 +1012,7 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
       (match target with
        (* Bindings are dynamics surfaces: param-free under WrtParam, and never
           carry the observation-only [Projected] node under WrtProjected. *)
-       | WrtParam _ | WrtProjected -> Known (Const 0.0)
+       | WrtParam _ | WrtProjected | WrtObsFlow _ -> Known (Const 0.0)
        | WrtPop _ ->
          (match find_binding bindings name with
           | Some b ->
@@ -1130,12 +1208,12 @@ let differentiate_projection (proj : projection) (compartments : string list)
     (tfs : time_function list) (tbls : table list) (bindings : binding list)
     : (string * deriv_entry) list =
   match proj with
-  | DerivedExpr e -> differentiate_rate_state e compartments tfs tbls bindings
-  (* A flow ratio depends on θ only through its two accumulated bins, exactly
-     as a flow sum does; the quotient rule is applied over those bins at
-     scoring time, so there is no state gradient to emit here either. *)
+  | DerivedExpr e | FlowBindings { bindings = _; projected = Some e } ->
+    differentiate_rate_state e compartments tfs tbls bindings
+  (* A flow ratio or projected-less FlowBindings depends on θ through its
+     accumulated bins rather than a state-reading projection. *)
   | CumulativeFlow _ | CurrentPop _ | CurrentPopSum _ | CumulativeFlowSum _
-  | FlowRatio _ -> []
+  | FlowRatio _ | FlowBindings { bindings = _; projected = None } -> []
 
 
 (* ── Observation, overdispersion and initial-state drivers ────────────────────
@@ -1152,7 +1230,7 @@ let rec inline_projected (proj : expr) (e : expr) : expr =
   match e with
   | Projected -> proj
   | Const _ | Param _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _
-  | BindingRef _ | ObsColumnRef _ | ObsAnchor _ -> e
+  | BindingRef _ | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _ -> e
   | UnOp u -> UnOp { u with arg = inline_projected proj u.arg }
   | BinOp b ->
     BinOp { b with left = inline_projected proj b.left;
@@ -1175,9 +1253,10 @@ let rec inline_projected (proj : expr) (e : expr) : expr =
     genuine zero via the [Projected -> Known (Const 0.0)] arm. *)
 let inline_projection (proj : projection) (arg : expr) : expr =
   match proj with
-  | DerivedExpr e -> inline_projected e arg
+  | DerivedExpr e | FlowBindings { bindings = _; projected = Some e } ->
+    inline_projected e arg
   | CumulativeFlow _ | CurrentPop _ | CurrentPopSum _ | CumulativeFlowSum _
-  | FlowRatio _ -> arg
+  | FlowRatio _ | FlowBindings { bindings = _; projected = None } -> arg
 
 (** Adapt a differentiation outcome for an obs/σ² argument into a
     [deriv_entry option]. [None] means "omit the key" — a genuine zero. *)
@@ -1189,6 +1268,21 @@ let obs_deriv_entry (d : deriv) : deriv_entry option =
      | e' -> Some (DEGrad e'))
   | Omitted { node; code; _ } -> Some (DEUnsupported { node; code })
   | Unsupported { node; code; _ } -> Some (DEUnsupported { node; code })
+
+let differentiate_projection_flows (proj : projection)
+    (tfs : time_function list) (tbls : table list)
+    : (string * deriv_entry) list =
+  match proj with
+  | FlowBindings { bindings; projected = Some e } ->
+    List.filter_map
+      (fun (b : obs_flow_binding) ->
+        match obs_deriv_entry (differentiate e (WrtObsFlow b.ofb_name) tfs tbls) with
+        | Some de -> Some (b.ofb_name, de)
+        | None -> None)
+      bindings
+  | DerivedExpr _ | CumulativeFlow _ | CurrentPop _ | CurrentPopSum _
+  | CumulativeFlowSum _ | FlowRatio _
+  | FlowBindings { bindings = _; projected = None } -> []
 
 (** ∂arg/∂θ for one differentiable likelihood argument, over every parameter.
     The projection is inlined first (so a parametric [DerivedExpr] contributes
@@ -1281,7 +1375,8 @@ let differentiate_initial_conditions (ic : initial_conditions)
   let d (arg : diffable) : diffable =
     { expr = arg.expr;
       grad = differentiate_ic arg.expr param_names tfs tbls;
-      proj_grad = None }
+      proj_grad = None;
+      flow_grad = [] }
   in
   List.map
     (fun (comp, spec) ->
@@ -1302,13 +1397,28 @@ let differentiate_initial_conditions (ic : initial_conditions)
 let differentiate_diffable (proj : projection) (d : diffable)
     (param_names : string list) (tfs : time_function list) (tbls : table list)
     : diffable =
+  let flow_grad =
+    match proj with
+    | FlowBindings { bindings; projected = _ } ->
+      (* Differentiate `d.expr` directly (un-inlined) w.r.t. each stream-local
+         flow binding. `Projected`'s dependence on flow bindings enters through
+         `proj_grad * projection_flow_grad`, avoiding double-counting. *)
+      List.filter_map
+        (fun (b : obs_flow_binding) ->
+          match obs_deriv_entry (differentiate d.expr (WrtObsFlow b.ofb_name) tfs tbls) with
+          | Some de -> Some (b.ofb_name, de)
+          | None -> None)
+        bindings
+    | _ -> []
+  in
   { expr = d.expr;
     grad = differentiate_obs_arg proj d.expr param_names tfs tbls;
     (* ∂arg/∂projected: differentiate the argument w.r.t. the
        [Projected] leaf directly, with no projection inlining (that is [grad]'s job,
        for ∂arg/∂θ). A genuine [Const 0.0] (the argument does not read the
        projection output) collapses to [None]. *)
-    proj_grad = obs_deriv_entry (differentiate d.expr WrtProjected tfs tbls) }
+    proj_grad = obs_deriv_entry (differentiate d.expr WrtProjected tfs tbls);
+    flow_grad }
 
 (** Fill every differentiable argument of a likelihood. The likelihood is
     rebuilt field by field rather than by a functional update, and the match
@@ -1344,8 +1454,10 @@ let differentiate_observations (obs : observation_model list)
     : observation_model list =
   List.map
     (fun (o : observation_model) ->
-      { o with likelihood = differentiate_likelihood o.projection o.likelihood
-                              param_names tfs tbls })
+      { o with
+        projection_flow_grad = differentiate_projection_flows o.projection tfs tbls;
+        likelihood = differentiate_likelihood o.projection o.likelihood
+                       param_names tfs tbls })
     obs
 
 (** Differentiate the σ² expression of every [DrawOverdispersed] transition

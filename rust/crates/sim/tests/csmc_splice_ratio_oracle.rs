@@ -90,6 +90,7 @@ fn obs_block(kind: &Kind) -> ir::observation::ObservationModel {
             Kind::Prevalence => Projection::CurrentPop("I".into()),
         },
         projection_state_grad: Default::default(),
+        projection_flow_grad: Default::default(),
         likelihood: Likelihood::Poisson(PoissonLikelihood { rate: ir::Diffable::new(rate) }),
     }
 }

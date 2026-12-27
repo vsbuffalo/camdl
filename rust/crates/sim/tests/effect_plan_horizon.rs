@@ -196,6 +196,7 @@ fn i_obs(m: &Arc<CompiledModel>, times: &[f64]) -> sim::inference::multi_stream_
             emit_schedule: Some(ir::observation::ObservationSchedule::AtTimes(vec![])),
             projection: ir::observation::Projection::CurrentPop("I".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: ir::observation::Likelihood::Poisson(ir::observation::PoissonLikelihood {
                 rate: ir::Diffable::new(ir::expr::Expr::BinOp(ir::expr::BinOpWrap {
                     bin_op: ir::expr::BinOpExpr {

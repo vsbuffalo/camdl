@@ -160,7 +160,7 @@ pub(crate) fn draw_lags(compiled: &sim::CompiledModel, param_sets: &[Vec<f64>]) 
                 model: compiled, int_s: &int_s, real_s: &real_s, params,
                 t: compiled.model.simulation.t_start, dt: 0.0, projected: None, aux: None,
                 int_float_override: None, per_eval: None,
-            };
+            obs_flows: None, in_observation: false };
             let l = sim::resolved_expr::eval_resolved(lag, &ctx);
             if !l.is_finite() {
                 return Err(format!("forcing `{name}`: its lag is {l} at a draw"));

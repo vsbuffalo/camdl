@@ -102,7 +102,7 @@ fn spline_models_build_reproducibly() {
                 let ctx = sim::propensity::EvalCtx {
                     model, int_s: &int_s, real_s: &real_s, params: &model.default_params,
                     t, dt: 1.0, projected: None, aux: None, int_float_override: None, per_eval: None,
-                };
+                obs_flows: None, in_observation: false };
                 for tf in 0..model.time_func_cache.len() {
                     out.push(eval_resolved(&ResolvedExpr::TimeFunc(tf), &ctx).to_bits());
                 }
@@ -387,7 +387,7 @@ fn runtime_curvature(model: &CompiledModel, params: &[f64], knots: &[f64]) -> f6
         let ctx = sim::propensity::EvalCtx {
             model, int_s: &int_s, real_s: &real_s, params, t, dt: 1.0,
             projected: None, aux: None, int_float_override: None, per_eval: None,
-        };
+        obs_flows: None, in_observation: false };
         eval_resolved(&ResolvedExpr::TimeFunc(0), &ctx).ln()
     };
     let h = 0.25;
@@ -710,7 +710,7 @@ fn r3_prior_only_run_draws_the_explicit_prior() {
             let ctx = sim::propensity::EvalCtx {
                 model: &model, int_s: &int_s, real_s: &real_s, params: v, t, dt: 1.0,
                 projected: None, aux: None, int_float_override: None, per_eval: None,
-            };
+            obs_flows: None, in_observation: false };
             eval_resolved(&ResolvedExpr::TimeFunc(0), &ctx).ln()
         };
         let var: f64 = (0..6).map(|k| sim::bspline::basis(&knots, 3, t, k).powi(2)).sum();

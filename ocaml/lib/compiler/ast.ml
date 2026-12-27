@@ -1052,19 +1052,31 @@ type obs_covers = {
   ocv_loc  : loc;
 }
 
+(** One stream-local accumulated flow binding inside an observation block:
+    [let adults = incidence(recovery[adu])] or indexed
+    [let inc[a in age] = incidence(infection[a])]. *)
+type obs_flow_let = {
+  ofl_name    : string;
+  ofl_indices : index_binding list;
+  ofl_body    : expr;
+  ofl_loc     : loc;
+}
+
 (** One stream of the [observations] block: the columns of its data file, the
     model quantity the data measure, and the distribution the data are scored
     under. A missing [columns], projection or measurement is kept as [None]
     so the expander can name the missing line. *)
 type obs_decl = {
-  oname       : string;
-  oindices    : index_binding list;
+  oname        : string;
+  oindices     : index_binding list;
       (** Binders for a stratified stream, [cases[a in age]]: one stream per
           level, each binder matched by a [: dim] column. *)
-  osource     : string option;
+  osource      : string option;
       (** [from label]: the key under which the data file is supplied,
           [--data label=file]; [None] uses the stream's name. *)
-  ocolumns    : obs_column list option;
+  ocolumns     : obs_column list option;
+  oflow_lets   : obs_flow_let list;
+      (** Stream-local accumulated flow bindings ([let x = incidence(...)]). *)
   omeasurement : obs_measurement option;
   oprojection  : obs_projection option;
       (** The projection line. The parser does not check the name on the left

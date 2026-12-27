@@ -54,7 +54,12 @@ fn count_nodes(e: &Expr, nodes: &mut u64, probes: &mut u64) {
                 count_nodes(t, nodes, probes);
             }
         }
-        Expr::Const(_) | Expr::UnitLiteral(_) | Expr::Time(_) | Expr::Dt(_) | Expr::Projected(_) => {}
+        Expr::Const(_)
+        | Expr::UnitLiteral(_)
+        | Expr::Time(_)
+        | Expr::Dt(_)
+        | Expr::Projected(_)
+        | Expr::ObsFlowRef(_) => {}
     }
 }
 
@@ -107,7 +112,7 @@ fn main() {
     let ctx = EvalCtx {
         model: &cm, int_s: &int_s, real_s: &real_s,
         params: &params, t: 0.0, dt: 1.0, projected: None, aux: None, int_float_override: None, per_eval: None,
-    };
+    obs_flows: None, in_observation: false };
     let mut mismatches = 0u64;
     let mut max_abs_diff = 0.0f64;
     for (i, tr) in cm.model.transitions.iter().enumerate() {
@@ -128,7 +133,7 @@ fn main() {
             let ctx = EvalCtx {
                 model: &cm, int_s: &int_s, real_s: &real_s,
                 params: p, t: black_box(0.0), dt: 1.0, projected: None, aux: None, int_float_override: None, per_eval: None,
-            };
+            obs_flows: None, in_observation: false };
             for i in 0..n_tr {
                 acc += eval_resolved(&cm.resolved.rates[i], &ctx);
             }
@@ -144,7 +149,7 @@ fn main() {
             let ctx = EvalCtx {
                 model: &cm, int_s: &int_s, real_s: &real_s,
                 params: p, t: black_box(0.0), dt: 1.0, projected: None, aux: None, int_float_override: None, per_eval: None,
-            };
+            obs_flows: None, in_observation: false };
             for (i, tr) in cm.model.transitions.iter().enumerate() {
                 let _ = i;
                 acc += eval_expr(&tr.rate, &ctx).unwrap_or(0.0);

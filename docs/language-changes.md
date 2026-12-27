@@ -13,6 +13,42 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## 2026-12-26 — Stream-local accumulated flow bindings, exact `beta_binomial` boundaries, and strict undefined-draw refusal (IR 0.57)
+
+**What.**
+
+1. **Stream-local accumulated flow bindings.** Observation blocks now accept
+   stream-local `let` bindings of accumulated transition flows over the row's
+   `covers` window — both scalar (`let adults = incidence(infect[adult])`) and
+   indexed (`let inc[a in age] = incidence(infect[a])`). Bound names may be
+   combined with arbitrary differentiable arithmetic in `projected = …` and/or
+   directly inside likelihood arguments (e.g. regularized proportions
+   `(adults + tau * p0) / (adults + preschool + tau)` or weighted sums
+   `sum(a in age, w[a] * inc[a])`). When a stream declares flow bindings,
+   `projected` is optional; omitting it writes one column per declared flow
+   binding under `camdl simulate --projected-out` (referencing `projected` when
+   omitted is **E538**).
+2. **Exact `beta_binomial` boundary limits and E379.** `beta_binomial` now
+   supports the exact point-mass limits at `mean = 0` (`alpha = 0, beta > 0`)
+   and `mean = 1` (`alpha > 0, beta = 0`) across scoring, gradients, and
+   sampling (matching `binomial`). Compile-time constant check **E379** now
+   accepts `[0, 1]` for `beta_binomial`'s `mean` while keeping open `(0, 1)` for
+   continuous `beta`.
+3. **Undefined flow kernels & strict predictive sampling.** An undefined flow
+   ratio (`0 / 0` with `n > 0`) receives a dedicated `UndefinedFlowKernel`
+   diagnostic and fails the filter rather than being treated as genuine zero
+   likelihood (`Collapsed`), identically for bare flow ratios and flow bindings
+   even under `--allow-degenerate-rates`. `camdl predict` and sibling
+   observation samplers now fail loudly on any undefined live-particle draw
+   instead of silently substituting `0.0`.
+
+**Breaking change (IR version).** `ir/VERSION` bumped from `0.56` to `0.57`
+(`Projection::FlowBindings`, `Expr::ObsFlowRef`, `projection_flow_grad`,
+`flow_grad`). Recompile `.camdl` models with the matching `camdlc`. No new
+reserved keywords.
+
+---
+
 ## 2026-12-17 — Derived compartments (`: derived = expr`) and new `derived` keyword
 
 **What.** Compartments can now be declared algebraically inside

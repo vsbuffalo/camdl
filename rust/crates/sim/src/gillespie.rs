@@ -537,7 +537,7 @@ pub fn run_gillespie_with_observer(
             // avoid evaluating the same transition twice when multiple stoich entries
             // share a dependent transition (e.g., N[p] = S[p] + E[p] + ...).
             let mut updated: Vec<usize> = Vec::with_capacity(16);
-            let ctx = EvalCtx { model, int_s: &int_s, real_s: &real_s, params, t, dt: model.model.simulation.dt.unwrap_or(1.0), projected: None, aux: None, int_float_override: None, per_eval };
+            let ctx = EvalCtx { model, int_s: &int_s, real_s: &real_s, params, t, dt: model.model.simulation.dt.unwrap_or(1.0), projected: None, aux: None, int_float_override: None, per_eval, obs_flows: None, in_observation: false };
 
             // Compartment-dependent transitions
             for &(local, _) in &model.transition_stoich[fired_idx] {
@@ -702,7 +702,7 @@ mod tests {
         let ctx = EvalCtx {
             model: &model, int_s: &int_s, real_s: &real_s, params: &[], t: 0.0, dt: 1.0,
             projected: None, aux: None, int_float_override: None, per_eval: None,
-        };
+        obs_flows: None, in_observation: false };
 
         // Sparse path: must error, not return Ok(+inf).
         let sparse = eval_one(0, &ctx);

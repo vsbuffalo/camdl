@@ -436,6 +436,9 @@ impl<'a> CseBuilder<'a> {
                 self.next_unique += 1;
                 (InternKey::Unique(u), Vec::new(), true, false)
             }
+            ResolvedExpr::ObsFlowRef(_) => {
+                unreachable!("ObsFlowRef is observation-only and must never enter flat_eval")
+            }
             ResolvedExpr::UncheckedDim { .. } => unreachable!("handled above"),
         };
 
@@ -545,6 +548,9 @@ fn emit_dag(
             let idx = f.subs.len() as u32;
             f.subs.push(node.expr.clone());
             f.ops.push(Op::Delegate(idx));
+        }
+        ResolvedExpr::ObsFlowRef(_) => {
+            unreachable!("ObsFlowRef is observation-only and must never enter flat_eval")
         }
         ResolvedExpr::UncheckedDim { .. } => unreachable!("unwrapped during intern"),
     }
@@ -818,6 +824,9 @@ fn emit(e: &ResolvedExpr, f: &mut FlatProg) {
             let idx = f.subs.len() as u32;
             f.subs.push(e.clone());
             f.ops.push(Op::Delegate(idx));
+        }
+        ResolvedExpr::ObsFlowRef(_) => {
+            unreachable!("ObsFlowRef is observation-only and must never enter flat_eval")
         }
     }
 }

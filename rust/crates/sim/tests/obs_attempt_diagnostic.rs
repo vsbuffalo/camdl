@@ -107,6 +107,7 @@ fn obs_block(
         covers: None,
         projection,
         projection_state_grad: Default::default(),
+        projection_flow_grad: Default::default(),
         likelihood,
     }
 }

@@ -150,7 +150,7 @@ fn smooth_values_match_numpy() {
         let ctx = sim::propensity::EvalCtx {
             model: &model, int_s: &int_s, real_s: &real_s, params: &model.default_params,
             t, dt: 1.0, projected: None, aux: None, int_float_override: None, per_eval: None,
-        };
+        obs_flows: None, in_observation: false };
         let got = sim::resolved_expr::eval_resolved(&sim::resolved_expr::ResolvedExpr::TimeFunc(idx), &ctx);
         let rel = (got - want).abs() / want.abs();
         worst = worst.max(rel);

@@ -76,7 +76,7 @@ let is_invariant (tbls : (string, table) Hashtbl.t) (e : expr) : bool =
     | Const _ | UnitLiteral _ | Param _ | ConstRef _ -> true
     | PerEvalRef _ -> true   (* its body is invariant; never present in LICM input *)
     | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _ | BindingRef _
-    | Projected | ObsColumnRef _ -> false
+    | Projected | ObsColumnRef _ | ObsFlowRef _ -> false
     (* Not invariant. Its value comes from the run, not from theta, so
        hoisting it into a theta-stable per-eval binding would cache a value that
        is not a function of theta. It also never reaches this pass: it occurs
@@ -120,7 +120,7 @@ let rec contains_expensive (e : expr) : bool =
   | TableLookup (_, idxs) -> List.exists contains_expensive idxs
   | UncheckedDim u -> contains_expensive u.inner
   | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _
-  | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsAnchor _ -> false
+  | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _ -> false
 
 let binop_tag = function
   | Add -> 0 | Sub -> 1 | Mul -> 2 | Div -> 3 | Pow -> 4 | Mod -> 5
@@ -147,7 +147,7 @@ let rec canon (e : expr) : string =
   | ForcingBasis { forcing; index; space } ->
     Printf.sprintf "Fb%s#%d%s;" forcing index
       (match space with Space_spline -> "" | Space_whitened -> "w" | Space_linear -> "l")
-  | Projected -> "@" | ObsColumnRef c -> "O" ^ c ^ ";"
+  | Projected -> "@" | ObsColumnRef c -> "O" ^ c ^ ";" | ObsFlowRef f -> "F" ^ f ^ ";"
   (* Anchor and offset both enter the key: two knots that differ only in offset
      are different subtrees and must never share a per-eval binding. *)
   | ObsAnchor a ->
@@ -214,7 +214,7 @@ let rec rw ctx (e : expr) : expr =
     (* Variant leaves (the invariant leaves Const/Param/PerEvalRef are handled in
        the `is_invariant` branch above and never reach here). *)
     | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _ | BindingRef _ | PerEvalRef _
-    | Projected | ObsColumnRef _ | ObsAnchor _ | Const _ | UnitLiteral _ | Param _ | ConstRef _ -> e
+    | Projected | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _ | Const _ | UnitLiteral _ | Param _ | ConstRef _ -> e
 
 (* LICM a gradient entry: hoist invariant subtrees inside a real derivative
    expression; an [Unsupported] refusal carries no expression, so pass it

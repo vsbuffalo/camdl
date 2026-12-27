@@ -106,7 +106,7 @@ pub fn intervention_fire_times(
                 projected: None,
                 aux: None,
                 int_float_override: None, per_eval: None,
-            };
+            obs_flows: None, in_observation: false };
             resolved.iter().map(|e| eval_resolved(e, &ctx)).collect()
         }
         InterventionSchedule::AtUnbound(_) => {

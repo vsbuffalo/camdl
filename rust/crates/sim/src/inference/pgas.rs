@@ -1578,7 +1578,7 @@ pub fn log_transition_density_substep(
 
     let ctx = EvalCtx {
         model, int_s: &int_s, real_s: &real_s, params, t, dt, projected: None, aux: None, int_float_override: None, per_eval,
-    };
+    obs_flows: None, in_observation: false };
 
     // Per-transition: is it deterministic? What's its sigma_sq?
     let mut is_determ = vec![false; n_tr];
@@ -1802,7 +1802,7 @@ pub fn fold_gamma_multiplier_log_density_substep(
         model, int_s: &int_s_local, real_s: &real_s_local,
         params, t, dt,
         projected: None, aux: None, int_float_override: None, per_eval,
-    };
+    obs_flows: None, in_observation: false };
     // Independent shared noise drivers live in the fixed prefix
     // `gammas[0..n_drivers]`, scored once per driver regardless of how many
     // transitions consume them.
@@ -2793,7 +2793,7 @@ pub fn splice_log_ratio(
                 model, int_s: &int_s, real_s: &real_s, params,
                 t: rec.t0 + rec.dt_substep, dt: rec.dt_substep,
                 projected: None, aux: None, int_float_override: None, per_eval: None,
-            };
+            obs_flows: None, in_observation: false };
             if (eval_resolved(&bal.expr, &ctx).round() as i64)
                 != shifted_after[bal.local_int_idx]
             {
@@ -2926,7 +2926,7 @@ pub(crate) fn draw_free_particle_initial_state(
             model, int_s: &int_view, real_s: &real_s, params,
             t: model.model.simulation.t_start, dt: 0.0, projected: None, aux: None,
             int_float_override: None, per_eval,
-        };
+        obs_flows: None, in_observation: false };
         c[bal.local_int_idx] =
             crate::resolved_expr::eval_resolved(&bal.expr, &ctx).round() as i64;
     }

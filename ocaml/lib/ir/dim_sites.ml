@@ -180,7 +180,7 @@ let rec is_constant_expr (e : expr) : bool =
     is_constant_expr pred && is_constant_expr then_ && is_constant_expr else_
   | Param _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _
   | TableLookup _ | Reduce _ | BindingRef _ | PerEvalRef _ | Projected
-  | ObsColumnRef _ | ObsAnchor _ | ForcingBasis _ | UncheckedDim _ | UnitLiteral _ -> false
+  | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _ | ForcingBasis _ | UncheckedDim _ | UnitLiteral _ -> false
 
 (* ── Building sites ────────────────────────────────────────────────────── *)
 
@@ -411,6 +411,7 @@ let observation_sites acc (obs : observation_model) =
   let { name; obs_source = _; columns; scored; emit_schedule = _;
         stratum = _; covers = _; projection;
         projection_state_grad = _;   (* derivative map *)
+        projection_flow_grad = _;    (* derivative map *)
         likelihood } = obs in
   let subject = SObservation name in
   let stream = name in
@@ -419,9 +420,11 @@ let observation_sites acc (obs : observation_model) =
       ~code obligation (E e) in
   (* A likelihood argument with its gradient: the expression is the position,
      the gradient is autodiff's. *)
-  let dexpr ({ expr; grad = _; proj_grad = _ } : diffable) = expr in
+  let dexpr ({ expr; grad = _; proj_grad = _; flow_grad = _ } : diffable) = expr in
   (match projection with
-   | DerivedExpr e -> site ~code:"E302" "projection" (Defines (K_stream name)) e
+   | DerivedExpr e | FlowBindings { bindings = _; projected = Some e } ->
+     site ~code:"E302" "projection" (Defines (K_stream name)) e
+   | FlowBindings { bindings = _; projected = None }
    | CumulativeFlow _ | CurrentPop _ | CurrentPopSum _ | CumulativeFlowSum _
    | FlowRatio { numerator = _; denominator = _ } -> ());
   (* An expected count or a denominator; a literal term is a count (`n = 100`). *)
@@ -492,7 +495,7 @@ let init_sites acc ((comp, spec) : string * init_spec) =
   let need what e want =
     add acc ~subject ~literals:Whole_terms ~code:"E313"
       ~role:(Printf.sprintf "initial value of '%s': %s" comp what) (Has want) (E e) in
-  let d ({ expr; grad = _; proj_grad = _ } : diffable) = expr in
+  let d ({ expr; grad = _; proj_grad = _; flow_grad = _ } : diffable) = expr in
   match spec with
   | Deterministic e -> need "the value" e population
   | InitCount (InitPoisson { rate }) -> need "Poisson `rate`" (d rate) population

@@ -209,7 +209,7 @@ impl QuantityEvaluator {
             binding_index: &compiled.binding_index,
             per_eval_index: &compiled.per_eval_index,
             const_values: &compiled.const_values,
-        };
+        obs_flow_index: None };
         let resolve = |e: &ir::expr::Expr| -> Result<ResolvedExpr, String> {
             resolve_expr(e, &ctx)
                 .map_err(|err| format!("quantity state expression cannot resolve: {err:?}"))
@@ -586,7 +586,7 @@ fn eval_at(
         aux: None,
         int_float_override: None,
         per_eval: None,
-    };
+    obs_flows: None, in_observation: false };
     eval_resolved(expr, &ctx)
 }
 

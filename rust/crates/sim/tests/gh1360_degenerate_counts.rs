@@ -284,7 +284,7 @@ fn every_evaluator_coerces_and_counts_each_degenerate_operation_alike() {
         let ctx = EvalCtx {
             model: &flat, int_s: &int_s, real_s: &real_s, params: &[], t: 0.0, dt: 1.0,
             projected: None, aux: None, int_float_override: None, per_eval: None,
-        };
+        obs_flows: None, in_observation: false };
 
         let (p_flat, n_flat) = counting(|| propensities(&flat).expect("coerced"));
         let (p_unresolved, n_unresolved) = counting(|| propensities(&unresolved).expect("coerced"));
@@ -345,7 +345,7 @@ fn without_the_setting_the_infallible_evaluators_count_and_eval_expr_does_not() 
         let ctx = EvalCtx {
             model: &m, int_s: &int_s, real_s: &real_s, params: &[], t: 0.0, dt: 1.0,
             projected: None, aux: None, int_float_override: None, per_eval: None,
-        };
+        obs_flows: None, in_observation: false };
 
         let (_, n_flat) = counting(|| propensities(&m));
         let (_, n_resolved) = counting(|| eval_resolved(&m.resolved.rates[0], &ctx));

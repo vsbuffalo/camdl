@@ -473,6 +473,7 @@ fn all_missing_obs(model: &Arc<CompiledModel>, times: &[f64]) -> MultiStreamObsM
             covers: None,
             projection: ir::observation::Projection::CumulativeFlow("decay".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: ir::observation::Likelihood::Poisson(PoissonLikelihood {
                 rate: Diffable::new(Expr::bin_op(
                     ir::expr::BinOp::Add,

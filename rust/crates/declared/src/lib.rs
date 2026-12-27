@@ -988,6 +988,15 @@ pub enum Family {
 
 // ── Observations ────────────────────────────────────────────────────────────
 
+/// One stream-local accumulated flow binding (`let x = incidence(...)`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObsFlowLet {
+    pub name: String,
+    pub indices: Vec<IndexBinding>,
+    pub body: DeclaredExpr,
+}
+
 /// An observation stream: its data source, the model quantity it measures
 /// and its likelihood.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -998,8 +1007,10 @@ pub struct ObservationDecl {
     /// `from <label>`: the data source key. `None` means the stream name.
     pub source: Option<String>,
     pub columns: Vec<ObsColumn>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flow_lets: Vec<ObsFlowLet>,
     pub measurement: Measurement,
-    pub projection: Projection,
+    pub projection: Option<Projection>,
     /// `emit_schedule`: when a simulation writes synthetic rows. Never read
     /// by a fit.
     pub emit_schedule: Option<ScheduleCore>,

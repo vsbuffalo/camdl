@@ -147,6 +147,11 @@ and expr =
       (** In a likelihood argument, the value of a declared data column in
           the row being scored, such as [tested] in
           [cases ~ binomial(n = tested, p = rho)]. *)
+  | ObsFlowRef of string
+      (** In an observation stream's [projected] expression or likelihood
+          arguments, the accumulated count of a stream-local flow binding
+          declared in that stream's {!projection.FlowBindings}. Forbidden
+          outside observation streams. *)
   | ObsAnchor of anchored_time
       (** A time stated relative to the observed data, such as
           [last_obs - 2 'weeks]. It appears only among a forcing's knots: a
@@ -832,9 +837,19 @@ type intervention = {
 
 (* ── Observation model ───────────────────────────────────────────────────────── *)
 
+(** One stream-local accumulated flow binding: [let adults = incidence(recovery[adu])].
+    Accumulates the disjoint sum of [ofb_flows] over the row's [covers] window,
+    referenced as {!expr.ObsFlowRef} inside the stream's [projected] and/or
+    likelihood arguments. *)
+type obs_flow_binding = {
+  ofb_name  : string;
+  ofb_flows : string list;
+}
+
 (** What the model predicts for an observation stream: the [projected = ...]
-    line. The flow projections ([CumulativeFlow], [CumulativeFlowSum],
-    [FlowRatio]) accumulate over the period each data row covers, which the
+    line, or a set of stream-local accumulated flow bindings. The flow
+    projections ([CumulativeFlow], [CumulativeFlowSum], [FlowRatio],
+    [FlowBindings]) accumulate over the period each data row covers, which the
     stream's [covers] states; the others are read at the observation time. *)
 type projection =
   | CumulativeFlow    of string
@@ -856,6 +871,10 @@ type projection =
           [denominator] transitions, both counted over the row's period:
           [incidence(die_comm) / (incidence(die_comm) + incidence(die_fac))].
           Neither list is empty. It is NaN when the denominator is zero. *)
+  | FlowBindings      of { bindings : obs_flow_binding list; projected : expr option }
+      (** One or more named accumulated flow sums over the row's period,
+          optionally combined by a scalar [projected] expression. [bindings] is
+          non-empty and each binding's flow list is non-empty and disjoint. *)
 
 (** A derivative with respect to each parameter, keyed by parameter name. An
     absent key is an exact zero; an empty map means the derivatives were not
@@ -873,8 +892,14 @@ type grad_map = (string * deriv_entry) list
 
     [grad] is the derivative of [expr] with respect to each parameter;
     [proj_grad] its derivative with respect to {!expr.Projected}, [None] when
-    [expr] does not depend on it. *)
-type diffable = { expr: expr; grad: grad_map; proj_grad: deriv_entry option }
+    [expr] does not depend on it; [flow_grad] its derivative with respect to
+    each stream-local flow binding ({!expr.ObsFlowRef}), empty when unused. *)
+type diffable = {
+  expr: expr;
+  grad: grad_map;
+  proj_grad: deriv_entry option;
+  flow_grad: grad_map;
+}
 
 (** The arguments of [poisson(rate = ...)]. *)
 type poisson_likelihood      = { rate: diffable }
@@ -1022,8 +1047,13 @@ type observation_model = {
           stream read at an instant. *)
   projection:    projection;
   projection_state_grad: (string * deriv_entry) list;
-      (** For a {!projection.DerivedExpr}, its derivative with respect to each
-          compartment, which the ODE gradient needs; empty otherwise. *)
+      (** For a {!projection.DerivedExpr} or {!projection.FlowBindings} with
+          [projected = Some _], its derivative with respect to each compartment,
+          which the ODE gradient needs; empty otherwise. *)
+  projection_flow_grad: (string * deriv_entry) list;
+      (** For a {!projection.FlowBindings} with [projected = Some _], its
+          derivative with respect to each stream-local flow binding; empty
+          otherwise. *)
   likelihood:    likelihood;
 }
 

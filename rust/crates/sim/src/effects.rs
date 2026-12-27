@@ -367,7 +367,7 @@ fn resolve_one(
     let ctx = EvalCtx {
         model, int_s: snap.int, real_s: snap.real, params, t, dt,
         projected: None, aux: None, int_float_override: None, per_eval: None,
-    };
+    obs_flows: None, in_observation: false };
     let v = eval_resolved(&model.resolved.intervention_exprs[iv_idx][action_idx], &ctx);
     let v = crate::intervention::finite_action_value(v, iv_name, action, t)?;
     crate::trace::effect_action(kind, iv_name, action, v, t);
@@ -806,7 +806,7 @@ impl EventArena for DiscreteArena<'_> {
         let ctx = EvalCtx {
             model, int_s: self.int, real_s: self.real, params, t, dt,
             projected: None, aux: None, int_float_override: None, per_eval: None,
-        };
+        obs_flows: None, in_observation: false };
         eval_resolved(&model.resolved.intervention_exprs[iv_idx][action_idx], &ctx)
     }
 }
@@ -941,7 +941,7 @@ fn eval_amount_f64(
         // Intervention action expressions are not rewritten by the compiler's
         // loop-invariant code motion, so no `PerEvalRef` appears here.
         per_eval: None,
-    };
+    obs_flows: None, in_observation: false };
     eval_resolved(&model.resolved.intervention_exprs[iv_idx][action_idx], &ctx)
 }
 
@@ -1208,7 +1208,7 @@ fn eval_amount_grad_f64(
         model, int_s: &placeholder, real_s: &rs, params, t, dt,
         projected: None, aux: None, int_float_override: Some(int_f64),
         per_eval: None,
-    };
+    obs_flows: None, in_observation: false };
     Ok(param_model_idx
         .iter()
         .map(|&m| crate::resolved_expr::eval_emitted_grad(grad, m, &ctx))

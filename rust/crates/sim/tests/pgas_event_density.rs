@@ -384,6 +384,7 @@ fn pgas_nuts_runs_cleanly_on_seir_with_discrete_seed_event() {
                 covers: None,
                 projection: ir::observation::Projection::CumulativeFlow("infection".into()),
                 projection_state_grad: Default::default(),
+                projection_flow_grad: Default::default(),
                 likelihood: ir::observation::Likelihood::NegBinomial(
                     ir::observation::NegBinomialLikelihood {
                         mean: ir::Diffable::new(ir::expr::Expr::BinOp(ir::expr::BinOpWrap {

@@ -95,6 +95,7 @@ fn model() -> Arc<CompiledModel> {
                 covers: None,
                 projection: Projection::CurrentPop("I".into()),
                 projection_state_grad: Default::default(),
+                projection_flow_grad: Default::default(),
                 likelihood: Likelihood::NegBinomial(NegBinomialLikelihood {
                     // mean = rho * I  (Pop ref → reads counts)
                     mean: ir::Diffable::new(Expr::BinOp(BinOpWrap { bin_op: BinOpExpr {

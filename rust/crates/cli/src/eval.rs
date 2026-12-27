@@ -26,6 +26,7 @@ fn describe_run_state_read(r: &RunStateRead) -> String {
         RunStateRead::StepSize => "`dt`, the integrator's step".into(),
         RunStateRead::Projected => "`projected`, an observation projection's output".into(),
         RunStateRead::ObservedColumn(c) => format!("the observation data column '{c}'"),
+        RunStateRead::ObservedFlow(f) => format!("the observation flow binding '{f}'"),
         RunStateRead::ObservationAnchor => "an observation anchor, which a run's data sets".into(),
         RunStateRead::UnknownBinding(b) => format!("the binding '{b}', which the model does not hold"),
     }
@@ -288,7 +289,7 @@ pub fn cmd_eval(a: &crate::args::EvalArgs, compile: crate::util::CompileSettings
 
     for &t in &times {
         write!(w, "{}", t).unwrap();
-        let ctx = EvalCtx { model: &compiled, int_s: &int_s, real_s: &real_s, params: &params, t, dt: 0.0, projected: None, aux: None, int_float_override: None, per_eval: None };
+        let ctx = EvalCtx { model: &compiled, int_s: &int_s, real_s: &real_s, params: &params, t, dt: 0.0, projected: None, aux: None, int_float_override: None, per_eval: None, obs_flows: None, in_observation: false };
         for (name, expr) in &resolved {
             match eval_expr(expr, &ctx) {
                 // `{}` writes the shortest decimal that reads back as `val`.
@@ -372,7 +373,7 @@ fn eval_noise(
         aux: None,
         int_float_override: None,
         per_eval: per_eval_scratch.as_deref(),
-    };
+    obs_flows: None, in_observation: false };
 
     // Evaluate and validate all selected processes BEFORE opening output so
     // an invalid parameter vector fails cleanly with non-zero exit status and

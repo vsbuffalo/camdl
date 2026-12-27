@@ -189,8 +189,8 @@ fn all_variants_uses_every_declaration_level_variant() {
     for kind in param_kinds {
         assert!(roles().any(|r| *r == ColumnRole::Value { kind }), "{kind:?}");
     }
-    assert!(m.observations.iter().any(|o| matches!(o.projection, Projection::Incidence { .. })));
-    assert!(m.observations.iter().any(|o| matches!(o.projection, Projection::Derived { .. })));
+    assert!(m.observations.iter().any(|o| matches!(o.projection, Some(Projection::Incidence { .. }))));
+    assert!(m.observations.iter().any(|o| matches!(o.projection, Some(Projection::Derived { .. }))));
     let emits = || m.observations.iter().filter_map(|o| o.emit_schedule.as_ref());
     assert!(emits().any(|s| matches!(s, ScheduleCore::Every { .. })));
     assert!(emits().any(|s| matches!(s, ScheduleCore::At { .. })));

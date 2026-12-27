@@ -625,6 +625,16 @@ before assuming the language doesn't do something — it usually does.
 
 ## Recent and incoming changes
 
+- **Stream-local accumulated flow bindings** (IR 0.57) — observation blocks
+  accept local `let name = incidence(...)` and
+  `let name[a in dim] = incidence(tr[a])` bindings accumulated over the stream's
+  `covers` window. Use them in arbitrary differentiable arithmetic inside
+  `projected` or directly in likelihood arguments (e.g. regularized
+  `beta_binomial` proportions `(adults + tau * p0) / (adults + preschool + tau)`
+  or weighted sums `sum(a in age, w[a] * inc[a])`). `projected` is optional when
+  flow bindings are declared; `beta_binomial` also now supports exact boundary
+  limits at `mean = 0` and `mean = 1`. See spec §12.1 and
+  `camdl docs language-changes`.
 - **A fraction of the window's events** (proposal 2026-09-09) — `projected`
   accepts one division of one flow sum by another:
   `incidence(die_comm) / (incidence(die_comm) + incidence(die_fac))` is the

@@ -92,6 +92,7 @@ fn incidence_block(name: &str, likelihood: Likelihood) -> IrObs {
         covers: None,
         projection: Projection::CumulativeFlow("infection".into()),
         projection_state_grad: Default::default(),
+        projection_flow_grad: Default::default(),
         likelihood,
     }
 }

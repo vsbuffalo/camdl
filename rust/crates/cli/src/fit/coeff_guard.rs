@@ -74,7 +74,8 @@ fn collect(e: &Expr, out: &mut HashSet<String>) {
         | Expr::Projected(_)
         // No parameter reference — the value comes from the run's data.
         | Expr::ObsAnchor(_)
-        | Expr::ObsColumnRef(_) => {}
+        | Expr::ObsColumnRef(_)
+        | Expr::ObsFlowRef(_) => {}
         // A `BindingRef` body is state-only (param-free, enforced at
         // `CompiledModel::new`), so it adds no refs.
         Expr::BindingRef(_) => {}
@@ -219,6 +220,7 @@ fn collect_forcing_table_refs(e: &Expr, forcings: &mut HashSet<String>, tables: 
         | Expr::Projected(_)
         | Expr::ObsAnchor(_)
         | Expr::ObsColumnRef(_)
+        | Expr::ObsFlowRef(_)
         | Expr::BindingRef(_) => {}
         // Pre-LICM IR (this guard runs at the CLI fit layer, before hoisting).
         Expr::PerEvalRef(_) => {}
@@ -670,8 +672,14 @@ mod tests {
             covers: None,
             projection: Projection::CumulativeFlow("infection".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: Likelihood::Poisson(PoissonLikelihood {
-                rate: ir::Diffable { expr: rate, grad: HashMap::new(), proj_grad: None },
+                rate: ir::Diffable {
+                    expr: rate,
+                    grad: HashMap::new(),
+                    proj_grad: None,
+                    flow_grad: Default::default(),
+                },
             }),
         }
     }

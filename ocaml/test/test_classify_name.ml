@@ -35,6 +35,8 @@ let classify ?(obs_aux_cols = []) ?(suppress_hoist = false) ctx name =
 
 let class_name : Expander.name_class -> string = function
   | Name_obs_column         -> "obs_column"
+  | Name_obs_flow           -> "obs_flow"
+  | Name_obs_flow_indexed_bare _ -> "obs_flow_indexed_bare"
   | Name_compartment_cell   -> "compartment_cell"
   | Name_compartment        -> "compartment"
   | Name_param              -> "param"
@@ -58,6 +60,7 @@ let class_name : Expander.name_class -> string = function
   | Name_unresolved         -> "unresolved"
 
 let indexed_class_name : Expander.indexed_name_class -> string = function
+  | Indexed_obs_flow _   -> "obs_flow"
   | Indexed_table _      -> "table"
   | Indexed_let_cyclic   -> "let_cyclic"
   | Indexed_let _        -> "let"

@@ -12,8 +12,9 @@ use crate::compiled_model::CompiledModel;
 use crate::rng::StatefulRng;
 use crate::propensity::EvalCtx;
 use crate::resolved_expr::{
-    ResolvedDerivEntry, ResolvedProjGrad,
+    ResolvedDerivEntry, ResolvedFlowGradMap, ResolvedProjGrad,
     ResolvedLikelihood, ResolveCtx, resolve_likelihood, eval_resolved, eval_emitted_grad,
+    eval_deriv_entry,
 };
 use crate::state::{IntState, RealState};
 use crate::inference::obs_loglik::{
@@ -41,10 +42,11 @@ use rand_distr::{Gamma, Normal};
 /// stream in the error.
 pub(crate) fn resolve_likelihood_from_model(
     likelihood: &ir::observation::Likelihood,
+    projection: &ir::observation::Projection,
     compiled: &CompiledModel,
     obs_name: &str,
 ) -> Result<ResolvedLikelihood, crate::error::SimError> {
-    let resolved = resolve_likelihood_unchecked(likelihood, compiled)?;
+    let resolved = resolve_likelihood_unchecked(likelihood, projection, compiled)?;
     for (arg, expr) in resolved.value_args() {
         if let Some(local) = crate::resolved_expr::first_real_state_read(
             expr, &compiled.resolved.bindings,
@@ -63,13 +65,25 @@ pub(crate) fn resolve_likelihood_from_model(
 
 fn resolve_likelihood_unchecked(
     likelihood: &ir::observation::Likelihood,
+    projection: &ir::observation::Projection,
     compiled: &CompiledModel,
 ) -> Result<ResolvedLikelihood, crate::error::SimError> {
     use ir::table::OobPolicy;
+    use std::collections::HashMap;
     let table_meta: Vec<(OobPolicy, usize)> = compiled.model.tables.iter()
         .zip(&compiled.table_values_cache)
         .map(|(t, cached)| (t.out_of_bounds.clone(), cached.len()))
         .collect();
+    let obs_flow_map: Option<HashMap<String, usize>> = match projection {
+        ir::observation::Projection::FlowBindings { bindings, .. } => Some(
+            bindings
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (b.name.clone(), i))
+                .collect(),
+        ),
+        _ => None,
+    };
     let ctx = ResolveCtx {
         comp_index: &compiled.comp_index,
         param_index: &compiled.param_index,
@@ -81,6 +95,7 @@ fn resolve_likelihood_unchecked(
         binding_index: &compiled.binding_index,
         per_eval_index: &compiled.per_eval_index,
         const_values: &compiled.const_values,
+        obs_flow_index: obs_flow_map.as_ref(),
     };
     resolve_likelihood(likelihood, &ctx)
 }
@@ -103,6 +118,7 @@ fn normal_variance(sd: f64) -> f64 {
 /// passing a frozen 0.0 silently corrupts any time-varying observation
 /// model. Callers thread the actual observation time
 /// (`MultiStreamObsModel::obs_times[obs_idx]`).
+#[allow(dead_code)]
 pub(crate) fn eval_likelihood_resolved(
     likelihood: &ResolvedLikelihood,
     t: f64,
@@ -115,7 +131,7 @@ pub(crate) fn eval_likelihood_resolved(
     real_s: &RealState,
 ) -> f64 {
     eval_likelihood_resolved_with_override(
-        likelihood, t, projected, observed, aux, params, compiled, int_s, real_s, None,
+        likelihood, t, projected, None, observed, aux, params, compiled, int_s, real_s, None,
     )
 }
 
@@ -124,6 +140,7 @@ pub(crate) fn eval_likelihood_resolved_with_override(
     likelihood: &ResolvedLikelihood,
     t: f64,
     projected: f64,
+    obs_flows: Option<&[f64]>,
     observed: f64,
     // Per-observation auxiliary data (e.g. a binomial denominator `n = tested`),
     // keyed by declared column name. `Expr::ObsColumnRef` reads from this. Empty
@@ -137,7 +154,7 @@ pub(crate) fn eval_likelihood_resolved_with_override(
 ) -> f64 {
     let ctx = |proj: f64| EvalCtx {
         model: compiled, int_s, real_s, params, t, dt: 0.0, projected: Some(proj),
-        aux: Some(aux), int_float_override, per_eval: None,
+        aux: Some(aux), int_float_override, per_eval: None, obs_flows, in_observation: true,
     };
 
     match likelihood {
@@ -243,6 +260,7 @@ pub(crate) fn eval_trial_count(
     likelihood: &ResolvedLikelihood,
     t: f64,
     projected: f64,
+    obs_flows: Option<&[f64]>,
     aux: &[(String, f64)],
     params: &[f64],
     compiled: &CompiledModel,
@@ -256,7 +274,7 @@ pub(crate) fn eval_trial_count(
     };
     let ctx = EvalCtx {
         model: compiled, int_s, real_s, params, t, dt: 0.0, projected: Some(projected),
-        aux: Some(aux), int_float_override: None, per_eval: None,
+        aux: Some(aux), int_float_override: None, per_eval: None, obs_flows, in_observation: true,
     };
     let n_val = eval_resolved(n_expr, &ctx);
     if is_trial_count(n_val) && n_val.is_finite() {
@@ -286,6 +304,7 @@ pub(crate) fn eval_trial_count(
 // argument: the two must be handed the same inputs or the explanation is not
 // about the term that was scored.
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub(crate) fn explain_likelihood_neg_inf(
     likelihood: &ResolvedLikelihood,
     t: f64,
@@ -297,9 +316,27 @@ pub(crate) fn explain_likelihood_neg_inf(
     int_s: &IntState,
     real_s: &RealState,
 ) -> NegInfCause {
+    explain_likelihood_neg_inf_with_flows(
+        likelihood, t, projected, None, observed, aux, params, compiled, int_s, real_s,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn explain_likelihood_neg_inf_with_flows(
+    likelihood: &ResolvedLikelihood,
+    t: f64,
+    projected: f64,
+    obs_flows: Option<&[f64]>,
+    observed: f64,
+    aux: &[(String, f64)],
+    params: &[f64],
+    compiled: &CompiledModel,
+    int_s: &IntState,
+    real_s: &RealState,
+) -> NegInfCause {
     let ctx = |proj: f64| EvalCtx {
         model: compiled, int_s, real_s, params, t, dt: 0.0, projected: Some(proj),
-        aux: Some(aux), int_float_override: None, per_eval: None,
+        aux: Some(aux), int_float_override: None, per_eval: None, obs_flows, in_observation: true,
     };
     let nan = |arg: &str| NegInfCause::ArgumentNaN { arg: arg.to_string() };
     let domain = |arg: &str, value: f64| NegInfCause::ArgumentOutOfDomain {
@@ -496,6 +533,7 @@ pub(crate) fn explain_likelihood_neg_inf(
 /// `∂L/∂projected · ∂projected/∂θ`; differentiating the argument alone would
 /// make that term zero. The per-distribution `∂logpmf/∂arg` factors
 /// (`negbin_logpmf_grad`, …) are computed at runtime.
+#[allow(dead_code)]
 pub(crate) fn eval_likelihood_resolved_grad(
     likelihood: &ResolvedLikelihood,
     t: f64,
@@ -510,7 +548,7 @@ pub(crate) fn eval_likelihood_resolved_grad(
     grad: &mut [f64],
 ) {
     eval_likelihood_resolved_grad_with_override(
-        likelihood, t, projected, observed, aux, params, compiled, int_s, real_s,
+        likelihood, t, projected, None, observed, aux, params, compiled, int_s, real_s,
         None, estimated_to_model, grad,
     );
 }
@@ -520,6 +558,7 @@ pub(crate) fn eval_likelihood_resolved_grad_with_override(
     likelihood: &ResolvedLikelihood,
     t: f64,
     projected: f64,
+    obs_flows: Option<&[f64]>,
     observed: f64,
     aux: &[(String, f64)],
     params: &[f64],
@@ -533,6 +572,7 @@ pub(crate) fn eval_likelihood_resolved_grad_with_override(
     let ctx_at = |proj: f64| EvalCtx {
         model: compiled, int_s, real_s, params, t, dt: 0.0,
         projected: Some(proj), aux: Some(aux), int_float_override, per_eval: None,
+        obs_flows, in_observation: true,
     };
     let ctx = ctx_at(projected);
 
@@ -718,6 +758,7 @@ fn eval_proj_grad(proj: &ResolvedProjGrad, ctx: &EvalCtx<'_>) -> f64 {
 /// `eval_likelihood_resolved_grad`. The two are orthogonal and summed by the
 /// caller.
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub(crate) fn dlogp_dprojected(
     likelihood: &ResolvedLikelihood,
     t: f64,
@@ -730,9 +771,30 @@ pub(crate) fn dlogp_dprojected(
     real_s: &RealState,
     int_float_override: Option<&[f64]>,
 ) -> f64 {
+    dlogp_dprojected_with_flows(
+        likelihood, t, projected, None, observed, aux, params, compiled, int_s, real_s,
+        int_float_override,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dlogp_dprojected_with_flows(
+    likelihood: &ResolvedLikelihood,
+    t: f64,
+    projected: f64,
+    obs_flows: Option<&[f64]>,
+    observed: f64,
+    aux: &[(String, f64)],
+    params: &[f64],
+    compiled: &CompiledModel,
+    int_s: &IntState,
+    real_s: &RealState,
+    int_float_override: Option<&[f64]>,
+) -> f64 {
     let ctx = EvalCtx {
         model: compiled, int_s, real_s, params, t, dt: 0.0,
         projected: Some(projected), aux: Some(aux), int_float_override, per_eval: None,
+        obs_flows, in_observation: true,
     };
     match likelihood {
         ResolvedLikelihood::NegBinomial { mean, dispersion, mean_proj, dispersion_proj, .. } => {
@@ -819,13 +881,137 @@ pub(crate) fn dlogp_dprojected(
     }
 }
 
+/// Accumulate `out[slot] += d_arg * ∂arg/∂flow_slot` for every direct
+/// `ObsFlowRef` entry in `flow_grad`.
+#[inline]
+fn accum_flow_grad(
+    d_arg: f64,
+    flow_grad: &ResolvedFlowGradMap,
+    ctx: &EvalCtx<'_>,
+    out: &mut [f64],
+) {
+    if d_arg == 0.0 {
+        return;
+    }
+    for (slot, entry) in &flow_grad.0 {
+        out[*slot] += d_arg * eval_deriv_entry(entry, ctx);
+    }
+}
+
+/// `∂ log p(y | ·) / ∂ obs_flow[slot]` for direct `ObsFlowRef` references in
+/// likelihood arguments (un-inlined; `projected`'s dependence on flow bindings
+/// enters separately via `dlogp_dprojected * projection_flow_grad` so nothing
+/// is double-counted).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dlogp_dobs_flow(
+    likelihood: &ResolvedLikelihood,
+    t: f64,
+    projected: f64,
+    obs_flows: &[f64],
+    observed: f64,
+    aux: &[(String, f64)],
+    params: &[f64],
+    compiled: &CompiledModel,
+    int_s: &IntState,
+    real_s: &RealState,
+    int_float_override: Option<&[f64]>,
+) -> Vec<f64> {
+    let mut out = vec![0.0; obs_flows.len()];
+    let ctx = EvalCtx {
+        model: compiled, int_s, real_s, params, t, dt: 0.0,
+        projected: Some(projected), aux: Some(aux), int_float_override, per_eval: None,
+        obs_flows: Some(obs_flows), in_observation: true,
+    };
+    match likelihood {
+        ResolvedLikelihood::NegBinomial { mean, dispersion, mean_flow, dispersion_flow, .. } => {
+            if mean_flow.0.is_empty() && dispersion_flow.0.is_empty() { return out; }
+            let m = eval_resolved(mean, &ctx);
+            let k = eval_resolved(dispersion, &ctx);
+            let (d_mu, d_k) = negbin_logpmf_grad(observed, m, k);
+            accum_flow_grad(d_mu, mean_flow, &ctx, &mut out);
+            accum_flow_grad(d_k, dispersion_flow, &ctx, &mut out);
+        }
+        ResolvedLikelihood::Normal { mean, sd, mean_flow, sd_flow, .. } => {
+            if mean_flow.0.is_empty() && sd_flow.0.is_empty() { return out; }
+            let m = eval_resolved(mean, &ctx);
+            let s = eval_resolved(sd, &ctx);
+            let var = normal_variance(s);
+            let (d_mu, d_var) = discretized_normal_logpmf_grad(observed, m, var, DEFAULT_TOL);
+            let d_sd = d_var * 2.0 * s;
+            accum_flow_grad(d_mu, mean_flow, &ctx, &mut out);
+            accum_flow_grad(d_sd, sd_flow, &ctx, &mut out);
+        }
+        ResolvedLikelihood::Poisson { rate, rate_flow, .. } => {
+            if rate_flow.0.is_empty() { return out; }
+            let r = eval_resolved(rate, &ctx);
+            accum_flow_grad(poisson_logpmf_grad(observed, r), rate_flow, &ctx, &mut out);
+        }
+        ResolvedLikelihood::Binomial { n, p, p_flow, .. } => {
+            if p_flow.0.is_empty() || observed.is_nan() { return out; }
+            let n_val = eval_resolved(n, &ctx);
+            let p_val = eval_resolved(p, &ctx);
+            if !is_trial_count(n_val) { return out; }
+            let n_int = n_val.round().max(0.0) as u64;
+            let k_obs = observed.round().max(0.0) as u64;
+            if p_val > 0.0 && p_val < 1.0 && k_obs <= n_int {
+                let d_p = k_obs as f64 / p_val - (n_int - k_obs) as f64 / (1.0 - p_val);
+                accum_flow_grad(d_p, p_flow, &ctx, &mut out);
+            }
+        }
+        ResolvedLikelihood::BetaBinomial { n, alpha, beta, alpha_flow, beta_flow, .. } => {
+            if alpha_flow.0.is_empty() && beta_flow.0.is_empty() { return out; }
+            let n_val = eval_resolved(n, &ctx);
+            let alpha_val = eval_resolved(alpha, &ctx);
+            let beta_val = eval_resolved(beta, &ctx);
+            if !is_trial_count(n_val) { return out; }
+            let n_round = n_val.round().max(0.0);
+            let (d_alpha, d_beta) =
+                beta_binomial_logpmf_grad(observed, n_round, alpha_val, beta_val);
+            accum_flow_grad(d_alpha, alpha_flow, &ctx, &mut out);
+            accum_flow_grad(d_beta, beta_flow, &ctx, &mut out);
+        }
+        ResolvedLikelihood::Beta { mean, concentration, mean_flow, concentration_flow, .. } => {
+            if mean_flow.0.is_empty() && concentration_flow.0.is_empty() { return out; }
+            let m = eval_resolved(mean, &ctx);
+            let c = eval_resolved(concentration, &ctx);
+            let (d_mean, d_conc) = beta_logpdf_grad(observed, m, c);
+            accum_flow_grad(d_mean, mean_flow, &ctx, &mut out);
+            accum_flow_grad(d_conc, concentration_flow, &ctx, &mut out);
+        }
+        ResolvedLikelihood::Bernoulli { p, p_flow, .. } => {
+            if p_flow.0.is_empty() || observed.is_nan() { return out; }
+            let p_val = eval_resolved(p, &ctx);
+            if !is_probability(p_val) { return out; }
+            if p_val > 0.0 && p_val < 1.0 {
+                let d_log = if observed > 0.5 { 1.0 / p_val } else { -1.0 / (1.0 - p_val) };
+                accum_flow_grad(d_log, p_flow, &ctx, &mut out);
+            }
+        }
+        ResolvedLikelihood::ZeroInflatedNegBinomial {
+            mean, dispersion, pi, mean_flow, dispersion_flow, pi_flow, ..
+        } => {
+            if mean_flow.0.is_empty() && dispersion_flow.0.is_empty() && pi_flow.0.is_empty() {
+                return out;
+            }
+            let m = eval_resolved(mean, &ctx);
+            let k = eval_resolved(dispersion, &ctx);
+            let p = eval_resolved(pi, &ctx);
+            let (d_mean, d_disp, d_pi) = zi_negbin_logpmf_grad(observed, m, k, p);
+            accum_flow_grad(d_mean, mean_flow, &ctx, &mut out);
+            accum_flow_grad(d_disp, dispersion_flow, &ctx, &mut out);
+            accum_flow_grad(d_pi, pi_flow, &ctx, &mut out);
+        }
+    }
+    out
+}
+
 // ── rmeasure: observation model sampler ─────────────────────────────────────
 
-/// A compiled observation emitter: `(projected, t, counts, aux, rng) → y`, one
+/// A compiled observation emitter: `(projected, obs_flows, t, counts, aux, rng) → y`, one
 /// draw from `p(y | x_t, θ)`. Named so the sampler and its mean companion below
 /// read as a pair.
 pub type ObsSampleFn =
-    Box<dyn Fn(f64, f64, &[i64], &[(String, f64)], &mut StatefulRng) -> f64>;
+    Box<dyn Fn(f64, Option<&[f64]>, f64, &[i64], &[(String, f64)], &mut StatefulRng) -> f64>;
 
 /// Why an observation draw has no defined distribution at one row: a
 /// likelihood argument evaluated to `NaN` or outside the family's domain
@@ -850,11 +1036,11 @@ impl std::fmt::Display for SampleUndefined {
 /// whenever the observation kernel has no defined distribution at the row,
 /// instead of emitting `0.0` and bumping `eval_stats::obs_sample_nan`.
 pub type ObsTrySampleFn =
-    Box<dyn Fn(f64, f64, &[i64], &[(String, f64)], &mut StatefulRng) -> Result<f64, SampleUndefined>>;
+    Box<dyn Fn(f64, Option<&[f64]>, f64, &[i64], &[(String, f64)], &mut StatefulRng) -> Result<f64, SampleUndefined>>;
 
-/// The mean companion: `(projected, t, counts, aux) → E[y | x_t, θ]`. The same
+/// The mean companion: `(projected, obs_flows, t, counts, aux) → E[y | x_t, θ]`. The same
 /// arguments minus the RNG — the type is what proves it draws nothing.
-pub type ObsMeanFn = Box<dyn Fn(f64, f64, &[i64], &[(String, f64)]) -> f64>;
+pub type ObsMeanFn = Box<dyn Fn(f64, Option<&[f64]>, f64, &[i64], &[(String, f64)]) -> f64>;
 
 /// Build an rmeasure closure for pfilter (fixed params).
 /// Takes (projected, t, counts, aux, rng) → observation draw.
@@ -876,25 +1062,18 @@ pub fn compile_obs_sample_pf(
     compiled: Arc<CompiledModel>,
     params: &[f64],
 ) -> Result<ObsSampleFn, crate::error::SimError> {
-    let resolved =
-        resolve_likelihood_from_model(&obs_model.likelihood, &compiled, &obs_model.name)?;
+    let resolved = resolve_likelihood_from_model(
+        &obs_model.likelihood, &obs_model.projection, &compiled, &obs_model.name,
+    )?;
     let params = params.to_vec();
     let real_s = RealState::new(compiled.real_local_to_global.len());
     let n_int  = compiled.int_local_to_global.len();
 
-    Ok(Box::new(move |projected: f64, t: f64, counts: &[i64], aux: &[(String, f64)], rng: &mut StatefulRng| {
-        // Likelihood args are evaluated against the caller's compartment
-        // snapshot at the obs time, not a zero-filled scratch.
+    Ok(Box::new(move |projected: f64, obs_flows: Option<&[f64]>, t: f64, counts: &[i64], aux: &[(String, f64)], rng: &mut StatefulRng| {
         assert_eq!(counts.len(), n_int,
             "compile_obs_sample_pf: counts length {} != expected {}", counts.len(), n_int);
         let int_s = IntState::from_vec(counts.to_vec());
-        // Per-observation aux (e.g. a binomial denominator `n = tested`) is the
-        // caller's to supply. `camdl predict` and `simulate --design-from`
-        // forward the bound row's design columns at each row. Data-free
-        // emitters (`simulate --obs`, the store's `obs/` subtree, `[synthetic]`)
-        // have no data file to supply them and refuse such a stream before
-        // sampling (`obs_emit::refuse_design_columns`).
-        sample_obs_resolved(&resolved, t, projected, aux, &params, &compiled, &int_s, &real_s, rng)
+        sample_obs_resolved_with_flows(&resolved, t, projected, obs_flows, aux, &params, &compiled, &int_s, &real_s, rng)
     }))
 }
 
@@ -907,61 +1086,51 @@ pub fn compile_obs_try_sample_pf(
     compiled: Arc<CompiledModel>,
     params: &[f64],
 ) -> Result<ObsTrySampleFn, crate::error::SimError> {
-    let resolved =
-        resolve_likelihood_from_model(&obs_model.likelihood, &compiled, &obs_model.name)?;
+    let resolved = resolve_likelihood_from_model(
+        &obs_model.likelihood, &obs_model.projection, &compiled, &obs_model.name,
+    )?;
     let params = params.to_vec();
     let real_s = RealState::new(compiled.real_local_to_global.len());
     let n_int = compiled.int_local_to_global.len();
 
-    Ok(Box::new(move |projected: f64, t: f64, counts: &[i64], aux: &[(String, f64)], rng: &mut StatefulRng| {
+    Ok(Box::new(move |projected: f64, obs_flows: Option<&[f64]>, t: f64, counts: &[i64], aux: &[(String, f64)], rng: &mut StatefulRng| {
         assert_eq!(counts.len(), n_int,
             "compile_obs_try_sample_pf: counts length {} != expected {}", counts.len(), n_int);
         let int_s = IntState::from_vec(counts.to_vec());
-        try_sample_obs_resolved(&resolved, t, projected, aux, &params, &compiled, &int_s, &real_s, rng)
+        try_sample_obs_resolved_with_flows(&resolved, t, projected, obs_flows, aux, &params, &compiled, &int_s, &real_s, rng)
     }))
 }
 
 /// Build the mean companion of [`compile_obs_sample_pf`] (fixed params).
-/// Takes (projected, t, counts, aux) → `E[y | x_t, θ]`, the value the
+/// Takes (projected, obs_flows, t, counts, aux) → `E[y | x_t, θ]`, the value the
 /// observation distribution is centred on **before** observation noise.
-///
-/// Same arguments, same resolution, same state contract as the sampler — the
-/// two differ only in whether the noise is drawn, so this consumes no RNG and
-/// is safe to call beside a sampler without perturbing a paired-seed replay.
-/// It is a sibling rather than an extra field on the sampler's closure because
-/// the two have different signatures (one needs an RNG, one must be provably
-/// unable to consume one) and most call sites want only the sampler.
-///
-/// The reason it is public: a diagnostic that reduces the predictive over
-/// chains has to reduce the *mean*, not the draw. Observation noise lands in the
-/// within-chain variance and drags a draw-based R̂ toward 1 however much the
-/// chains disagree about the trajectory.
 pub fn compile_obs_mean_pf(
     obs_model: &ObservationModel,
     compiled: Arc<CompiledModel>,
     params: &[f64],
 ) -> Result<ObsMeanFn, crate::error::SimError> {
-    let resolved =
-        resolve_likelihood_from_model(&obs_model.likelihood, &compiled, &obs_model.name)?;
+    let resolved = resolve_likelihood_from_model(
+        &obs_model.likelihood, &obs_model.projection, &compiled, &obs_model.name,
+    )?;
     let params = params.to_vec();
     let real_s = RealState::new(compiled.real_local_to_global.len());
     let n_int = compiled.int_local_to_global.len();
 
-    Ok(Box::new(move |projected: f64, t: f64, counts: &[i64], aux: &[(String, f64)]| {
+    Ok(Box::new(move |projected: f64, obs_flows: Option<&[f64]>, t: f64, counts: &[i64], aux: &[(String, f64)]| {
         assert_eq!(counts.len(), n_int,
             "compile_obs_mean_pf: counts length {} != expected {}", counts.len(), n_int);
         let int_s = IntState::from_vec(counts.to_vec());
-        eval_obs_mean_resolved(
-            &resolved, t, projected, aux, &params, &compiled, &int_s, &real_s,
+        eval_obs_mean_resolved_with_flows(
+            &resolved, t, projected, obs_flows, aux, &params, &compiled, &int_s, &real_s,
         )
     }))
 }
 
-/// The density companion of [`compile_obs_sample_pf`]: `(y, projected, t,
+/// The density companion of [`compile_obs_sample_pf`]: `(y, projected, obs_flows, t,
 /// counts, aux) → log p(y | x_t, θ)`, the observation model's log density of
 /// the value `y`, by the same likelihood the particle filter weights with.
 /// Takes no RNG, so it consumes none.
-pub type ObsLogLikFn = Box<dyn Fn(f64, f64, f64, &[i64], &[(String, f64)]) -> f64>;
+pub type ObsLogLikFn = Box<dyn Fn(f64, f64, Option<&[f64]>, f64, &[i64], &[(String, f64)]) -> f64>;
 
 /// Build the log-density companion of [`compile_obs_sample_pf`] (fixed
 /// params), with the same arguments, resolution and state contract. A score
@@ -971,17 +1140,20 @@ pub fn compile_obs_loglik_pf(
     compiled: Arc<CompiledModel>,
     params: &[f64],
 ) -> Result<ObsLogLikFn, crate::error::SimError> {
-    let resolved =
-        resolve_likelihood_from_model(&obs_model.likelihood, &compiled, &obs_model.name)?;
+    let resolved = resolve_likelihood_from_model(
+        &obs_model.likelihood, &obs_model.projection, &compiled, &obs_model.name,
+    )?;
     let params = params.to_vec();
     let real_s = RealState::new(compiled.real_local_to_global.len());
     let n_int = compiled.int_local_to_global.len();
 
-    Ok(Box::new(move |y: f64, projected: f64, t: f64, counts: &[i64], aux: &[(String, f64)]| {
+    Ok(Box::new(move |y: f64, projected: f64, obs_flows: Option<&[f64]>, t: f64, counts: &[i64], aux: &[(String, f64)]| {
         assert_eq!(counts.len(), n_int,
             "compile_obs_loglik_pf: counts length {} != expected {}", counts.len(), n_int);
         let int_s = IntState::from_vec(counts.to_vec());
-        eval_likelihood_resolved(&resolved, t, projected, y, aux, &params, &compiled, &int_s, &real_s)
+        eval_likelihood_resolved_with_override(
+            &resolved, t, projected, obs_flows, y, aux, &params, &compiled, &int_s, &real_s, None,
+        )
     }))
 }
 
@@ -1020,6 +1192,7 @@ fn draw_neg_binomial(mean: f64, dispersion: f64, rng: &mut StatefulRng) -> f64 {
 /// without reading the probability or shape parameters and without consuming
 /// RNG, matching `binom_logpmf` and `beta_binomial_logpmf`.
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub(crate) fn try_sample_obs_resolved(
     likelihood: &ResolvedLikelihood,
     t: f64,
@@ -1031,9 +1204,27 @@ pub(crate) fn try_sample_obs_resolved(
     real_s: &RealState,
     rng: &mut StatefulRng,
 ) -> Result<f64, SampleUndefined> {
+    try_sample_obs_resolved_with_flows(
+        likelihood, t, projected, None, aux, params, compiled, int_s, real_s, rng,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_sample_obs_resolved_with_flows(
+    likelihood: &ResolvedLikelihood,
+    t: f64,
+    projected: f64,
+    obs_flows: Option<&[f64]>,
+    aux: &[(String, f64)],
+    params: &[f64],
+    compiled: &CompiledModel,
+    int_s: &IntState,
+    real_s: &RealState,
+    rng: &mut StatefulRng,
+) -> Result<f64, SampleUndefined> {
     let ctx = |proj: f64| EvalCtx {
         model: compiled, int_s, real_s, params, t, dt: 0.0, projected: Some(proj),
-        aux: Some(aux), int_float_override: None, per_eval: None,
+        aux: Some(aux), int_float_override: None, per_eval: None, obs_flows, in_observation: true,
     };
 
     match likelihood {
@@ -1178,10 +1369,11 @@ pub(crate) fn try_sample_obs_resolved(
 /// instead of substituting zero use [`try_sample_obs_resolved`] /
 /// [`compile_obs_try_sample_pf`].
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn sample_obs_resolved(
+pub(crate) fn sample_obs_resolved_with_flows(
     likelihood: &ResolvedLikelihood,
     t: f64,
     projected: f64,
+    obs_flows: Option<&[f64]>,
     aux: &[(String, f64)],
     params: &[f64],
     compiled: &CompiledModel,
@@ -1189,8 +1381,8 @@ pub(crate) fn sample_obs_resolved(
     real_s: &RealState,
     rng: &mut StatefulRng,
 ) -> f64 {
-    match try_sample_obs_resolved(
-        likelihood, t, projected, aux, params, compiled, int_s, real_s, rng,
+    match try_sample_obs_resolved_with_flows(
+        likelihood, t, projected, obs_flows, aux, params, compiled, int_s, real_s, rng,
     ) {
         Ok(v) => v,
         Err(_) => {
@@ -1202,6 +1394,7 @@ pub(crate) fn sample_obs_resolved(
 
 /// Compute E[y | projected, params] — the observation model mean, no sampling.
 /// `t` is the observation time, threaded for time-varying likelihoods.
+#[allow(dead_code)]
 pub(crate) fn eval_obs_mean_resolved(
     likelihood: &ResolvedLikelihood,
     t: f64,
@@ -1212,9 +1405,26 @@ pub(crate) fn eval_obs_mean_resolved(
     int_s: &IntState,
     real_s: &RealState,
 ) -> f64 {
+    eval_obs_mean_resolved_with_flows(
+        likelihood, t, projected, None, aux, params, compiled, int_s, real_s,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_obs_mean_resolved_with_flows(
+    likelihood: &ResolvedLikelihood,
+    t: f64,
+    projected: f64,
+    obs_flows: Option<&[f64]>,
+    aux: &[(String, f64)],
+    params: &[f64],
+    compiled: &CompiledModel,
+    int_s: &IntState,
+    real_s: &RealState,
+) -> f64 {
     let ctx = |proj: f64| EvalCtx {
         model: compiled, int_s, real_s, params, t, dt: 0.0, projected: Some(proj),
-        aux: Some(aux), int_float_override: None, per_eval: None,
+        aux: Some(aux), int_float_override: None, per_eval: None, obs_flows, in_observation: true,
     };
 
     match likelihood {
@@ -1353,6 +1563,7 @@ mod tests {
             p: p_expr,
             p_grad: vec![(0, ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0)))],
             p_proj: None,
+            p_flow: Default::default(),
         };
         let int_s = IntState::from_vec(vec![0; compiled.int_local_to_global.len()]);
         let real_s = RealState::new(compiled.real_local_to_global.len());
@@ -1395,9 +1606,11 @@ mod tests {
             mean: ResolvedExpr::Const(10.0),
             mean_grad: vec![],
             mean_proj: None,
+            mean_flow: Default::default(),
             sd: ResolvedExpr::Const(sd),
             sd_grad: vec![(0, ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0)))],
             sd_proj: Some(ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0))),
+            sd_flow: Default::default(),
         };
         let int_s = IntState::from_vec(vec![0; compiled.int_local_to_global.len()]);
         let real_s = RealState::new(compiled.real_local_to_global.len());
@@ -1479,6 +1692,7 @@ mod tests {
             p: ResolvedExpr::Const(p),
             p_grad: vec![(0, ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0)))],
             p_proj: Some(ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0))),
+            p_flow: Default::default(),
         }
     }
 
@@ -1519,12 +1733,15 @@ mod tests {
             mean: ResolvedExpr::Const(5.0),
             mean_grad: vec![],
             mean_proj: None,
+            mean_flow: Default::default(),
             dispersion: ResolvedExpr::Const(2.0),
             dispersion_grad: vec![],
             dispersion_proj: None,
+            dispersion_flow: Default::default(),
             pi: ResolvedExpr::Const(pi),
             pi_grad: vec![(0, ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0)))],
             pi_proj: Some(ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0))),
+            pi_flow: Default::default(),
         }
     }
 
@@ -1610,6 +1827,7 @@ mod tests {
             p: ResolvedExpr::Const(p),
             p_grad: vec![(0, ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0)))],
             p_proj: Some(ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0))),
+            p_flow: Default::default(),
         }
     }
 
@@ -1752,9 +1970,11 @@ mod tests {
             alpha: ResolvedExpr::Const(alpha),
             alpha_grad: vec![(0, ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0)))],
             alpha_proj: Some(ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0))),
+            alpha_flow: Default::default(),
             beta: ResolvedExpr::Const(beta),
             beta_grad: vec![(0, ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0)))],
             beta_proj: Some(ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0))),
+            beta_flow: Default::default(),
         }
     }
 
@@ -2048,7 +2268,8 @@ mod tests {
                 beta: ir::Diffable::new(beta_expr),
             },
         );
-        let resolved = resolve_likelihood_from_model(&ir_lik, &compiled, "bb_uniform").unwrap();
+        let proj = ir::observation::Projection::CurrentPop("I".to_string());
+        let resolved = resolve_likelihood_from_model(&ir_lik, &proj, &compiled, "bb_uniform").unwrap();
         let aux = vec![("n_stated".to_string(), 4.0)];
         let want = 0.2_f64;
 

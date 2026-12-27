@@ -117,7 +117,7 @@ let rec pops_in_expr (acc : string list) (e : expr) : string list =
   | PopSum names -> List.rev_append names acc
   (* Leaves with no compartment reference and no sub-expression. *)
   | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Time | Dt | TimeFunc _ | ForcingBasis _ | BindingRef _ | Projected
-  | ObsColumnRef _ | ObsAnchor _ ->
+  | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _ ->
     acc
   | PerEvalRef _ -> failwith "PerEvalRef before LICM (gh#272 compiler invariant)"
   (* Compound nodes: recurse into every sub-expression. *)
@@ -202,6 +202,8 @@ let referenced_compartments (m : model) : (string, unit) Hashtbl.t =
      | CumulativeFlow _flow -> ()   (* transition name, not a compartment *)
      | CumulativeFlowSum _flows -> ()  (* transition names, not compartments *)
      | FlowRatio _ -> ()               (* two flow lists, still not compartments *)
+     | FlowBindings { bindings = _; projected } ->
+       Option.iter add_expr projected
      | CurrentPop name -> add name
      | CurrentPopSum names -> List.iter add names
      | DerivedExpr e -> add_expr e);
@@ -331,6 +333,27 @@ type projection_key =
   (** A fraction of accumulated flows, numerator and denominator each
       sorted. It is its own key, so a ratio stream and a count stream on its
       denominator are two measurements, never one. *)
+  | KFlowBindings of string list list * expr option
+  (** Stream-local accumulated flow bindings, each binding's flow list sorted,
+      with `ObsFlowRef` names in `projected` alpha-normalised to their sorted
+      flow set so renaming local bindings still catches duplicate streams. *)
+
+let rec alpha_norm_obs_flows (map : (string * string) list) (e : expr) : expr =
+  match e with
+  | ObsFlowRef n ->
+    (match List.assoc_opt n map with Some canonical -> ObsFlowRef canonical | None -> e)
+  | Const _ | Param _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _
+  | ForcingBasis _ | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _
+  | ObsAnchor _ | UnitLiteral _ -> e
+  | UnOp u -> UnOp { u with arg = alpha_norm_obs_flows map u.arg }
+  | BinOp b -> BinOp { b with left = alpha_norm_obs_flows map b.left;
+                              right = alpha_norm_obs_flows map b.right }
+  | Cond c -> Cond { pred = alpha_norm_obs_flows map c.pred;
+                     then_ = alpha_norm_obs_flows map c.then_;
+                     else_ = alpha_norm_obs_flows map c.else_ }
+  | TableLookup (n, idxs) -> TableLookup (n, List.map (alpha_norm_obs_flows map) idxs)
+  | Reduce ts -> Reduce (List.map (alpha_norm_obs_flows map) ts)
+  | UncheckedDim u -> UncheckedDim { u with inner = alpha_norm_obs_flows map u.inner }
 
 let projection_key (p : projection) : projection_key =
   let canon names = List.sort String.compare names in
@@ -341,6 +364,16 @@ let projection_key (p : projection) : projection_key =
   | CurrentPopSum cs     -> KPop (canon cs)
   | DerivedExpr e        -> KExpr e
   | FlowRatio { numerator; denominator } -> KRatio (canon numerator, canon denominator)
+  | FlowBindings { bindings; projected } ->
+    let binding_map =
+      List.map (fun (b : obs_flow_binding) ->
+        (b.ofb_name, String.concat "+" (canon b.ofb_flows))) bindings
+    in
+    let flow_sets =
+      List.sort (List.compare String.compare)
+        (List.map (fun (b : obs_flow_binding) -> canon b.ofb_flows) bindings)
+    in
+    KFlowBindings (flow_sets, Option.map (alpha_norm_obs_flows binding_map) projected)
 
 (** What an observation stream measures: the latent quantity its projection
     reads, paired with the name of the column its likelihood scores. Two
@@ -362,6 +395,9 @@ let projection_phrase (k : projection_key) : string =
   | KRatio (num, den) ->
     Printf.sprintf "each accumulates the same fraction of flows (%s over %s)"
       (quoted num) (quoted den)
+  | KFlowBindings (sets, _) ->
+    Printf.sprintf "each accumulates the same stream-local flow bindings (%s)"
+      (String.concat "; " (List.map quoted sets))
 
 (* "'a' and 'b'" / "'a', 'b' and 'c'" — the streams of one collision group. *)
 let stream_list (names : string list) : string =

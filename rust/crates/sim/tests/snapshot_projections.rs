@@ -79,6 +79,7 @@ fn model_with_obs(
             covers: None,
             projection,
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: Likelihood::Poisson(PoissonLikelihood {
                 // rate = projected + 0.1 (floor to avoid Poisson(0) → -inf)
                 rate: ir::Diffable::new(Expr::BinOp(BinOpWrap {
@@ -364,6 +365,7 @@ fn snapshot_reads_post_intervention_state() {
             covers: None,
             projection: Projection::CurrentPop("S".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: Likelihood::Poisson(PoissonLikelihood {
                 rate: ir::Diffable::new(Expr::BinOp(BinOpWrap {
                     bin_op: BinOpExpr {

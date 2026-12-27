@@ -100,6 +100,7 @@ fn obs_block(name: &str, projection: Projection, likelihood: Likelihood) -> IrOb
         covers: None,
         projection,
         projection_state_grad: Default::default(),
+        projection_flow_grad: Default::default(),
         likelihood,
     }
 }

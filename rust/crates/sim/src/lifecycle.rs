@@ -72,7 +72,7 @@ pub fn apply_post_advance(
         let ctx = EvalCtx {
             model, int_s: current, real_s: real,
             params, t: t_end, dt, projected: None, aux: None, int_float_override: None, per_eval: None,
-        };
+        obs_flows: None, in_observation: false };
         let val = eval_resolved(&bal.expr, &ctx);
         let bal_count = val.round() as i64;
         if bal_count < 0 {

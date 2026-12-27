@@ -439,7 +439,7 @@ fn ode_derivs(
         aux: None,
         int_float_override: Some(int_vals),
         per_eval,
-    };
+    obs_flows: None, in_observation: false };
 
     let (guarded, all_int_safe, max_int) = scan_stage_support(int_vals, real_vals);
     let n_tr = model.model.transitions.len();
@@ -652,7 +652,7 @@ fn sensitivity_derivs(
         aux: None,
         int_float_override: Some(int_vals),
         per_eval,
-    };
+    obs_flows: None, in_observation: false };
     let _cache = crate::resolved_expr::CacheScope::enter(model);
 
     for v in d_state.iter_mut() { *v = 0.0; }

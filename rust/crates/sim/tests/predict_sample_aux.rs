@@ -85,6 +85,7 @@ fn binom_survey_model() -> Arc<CompiledModel> {
             covers: None,
             projection: Projection::CumulativeFlow("inflow".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: Likelihood::Binomial(BinomialLikelihood {
                 // n = the data column `n_tested` (an aux ObsColumnRef).
                 n: Expr::ObsColumnRef(ObsColumnRefExpr {
@@ -148,7 +149,7 @@ fn predictive_sampler_carries_data_column_denominator() {
     // never all-zero, and bounded by n_tested.
     let mut rng = StatefulRng::new(42);
     let with_aux: Vec<f64> = (0..400)
-        .map(|_| sampler(p, 7.0, &counts, &[("n_tested".to_string(), n_tested)], &mut rng))
+        .map(|_| sampler(p, None, 7.0, &counts, &[("n_tested".to_string(), n_tested)], &mut rng))
         .collect();
     let mean_with: f64 = with_aux.iter().sum::<f64>() / with_aux.len() as f64;
     assert!(
@@ -170,7 +171,7 @@ fn predictive_sampler_carries_data_column_denominator() {
     // observed aux.
     let mut rng0 = StatefulRng::new(42);
     let no_aux: Vec<f64> = (0..50)
-        .map(|_| sampler(p, 7.0, &counts, &[], &mut rng0))
+        .map(|_| sampler(p, None, 7.0, &counts, &[], &mut rng0))
         .collect();
     assert!(
         no_aux.iter().all(|&y| y == 0.0),

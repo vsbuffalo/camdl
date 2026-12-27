@@ -152,6 +152,7 @@ fn small_model() -> DeclaredModel {
                 ObsColumn { name: "t".into(), role: ColumnRole::Time },
                 ObsColumn { name: "cases".into(), role: ColumnRole::Value { kind: ParamKind::Count } },
             ],
+            flow_lets: vec![],
             measurement: Measurement {
                 scored: "cases".into(),
                 likelihood: Distribution {
@@ -159,7 +160,7 @@ fn small_model() -> DeclaredModel {
                     args: vec![Arg { name: "rate".into(), value: param("beta") }],
                 },
             },
-            projection: Projection::Incidence { transition: "infection".into(), indices: vec![] },
+            projection: Some(Projection::Incidence { transition: "infection".into(), indices: vec![] }),
             emit_schedule: Some(ScheduleCore::Every { every: days(7.0) }),
             covers: Some(Covers { form: "ending_on".into(), column: "t".into(), span: Some(days(7.0)) }),
             expands_to: Some(vec!["cases".into()]),

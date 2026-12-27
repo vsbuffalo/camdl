@@ -397,7 +397,7 @@ let rec expr_node_count (e : Ir.expr) : int =
   let open Ir in
   match e with
   | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _
-  | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsAnchor _ -> 1
+  | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _ -> 1
   | BinOp b -> 1 + expr_node_count b.left + expr_node_count b.right
   | UnOp u  -> 1 + expr_node_count u.arg
   | Cond c  -> 1 + expr_node_count c.pred + expr_node_count c.then_ + expr_node_count c.else_
@@ -419,7 +419,7 @@ let rec reduce_term_count (e : Ir.expr) : int =
   | TableLookup (_, idxs) -> List.fold_left (fun a i -> a + reduce_term_count i) 0 idxs
   | UncheckedDim u -> reduce_term_count u.inner
   | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _
-  | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsAnchor _ -> 0
+  | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _ -> 0
 
 (* Count BindingRefs to [name] within an expr tree. *)
 let rec count_bindingref name (e : Ir.expr) : int =
@@ -434,7 +434,7 @@ let rec count_bindingref name (e : Ir.expr) : int =
   | Reduce terms -> List.fold_left (fun a t -> a + count_bindingref name t) 0 terms
   | UncheckedDim u -> count_bindingref name u.inner
   | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _ | Projected
-  | ObsColumnRef _ | ObsAnchor _ -> 0
+  | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _ -> 0
 
 (* All rate exprs of a model. Gradients are absent in front-end-only
    compilation, and bindings are counted separately, so their bodies are not
@@ -464,7 +464,7 @@ let rec count_hazard_idioms (e : Ir.expr) : int =
     | Reduce terms -> List.fold_left (fun a t -> a + count_hazard_idioms t) 0 terms
     | UncheckedDim u -> count_hazard_idioms u.inner
     | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _
-    | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsAnchor _ -> 0)
+    | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _ -> 0)
 
 (* Structural hash of an expr, for detecting duplicated subexpressions: a
    recursive polynomial hash over the constructor shape and leaf payloads. A
@@ -493,6 +493,7 @@ let rec expr_hash (e : Ir.expr) : int =
   | UncheckedDim u -> mix 15 [ expr_hash u.inner ]
   | UnitLiteral u -> mix 20 [ Hashtbl.hash u.value; u.dim_p; u.dim_t ]
   | ObsColumnRef c -> mix 16 [ Hashtbl.hash c ]
+  | ObsFlowRef f -> mix 21 [ Hashtbl.hash f ]
   | ObsAnchor a -> mix 18 [ Hashtbl.hash a.anchor; Hashtbl.hash a.offset ]
   | ForcingBasis { forcing; index; space } -> mix 19 [ Hashtbl.hash forcing; index; Hashtbl.hash space ]
 
@@ -515,7 +516,7 @@ let count_duplicated_subexprs ?(threshold = 3) (roots : Ir.expr list) : int =
     | Reduce terms -> List.iter walk terms
     | UncheckedDim u -> walk u.inner
     | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _
-    | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsAnchor _ -> ()
+    | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _ -> ()
   in
   List.iter walk roots;
   Hashtbl.fold (fun _ n acc -> if n >= threshold then acc + 1 else acc) counts 0

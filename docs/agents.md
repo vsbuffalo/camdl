@@ -339,10 +339,21 @@ Two traps that follow:
   `projected = incidence(die_comm) / (incidence(die_comm) + incidence(die_fac))`
   with a `covers` line, and score it with
   `binomial(n = n_deaths, p = projected)` where `n_deaths` is the file's
-  denominator. The ratio of the two transitions' _rates_
-  (`mu_c * I / (mu_c * I + mu_f * H)`) is a different quantity — the hazard
-  share at one instant, which sat 7–27 % below the window fraction on a
-  simulated epidemic — and the compiler refuses it (E352) unless it is spelled
+  denominator. When you need regularized proportions (so zero-event windows stay
+  well-defined) or weighted sums across strata, declare stream-local flow
+  bindings inside the observation block:
+  ```camdl
+  let adults    = incidence(infect[adult])
+  let preschool = incidence(infect[preschool])
+  projected = (adults + tau * p0) / (adults + preschool + tau)
+  ```
+  (or indexed `let inc[a in age] = incidence(infect[a])` with
+  `projected = sum(a in age, w[a] * inc[a])`). When flow bindings are present,
+  `projected` is optional and the likelihood can read the bound names directly.
+  The ratio of the two transitions' _rates_ (`mu_c * I / (mu_c * I + mu_f * H)`)
+  is a different quantity — the hazard share at one instant, which sat 7–27 %
+  below the window fraction on a simulated epidemic — and the compiler refuses
+  it (E352) unless it is spelled
   `prevalence(of = mu_c * I, among = mu_c * I + mu_f * H)`. A weekly ratio and a
   weekly count over its denominator are two streams and two pieces of evidence,
   not a double count.

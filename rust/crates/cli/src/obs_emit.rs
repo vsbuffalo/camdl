@@ -714,6 +714,9 @@ fn format_undefined_draw_error(
             .unwrap_or_else(|| "0".to_string());
             format!("the projected share is undefined (denominator flow {den_str})")
         }
+        (ir::observation::Projection::FlowBindings { .. }, _) => {
+            format!("the observation kernel is undefined ({undef})")
+        }
         (_, true) => format!("the projected value is undefined (NaN; {undef})"),
         _ => format!("{undef} (projected = {proj})"),
     };
@@ -864,10 +867,10 @@ pub(crate) fn simulate_dataset(
     };
 
     // Project every stream before sampling or creating any file.
-    let mut projected: Vec<Vec<f64>> = Vec::with_capacity(plans.len());
+    let mut projected: Vec<crate::ProjectedStreamRows> = Vec::with_capacity(plans.len());
     for sp in &plans {
         let obs = declaration(&sp.name)?;
-        projected.push(crate::project_coverages(&traj, obs, &model, &sp.plan.scored(), run.eval)?);
+        projected.push(crate::project_stream_rows(&traj, obs, &model, &sp.plan.scored(), run.eval)?);
     }
 
     let compiled = Arc::new(
@@ -883,16 +886,11 @@ pub(crate) fn simulate_dataset(
     // `out_dir`, so an undefined draw on any stream leaves no partial directory
     // on disk.
     let mut rendered: Vec<(String, PathBuf, Vec<u8>)> = Vec::with_capacity(plans.len());
-    for (sp, projected) in plans.iter().zip(projected) {
+    for (sp, proj_rows) in plans.iter().zip(projected) {
         let obs = declaration(&sp.name)?;
         let sampler = sim::inference::obs_model::compile_obs_try_sample_pf(
             obs, compiled.clone(), &params,
         ).map_err(|e| e.to_string())?;
-        // The compartment state where the row is scored, so likelihood argument
-        // expressions (`p = projected / N`) resolve. Each observed row receives
-        // its bound design values by name (`row.design`). A hole row
-        // (`!row.observed`) is written as `NA` without drawing, so an undefined
-        // projection or missing design column on a hole never aborts the run.
         let mut values: Vec<f64> = Vec::with_capacity(sp.plan.rows.len());
         for (ti, row) in sp.plan.rows.iter().enumerate() {
             if !row.observed {
@@ -900,11 +898,13 @@ pub(crate) fn simulate_dataset(
                 continue;
             }
             let snap = crate::snap_at(&traj, row.at);
+            let proj_val = proj_rows.projected_at(ti);
+            let obs_flows = proj_rows.obs_flows_at(ti);
             let draw = sampler(
-                projected[ti], row.at, &snap.int_state.counts, &row.design, &mut obs_rng,
+                proj_val, obs_flows, row.at, &snap.int_state.counts, &row.design, &mut obs_rng,
             ).map_err(|undef| {
                 format_undefined_draw_error(
-                    draw_ctx, obs, &sp.plan, row, projected[ti], &undef, &traj, &model,
+                    draw_ctx, obs, &sp.plan, row, proj_val, &undef, &traj, &model,
                 )
             })?;
             values.push(draw);
@@ -950,22 +950,67 @@ pub(crate) fn write_projected_dataset(
     }
     // Project every stream before creating any file, as [`simulate_dataset`]
     // does: no partial output beside a failure.
-    let mut projected: Vec<Vec<f64>> = Vec::with_capacity(plans.len());
+    let mut projected: Vec<crate::ProjectedStreamRows> = Vec::with_capacity(plans.len());
     for sp in plans {
         let obs = model.observations.iter().find(|o| o.name == sp.name).ok_or_else(|| format!(
             "the observation design names stream '{}', which the model this run \
              simulated does not declare", sp.name))?;
-        projected.push(crate::project_coverages(&traj, obs, &model, &sp.plan.scored(), run.eval)?);
+        projected.push(crate::project_stream_rows(&traj, obs, &model, &sp.plan.scored(), run.eval)?);
     }
     std::fs::create_dir_all(out_dir)
         .map_err(|e| format!("cannot create {}: {}", out_dir.display(), e))?;
     let mut written = Vec::with_capacity(plans.len());
-    for (sp, values) in plans.iter().zip(projected) {
+    for (sp, proj_rows) in plans.iter().zip(projected) {
         let path = out_dir.join(format!("{}.tsv", sp.name));
-        write_stream_columns(&path, &sp.plan, "projected", &values, RowValues::Projected)?;
+        if let Some(values) = proj_rows.projected {
+            write_stream_columns(&path, &sp.plan, "projected", &values, RowValues::Projected)?;
+        } else if let Some((col_names, per_row)) = proj_rows.flow_bindings {
+            write_flow_binding_columns(&path, &sp.plan, &col_names, &per_row)?;
+        }
         written.push(path);
     }
     Ok(written)
+}
+
+/// Write temporal column(s) plus one column per declared stream-local flow
+/// binding (`FlowBindings { projected: None }`, D2(a)) at full `f64` precision.
+fn write_flow_binding_columns(
+    path: &Path,
+    plan: &EmitPlan,
+    col_names: &[String],
+    per_row: &[Vec<f64>],
+) -> Result<(), String> {
+    use std::io::Write;
+    if per_row.len() != plan.rows.len() {
+        return Err(format!(
+            "{}: {} planned row(s) but {} value row(s)",
+            path.display(), plan.rows.len(), per_row.len()
+        ));
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let io = |e: std::io::Error| format!("{}: {}", path.display(), e);
+    match &plan.columns {
+        TemporalColumns::Time(t) => write!(out, "{t}").map_err(io)?,
+        TemporalColumns::Window { start, stop } => write!(out, "{start}\t{stop}").map_err(io)?,
+    }
+    for name in col_names {
+        write!(out, "\t{name}").map_err(io)?;
+    }
+    writeln!(out).map_err(io)?;
+    for (row, vals) in plan.rows.iter().zip(per_row) {
+        let cell = |t: f64| plan.format.cell(t).map_err(|e| format!("{}: {e}", path.display()));
+        match (&plan.columns, row.coverage) {
+            (TemporalColumns::Window { .. }, Coverage::Interval { start, stop }) => {
+                write!(out, "{}\t{}", cell(start)?, cell(stop)?).map_err(io)?
+            }
+            _ => write!(out, "{}", cell(row.label)?).map_err(io)?,
+        }
+        for &v in vals {
+            write!(out, "\t{v}").map_err(io)?;
+        }
+        writeln!(out).map_err(io)?;
+    }
+    std::fs::write(path, out).map_err(|e| format!("cannot write {}: {}", path.display(), e))
 }
 
 /// How [`write_stream_columns`] writes a row's value.
@@ -1137,6 +1182,7 @@ mod tests {
             covers,
             projection,
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: Likelihood::Poisson(PoissonLikelihood {
                 rate: ir::Diffable::new(ir::expr::Expr::Projected(ir::expr::ProjectedExpr { projected: () })),
             }),

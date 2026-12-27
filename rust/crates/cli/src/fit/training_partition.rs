@@ -469,6 +469,7 @@ mod tests {
             covers: Some(covers),
             projection: Projection::CumulativeFlow("infection".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: Likelihood::Poisson(PoissonLikelihood {
                 rate: ir::Diffable::new(ir::expr::Expr::Projected(ir::expr::ProjectedExpr { projected: () })),
             }),

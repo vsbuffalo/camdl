@@ -320,7 +320,7 @@ fn substitute_expr(
         Expr::UncheckedDim(w) => substitute_expr(&mut w.unchecked_dim.inner, anchors, site, out),
         Expr::Const(_) | Expr::UnitLiteral(_) | Expr::ConstRef(_) | Expr::Param(_) | Expr::Pop(_) | Expr::PopSum(_)
         | Expr::Time(_) | Expr::Dt(_) | Expr::TimeFunc(_) | Expr::ForcingBasis(_) | Expr::Projected(_)
-        | Expr::ObsColumnRef(_) | Expr::BindingRef(_) | Expr::PerEvalRef(_) => {}
+        | Expr::ObsColumnRef(_) | Expr::ObsFlowRef(_) | Expr::BindingRef(_) | Expr::PerEvalRef(_) => {}
     }
 }
 
@@ -466,7 +466,7 @@ fn expr_has_anchor(e: &Expr) -> bool {
         Expr::UncheckedDim(w) => expr_has_anchor(&w.unchecked_dim.inner),
         Expr::Const(_) | Expr::UnitLiteral(_) | Expr::ConstRef(_) | Expr::Param(_) | Expr::Pop(_) | Expr::PopSum(_)
         | Expr::Time(_) | Expr::Dt(_) | Expr::TimeFunc(_) | Expr::ForcingBasis(_) | Expr::Projected(_)
-        | Expr::ObsColumnRef(_) | Expr::BindingRef(_) | Expr::PerEvalRef(_) => false,
+        | Expr::ObsColumnRef(_) | Expr::ObsFlowRef(_) | Expr::BindingRef(_) | Expr::PerEvalRef(_) => false,
     }
 }
 

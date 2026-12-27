@@ -372,7 +372,8 @@ fn read_on_every_evaluation<'a>(e: &'a ir::expr::Expr, out: &mut std::collection
         | Expr::Dt(_)
         | Expr::Projected(_)
         | Expr::ObsAnchor(_)
-        | Expr::ObsColumnRef(_) => {}
+        | Expr::ObsColumnRef(_)
+        | Expr::ObsFlowRef(_) => {}
     }
 }
 
@@ -490,7 +491,7 @@ mod tests {
         let ctx = sim::propensity::EvalCtx {
             model, int_s: &int_s, real_s: &real_s, params: &model.default_params,
             t, dt: 1.0, projected: None, aux: None, int_float_override: None, per_eval: None,
-        };
+        obs_flows: None, in_observation: false };
         sim::resolved_expr::eval_resolved(&sim::resolved_expr::ResolvedExpr::TimeFunc(0), &ctx);
     }
 

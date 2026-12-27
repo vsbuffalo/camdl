@@ -269,6 +269,7 @@ let model : declared_model =
                  (fun i kind ->
                    { oc_name = Printf.sprintf "v%d" i; oc_role = CrValue kind })
                  every_param_kind;
+          ob_flow_lets = [];
           ob_measurement =
             { ms_scored = "v2";
               ms_likelihood =
@@ -276,7 +277,7 @@ let model : declared_model =
                   [ arg "mean" (bin BMul (param "rho") (id KBuiltin "projected"));
                     arg "dispersion" (param "k") ] };
           ob_projection =
-            PjIncidence ("infection", [ IPositional (id KIndexVar "p") ]);
+            Some (PjIncidence ("infection", [ IPositional (id KIndexVar "p") ]));
           ob_emit_schedule = Some (ScEvery (ex (TUnit (1.0, UWeeks))));
           ob_covers =
             Some
@@ -285,13 +286,14 @@ let model : declared_model =
           ob_expands_to = Some [ "cases_north"; "cases_south_west" ] };
         { ob_text = written; ob_name = "prevalence"; ob_indices = []; ob_source = None;
           ob_columns = [ { oc_name = "t"; oc_role = CrTime } ];
+          ob_flow_lets = [];
           ob_measurement =
             { ms_scored = "positive";
               ms_likelihood =
                 dist FBinomial
                   [ arg "n" (id KDataColumn "tested");
                     arg "p" (id KBuiltin "projected") ] };
-          ob_projection = PjDerived (ex (bin BDiv (comp "I") (id KDefinition "N")));
+          ob_projection = Some (PjDerived (ex (bin BDiv (comp "I") (id KDefinition "N"))));
           ob_emit_schedule = Some (ScAt [ const 7.0; const 14.0 ]);
           ob_covers = Some { cv_form = "day"; cv_column = "t"; cv_span = None };
           ob_expands_to = None } ];

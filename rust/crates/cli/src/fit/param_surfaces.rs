@@ -349,19 +349,22 @@ fn classify<'m>(
             stratum: _,
             covers: _,
             projection,
-            // ∂projection/∂state: no parameter.
+            // ∂projection/∂state and ∂projection/∂flow: no new parameter.
             projection_state_grad: _,
+            projection_flow_grad: _,
             likelihood,
         } = obs;
         match projection {
-            Projection::DerivedExpr(e) => {
+            Projection::DerivedExpr(e)
+            | Projection::FlowBindings { projected: Some(e), .. } => {
                 walk.surface(&mut out.observations, &Surface::ObservationProjection { stream: name.clone() }, [e])?;
             }
             Projection::CumulativeFlow(_)
             | Projection::CurrentPop(_)
             | Projection::CurrentPopSum(_)
             | Projection::CumulativeFlowSum(_)
-            | Projection::FlowRatio { .. } => {}
+            | Projection::FlowRatio { .. }
+            | Projection::FlowBindings { projected: None, .. } => {}
         }
         use ir::observation as o;
         let args: Vec<&Expr> = match likelihood {
@@ -465,6 +468,7 @@ impl<'m> Walk<'m> {
             | Expr::Projected(_)
             | Expr::UnitLiteral(_)
             | Expr::ObsColumnRef(_)
+            | Expr::ObsFlowRef(_)
             | Expr::ObsAnchor(_) => {}
             Expr::BinOp(x::BinOpWrap { bin_op: x::BinOpExpr { op: _, left, right } }) => {
                 self.expr(left, stack, params, open)?;

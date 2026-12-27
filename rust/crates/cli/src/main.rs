@@ -2522,15 +2522,14 @@ fn materialize_obs_for_quantities(
             obs_ir, &times, run_start_of(traj, model), model.simulation.t_end,
             emit.and_then(|e| e.resolve_for(&obs_ir.source)),
         )?;
-        let projected = project_coverages(traj, obs_ir, model, &plan.scored(), compiled.eval)?;
-        // Each row is drawn where it is scored, and named on the series by
-        // its label, as the `--obs` file names it; which time should name a
-        // row is not settled here.
+        let proj_rows = project_stream_rows(traj, obs_ir, model, &plan.scored(), compiled.eval)?;
         let times: Vec<f64> = plan.rows.iter().map(|r| r.label).collect();
         let mut vals = Vec::with_capacity(times.len());
         for (ti, row) in plan.rows.iter().enumerate() {
             let snap = snap_at(traj, row.at);
-            let y = sampler(projected[ti], row.at, &snap.int_state.counts, &[], &mut obs_rng)
+            let proj_val = proj_rows.projected_at(ti);
+            let obs_flows = proj_rows.obs_flows_at(ti);
+            let y = sampler(proj_val, obs_flows, row.at, &snap.int_state.counts, &[], &mut obs_rng)
                 .map_err(|undef| format!(
                     "quantity observations.{} at t = {} has an undefined observation draw ({undef})",
                     obs_ir.name, row.label
@@ -3216,7 +3215,110 @@ pub(crate) fn run_start_of(traj: &sim::Trajectory, model: &ir::Model) -> f64 {
 /// `eval` is the evaluator setting of the run that produced `traj`: a
 /// `DerivedExpr` projection compiles `model` under it, so a projection is
 /// evaluated as the run's rates were.
+/// Result of projecting one observation stream over a list of rows.
+pub(crate) struct ProjectedStreamRows {
+    /// `Some(values)` when the stream defines a scalar `projected` value;
+    /// `None` for `FlowBindings { projected: None }`.
+    pub(crate) projected: Option<Vec<f64>>,
+    /// `Some((binding_names, per_row_values))` for `FlowBindings` streams;
+    /// `None` for all other projections.
+    pub(crate) flow_bindings: Option<(Vec<String>, Vec<Vec<f64>>)>,
+}
+
+impl ProjectedStreamRows {
+    pub(crate) fn projected_at(&self, row_idx: usize) -> f64 {
+        self.projected.as_ref().map(|v| v[row_idx]).unwrap_or(f64::NAN)
+    }
+
+    pub(crate) fn obs_flows_at(&self, row_idx: usize) -> Option<&[f64]> {
+        self.flow_bindings.as_ref().map(|(_, rows)| rows[row_idx].as_slice())
+    }
+}
+
+pub(crate) fn project_stream_rows(
+    traj: &sim::Trajectory,
+    obs_ir: &ir::observation::ObservationModel,
+    model: &ir::Model,
+    rows: &[(f64, score::trace::Coverage)],
+    eval: sim::EvalSettings,
+) -> Result<ProjectedStreamRows, String> {
+    let obs_times: Vec<f64> = rows.iter().map(|r| r.0).collect();
+    check_obs_times_on_snapshot_grid(traj, &obs_ir.name, &model.time_unit, &obs_times)?;
+    let incidence_over = |flow_indices: &[usize]| -> Result<Vec<f64>, String> {
+        incidence_over_rows(traj, &obs_ir.name, flow_indices, rows)
+    };
+    match &obs_ir.projection {
+        ir::observation::Projection::FlowBindings { bindings, projected: proj_expr_opt } => {
+            let mut binding_names = Vec::with_capacity(bindings.len());
+            let mut per_binding: Vec<Vec<f64>> = Vec::with_capacity(bindings.len());
+            for b in bindings {
+                let flow_indices: Vec<usize> = b.flows.iter()
+                    .filter_map(|fname| model.transitions.iter().position(|tr| tr.name == *fname))
+                    .collect();
+                binding_names.push(b.name.clone());
+                per_binding.push(incidence_over(&flow_indices)?);
+            }
+            let n_rows = rows.len();
+            let mut per_row: Vec<Vec<f64>> = Vec::with_capacity(n_rows);
+            for ri in 0..n_rows {
+                per_row.push(per_binding.iter().map(|col| col[ri]).collect());
+            }
+            let projected = if proj_expr_opt.is_some() {
+                use sim::inference::multi_stream_obs::StreamProjection;
+                use sim::resolved_expr::eval_resolved;
+                use sim::propensity::EvalCtx;
+                use sim::state::RealState;
+                let compiled = sim::CompiledModel::new(model.clone())
+                    .map_err(|e| format!("FlowBindings projection — model compile: {:?}", e))?
+                    .with_eval_settings(eval);
+                let stream_proj = StreamProjection::from_ir(
+                    &obs_ir.projection, &compiled, &obs_ir.name,
+                ).map_err(|e| format!("FlowBindings projection — resolve: {e}"))?;
+                let resolved_expr = match &stream_proj {
+                    StreamProjection::FlowBindings { projected: Some(e), .. } => e,
+                    _ => unreachable!("proj_expr_opt.is_some() implies FlowBindings with Some(expr)"),
+                };
+                let real_s = RealState::new(compiled.real_local_to_global.len());
+                let params = compiled.default_params.clone();
+                let mut vals = Vec::with_capacity(n_rows);
+                for (ri, &obs_t) in obs_times.iter().enumerate() {
+                    let snap = snap_at(traj, obs_t);
+                    let ctx = EvalCtx {
+                        model: &compiled, int_s: &snap.int_state, real_s: &real_s,
+                        params: &params, t: obs_t, dt: 0.0, projected: None, aux: None,
+                        int_float_override: None, per_eval: None,
+                        obs_flows: Some(&per_row[ri]), in_observation: true,
+                    };
+                    vals.push(eval_resolved(resolved_expr, &ctx));
+                }
+                Some(vals)
+            } else {
+                None
+            };
+            Ok(ProjectedStreamRows {
+                projected,
+                flow_bindings: Some((binding_names, per_row)),
+            })
+        }
+        _ => {
+            let vals = project_coverages_scalar(traj, obs_ir, model, rows, eval)?;
+            Ok(ProjectedStreamRows { projected: Some(vals), flow_bindings: None })
+        }
+    }
+}
+
 pub(crate) fn project_coverages(
+    traj: &sim::Trajectory,
+    obs_ir: &ir::observation::ObservationModel,
+    model: &ir::Model,
+    rows: &[(f64, score::trace::Coverage)],
+    eval: sim::EvalSettings,
+) -> Result<Vec<f64>, String> {
+    let pr = project_stream_rows(traj, obs_ir, model, rows, eval)?;
+    Ok(pr.projected.unwrap_or_else(|| vec![f64::NAN; rows.len()]))
+}
+
+fn project_coverages_scalar(
     traj: &sim::Trajectory,
     obs_ir: &ir::observation::ObservationModel,
     model: &ir::Model,
@@ -3232,6 +3334,9 @@ pub(crate) fn project_coverages(
         incidence_over_rows(traj, &obs_ir.name, flow_indices, rows)
     };
     match &obs_ir.projection {
+        ir::observation::Projection::FlowBindings { .. } => {
+            unreachable!("handled by project_stream_rows")
+        }
         ir::observation::Projection::CumulativeFlow(flow_name) => {
             let flow_indices: Vec<usize> = model.transitions.iter().enumerate()
                 .filter(|(_, tr)| tr.name == *flow_name)

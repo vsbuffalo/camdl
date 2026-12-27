@@ -167,7 +167,10 @@ pub enum Check {
 pub fn projection_is_snapshot(p: &ir::observation::Projection) -> bool {
     use ir::observation::Projection as P;
     match p {
-        P::CumulativeFlow(_) | P::CumulativeFlowSum(_) | P::FlowRatio { .. } => false,
+        P::CumulativeFlow(_)
+        | P::CumulativeFlowSum(_)
+        | P::FlowRatio { .. }
+        | P::FlowBindings { .. } => false,
         P::CurrentPop(_) | P::CurrentPopSum(_) | P::DerivedExpr(_) => true,
     }
 }
@@ -182,6 +185,14 @@ pub fn obs_stream_checks(model: &ir::Model) -> Vec<Check> {
             P::CumulativeFlowSum(names) => format!("incidence({})", names.join(" + ")),
             P::FlowRatio { numerator, denominator } => format!("incidence({}) / incidence({})",
                 numerator.join(" + "), denominator.join(" + ")),
+            P::FlowBindings { bindings, projected } => {
+                let names: Vec<&str> = bindings.iter().map(|b| b.name.as_str()).collect();
+                if projected.is_some() {
+                    format!("flow_bindings({}) → projected", names.join(", "))
+                } else {
+                    format!("flow_bindings({})", names.join(", "))
+                }
+            }
             P::CurrentPop(name) => name.to_string(),
             P::CurrentPopSum(names) => names.join(" + "),
             P::DerivedExpr(_) => "derived expression".to_string(),

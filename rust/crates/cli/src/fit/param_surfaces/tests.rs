@@ -185,6 +185,7 @@ fn a_likelihood_and_a_derived_projection_are_the_observations() {
         covers: None,
         projection: Projection::DerivedExpr(mul(Expr::param("scale"), Expr::pop("I"))),
         projection_state_grad: Default::default(),
+        projection_flow_grad: Default::default(),
         likelihood: Likelihood::NegBinomial(NegBinomialLikelihood {
             mean: Diffable::new(mul(Expr::param("rho"), Expr::param("I0"))),
             dispersion: Diffable::new(Expr::param("k")),

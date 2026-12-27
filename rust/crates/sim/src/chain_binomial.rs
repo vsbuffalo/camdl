@@ -868,7 +868,7 @@ pub fn step_one(
     // `scratch.gamma_used[0..model.n_noise_drivers]`.
     scratch.draws.clear();
     {
-        let ctx = EvalCtx { model, int_s: &scratch.int_s, real_s: &scratch.real_s, params, t, dt, projected: None, aux: None, int_float_override: None, per_eval };
+        let ctx = EvalCtx { model, int_s: &scratch.int_s, real_s: &scratch.real_s, params, t, dt, projected: None, aux: None, int_float_override: None, per_eval, obs_flows: None, in_observation: false };
         let staged_joint = staged.map(|s| s.joint_noise());
         let mut jg_idx = 0usize;
         for np in &model.noise_processes {

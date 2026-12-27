@@ -122,7 +122,7 @@ fn flat_matches_eval_resolved_on_all_goldens() {
                     projected: None,
                     aux: None,
                     int_float_override: None, per_eval: None,
-                };
+                obs_flows: None, in_observation: false };
                 let mut scratch: Vec<f64> = Vec::with_capacity(cap + 16);
                 let mut cache = FlatCache::new(vm.n_bindings);
                 for i in 0..n_tr {
@@ -209,7 +209,7 @@ fn flat_matches_eval_resolved_on_latent_edge_cases() {
         projected: None,
         aux: None,
         int_float_override: None, per_eval: None,
-    };
+    obs_flows: None, in_observation: false };
     let mut scratch: Vec<f64> = Vec::with_capacity(cap + 16);
     let mut cache = FlatCache::new(vm.n_bindings);
     for (i, (name, expr)) in synthetic.iter().enumerate() {
@@ -346,7 +346,7 @@ fn flat_matches_eval_resolved_on_a_per_eval_model() {
                     aux: None,
                     int_float_override: None,
                     per_eval,
-                };
+                obs_flows: None, in_observation: false };
                 let mut scratch: Vec<f64> = Vec::with_capacity(cap + 16);
                 let mut cache = FlatCache::new(vm.n_bindings);
                 for i in 0..n_tr {

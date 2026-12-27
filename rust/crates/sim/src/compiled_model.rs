@@ -642,6 +642,7 @@ fn expr_reads_real_compartment_memo(
         | Expr::UnitLiteral(_)
         | Expr::PerEvalRef(_)
         | Expr::ObsColumnRef(_)
+        | Expr::ObsFlowRef(_)
         | Expr::ObsAnchor(_)
         | Expr::ForcingBasis(_) => false,
     }
@@ -742,7 +743,7 @@ fn first_obs_anchor(e: &Expr) -> Option<&ir::anchor::AnchoredTime> {
         Expr::UncheckedDim(w) => first_obs_anchor(&w.unchecked_dim.inner),
         Expr::Const(_) | Expr::UnitLiteral(_) | Expr::ConstRef(_) | Expr::Param(_) | Expr::Pop(_) | Expr::PopSum(_)
         | Expr::Time(_) | Expr::Dt(_) | Expr::TimeFunc(_) | Expr::ForcingBasis(_) | Expr::Projected(_)
-        | Expr::ObsColumnRef(_) | Expr::BindingRef(_) | Expr::PerEvalRef(_) => None,
+        | Expr::ObsColumnRef(_) | Expr::ObsFlowRef(_) | Expr::BindingRef(_) | Expr::PerEvalRef(_) => None,
     }
 }
 
@@ -782,6 +783,7 @@ fn expr_refs_param(expr: &Expr) -> bool {
         | Expr::TimeFunc(_) | Expr::ForcingBasis(_)
         | Expr::Projected(_)
         | Expr::ObsColumnRef(_)
+        | Expr::ObsFlowRef(_)
         | Expr::BindingRef(_)
         // An observation anchor is not a parameter reference, and
         // `CompiledModel::new` refuses a model that still carries one before
@@ -1169,7 +1171,7 @@ fn collect_param_names(expr: &Expr, out: &mut Vec<String>) {
         Expr::Reduce(w) => w.reduce.iter().for_each(|e| collect_param_names(e, out)),
         Expr::UncheckedDim(w) => collect_param_names(&w.unchecked_dim.inner, out),
         Expr::Const(_) | Expr::UnitLiteral(_) | Expr::ConstRef(_) | Expr::Pop(_) | Expr::PopSum(_) | Expr::Time(_)
-        | Expr::Dt(_) | Expr::TimeFunc(_) | Expr::ForcingBasis(_) | Expr::Projected(_) | Expr::ObsColumnRef(_)
+        | Expr::Dt(_) | Expr::TimeFunc(_) | Expr::ForcingBasis(_) | Expr::Projected(_) | Expr::ObsColumnRef(_) | Expr::ObsFlowRef(_)
         | Expr::ObsAnchor(_)
         | Expr::BindingRef(_) | Expr::PerEvalRef(_) => {}
     }
@@ -1212,7 +1214,7 @@ fn collect_binding_refs(expr: &Expr, out: &mut Vec<String>) {
         Expr::UncheckedDim(w) => collect_binding_refs(&w.unchecked_dim.inner, out),
         Expr::Const(_) | Expr::UnitLiteral(_) | Expr::ConstRef(_) | Expr::Param(_) | Expr::Pop(_) | Expr::PopSum(_)
         | Expr::Time(_) | Expr::Dt(_) | Expr::TimeFunc(_) | Expr::ForcingBasis(_) | Expr::Projected(_)
-        | Expr::ObsColumnRef(_) | Expr::ObsAnchor(_) | Expr::PerEvalRef(_) => {}
+        | Expr::ObsColumnRef(_) | Expr::ObsFlowRef(_) | Expr::ObsAnchor(_) | Expr::PerEvalRef(_) => {}
     }
 }
 
@@ -1739,6 +1741,7 @@ fn expr_contains_dt_memo(e: &Expr, bindings: &HashMap<&str, &Expr>, memo: &mut H
         | Expr::Time(_)
         | Expr::Projected(_)
         | Expr::ObsColumnRef(_)
+        | Expr::ObsFlowRef(_)
         // An observation anchor is a time, not a step, and `CompiledModel::new`
         // refuses a model that still carries one.
         | Expr::ObsAnchor(_)
@@ -2299,7 +2302,8 @@ impl CompiledModel {
             | ResolvedExpr::Time
             | ResolvedExpr::Dt
             | ResolvedExpr::Projected
-            | ResolvedExpr::ObsColumnRef(_) => None,
+            | ResolvedExpr::ObsColumnRef(_)
+            | ResolvedExpr::ObsFlowRef(_) => None,
         }
     }
 
@@ -2899,7 +2903,7 @@ impl CompiledModel {
             binding_index: &binding_index,
             per_eval_index: &per_eval_index,
             const_values: &const_values,
-        };
+        obs_flow_index: None };
 
         // Resolve balance constraint
         let balance = if let Some(ref bs) = model.balance {
@@ -3665,7 +3669,7 @@ impl CompiledModel {
             aux: None,
             int_float_override,
             per_eval: None,
-        };
+        obs_flows: None, in_observation: false };
         self.resolved
             .derived_compartments
             .iter()
@@ -3912,7 +3916,7 @@ impl CompiledModel {
             // dt is 0.0: initial conditions are evaluated once, before any
             // step, so there is no integrator step for them to read.
             let v = {
-                let ctx = EvalCtx { model: self, int_s: &int_s, real_s: &real_s, params, t: self.model.simulation.t_start, dt: 0.0, projected: None, aux: None, int_float_override: None, per_eval: None };
+                let ctx = EvalCtx { model: self, int_s: &int_s, real_s: &real_s, params, t: self.model.simulation.t_start, dt: 0.0, projected: None, aux: None, int_float_override: None, per_eval: None, obs_flows: None, in_observation: false };
                 eval_expr(expr, &ctx)?
             };
             if let Some(local) = self.global_to_int[global] {
@@ -3972,7 +3976,7 @@ impl CompiledModel {
             // Every argument is evaluated against the state built so far —
             // the same partial state a deterministic RHS sees.
             let arg = |e: &ir::expr::Expr| -> Result<f64, SimError> {
-                let ctx = EvalCtx { model: self, int_s: &int_s, real_s: &real_s, params, t: self.model.simulation.t_start, dt: 0.0, projected: None, aux: None, int_float_override: None, per_eval: None };
+                let ctx = EvalCtx { model: self, int_s: &int_s, real_s: &real_s, params, t: self.model.simulation.t_start, dt: 0.0, projected: None, aux: None, int_float_override: None, per_eval: None, obs_flows: None, in_observation: false };
                 eval_expr(e, &ctx)
             };
             let v: f64 = match spec {
@@ -4076,7 +4080,7 @@ impl CompiledModel {
         for (name, spec) in &self.model.initial_conditions {
             let Some(x) = self.init_law_value(name, &int_s, &real_s, spec)? else { continue };
             let arg = |e: &ir::expr::Expr| -> Result<f64, SimError> {
-                let ctx = crate::propensity::EvalCtx { model: self, int_s: &int_s, real_s: &real_s, params, t: self.model.simulation.t_start, dt: 0.0, projected: None, aux: None, int_float_override: None, per_eval: None };
+                let ctx = crate::propensity::EvalCtx { model: self, int_s: &int_s, real_s: &real_s, params, t: self.model.simulation.t_start, dt: 0.0, projected: None, aux: None, int_float_override: None, per_eval: None, obs_flows: None, in_observation: false };
                 crate::propensity::eval_expr(e, &ctx)
             };
             ll += match spec {
@@ -4167,7 +4171,7 @@ impl CompiledModel {
         let (int_s, real_s) = self.state_view(x0_int, x0_real);
         for (name, spec) in &self.model.initial_conditions {
             let Some(x) = self.init_law_value(name, &int_s, &real_s, spec)? else { continue };
-            let ctx = crate::propensity::EvalCtx { model: self, int_s: &int_s, real_s: &real_s, params, t: self.model.simulation.t_start, dt: 0.0, projected: None, aux: None, int_float_override: None, per_eval: None };
+            let ctx = crate::propensity::EvalCtx { model: self, int_s: &int_s, real_s: &real_s, params, t: self.model.simulation.t_start, dt: 0.0, projected: None, aux: None, int_float_override: None, per_eval: None, obs_flows: None, in_observation: false };
             let arg = |e: &ir::expr::Expr| crate::propensity::eval_expr(e, &ctx);
             // `∂arg/∂θ_j` for every model parameter, from the emitted map.
             let chain = |d: &ir::deriv::Diffable, dlogp_darg: f64,
@@ -4281,7 +4285,7 @@ impl CompiledModel {
                 .expect("init_order indexes initial_conditions");
             let expr = &spec.mean_expr();
             let v = {
-                let ctx = EvalCtx { model: self, int_s: &unused_int, real_s: &real_s, params, t: self.model.simulation.t_start, dt: 0.0, projected: None, aux: None, int_float_override: Some(&int_values), per_eval: None };
+                let ctx = EvalCtx { model: self, int_s: &unused_int, real_s: &real_s, params, t: self.model.simulation.t_start, dt: 0.0, projected: None, aux: None, int_float_override: Some(&int_values), per_eval: None, obs_flows: None, in_observation: false };
                 eval_expr(expr, &ctx)?
             };
             let global = self.comp_index.get(name.as_str())
@@ -4335,7 +4339,7 @@ impl CompiledModel {
 
         let zero_int = IntState::new(n_int);
         let zero_real = RealState::new(self.real_local_to_global.len());
-        let ctx = EvalCtx { model: self, int_s: &zero_int, real_s: &zero_real, params, t: self.model.simulation.t_start, dt: 0.0, projected: None, aux: None, int_float_override: None, per_eval: None };
+        let ctx = EvalCtx { model: self, int_s: &zero_int, real_s: &zero_real, params, t: self.model.simulation.t_start, dt: 0.0, projected: None, aux: None, int_float_override: None, per_eval: None, obs_flows: None, in_observation: false };
 
         for (comp_name, param_map) in &self.model.ic_grad {
             let global = self.comp_index.get(comp_name.as_str())
@@ -5156,7 +5160,7 @@ mod tests {
         let ctx = crate::propensity::EvalCtx {
             model, int_s: &int_s, real_s: &real_s, params: &model.default_params,
             t, dt: 1.0, projected: None, aux: None, int_float_override: None, per_eval: None,
-        };
+        obs_flows: None, in_observation: false };
         crate::resolved_expr::eval_resolved(&crate::resolved_expr::ResolvedExpr::TimeFunc(idx), &ctx)
     }
 

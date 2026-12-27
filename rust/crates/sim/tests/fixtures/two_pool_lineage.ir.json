@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.56",
+  "ir_version": "0.57",
   "validated_by": "ocaml-compiler-v0.52",
   "model": {
     "name": "two_pool",

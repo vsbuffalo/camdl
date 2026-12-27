@@ -48,7 +48,7 @@ pub fn collect_param_refs(e: &Expr, out: &mut HashSet<String>) {
         // An anchor's value comes from the data, so it contributes nothing to
         // a gradient's parameter set.
         | Expr::ObsAnchor(_)
-        | Expr::TimeFunc(_) | Expr::ForcingBasis(_) | Expr::Projected(_) | Expr::ObsColumnRef(_) => {}
+        | Expr::TimeFunc(_) | Expr::ForcingBasis(_) | Expr::Projected(_) | Expr::ObsColumnRef(_) | Expr::ObsFlowRef(_) => {}
         Expr::TableLookup(w) => {
             for ix in &w.table_lookup.indices {
                 collect_param_refs(ix, out);
@@ -81,7 +81,9 @@ pub(crate) fn collect_n_param_refs(
 ) {
     match n {
         Expr::Projected(_) => {
-            if let Projection::DerivedExpr(e) = projection {
+            if let Projection::DerivedExpr(e)
+            | Projection::FlowBindings { projected: Some(e), .. } = projection
+            {
                 collect_param_refs(e, out);
             }
         }
@@ -111,7 +113,7 @@ pub(crate) fn collect_n_param_refs(
         }
         Expr::PopSum(_) | Expr::Pop(_) | Expr::Const(_) | Expr::UnitLiteral(_) | Expr::ConstRef(_) | Expr::Time(_)
         | Expr::Dt(_) | Expr::ObsAnchor(_)
-        | Expr::TimeFunc(_) | Expr::ForcingBasis(_) | Expr::ObsColumnRef(_) | Expr::BindingRef(_) => {}
+        | Expr::TimeFunc(_) | Expr::ForcingBasis(_) | Expr::ObsColumnRef(_) | Expr::ObsFlowRef(_) | Expr::BindingRef(_) => {}
         Expr::PerEvalRef(_) => {
             unreachable!("PerEvalRef reached collect_n_param_refs: LICM scoping invariant violated")
         }
@@ -135,6 +137,26 @@ fn expr_references_projected(e: &Expr) -> bool {
         Expr::TableLookup(w) => w.table_lookup.indices.iter().any(expr_references_projected),
         Expr::UncheckedDim(w) => expr_references_projected(&w.unchecked_dim.inner),
         Expr::Reduce(w) => w.reduce.iter().any(expr_references_projected),
+        _ => false,
+    }
+}
+
+/// True if `e` references any stream-local accumulated flow binding (`ObsFlowRef`).
+fn expr_references_obs_flow(e: &Expr) -> bool {
+    match e {
+        Expr::ObsFlowRef(_) => true,
+        Expr::BinOp(w) => {
+            expr_references_obs_flow(&w.bin_op.left) || expr_references_obs_flow(&w.bin_op.right)
+        }
+        Expr::UnOp(w) => expr_references_obs_flow(&w.un_op.arg),
+        Expr::Cond(w) => {
+            expr_references_obs_flow(&w.cond.pred)
+                || expr_references_obs_flow(&w.cond.then)
+                || expr_references_obs_flow(&w.cond.else_)
+        }
+        Expr::TableLookup(w) => w.table_lookup.indices.iter().any(expr_references_obs_flow),
+        Expr::UncheckedDim(w) => expr_references_obs_flow(&w.unchecked_dim.inner),
+        Expr::Reduce(w) => w.reduce.iter().any(expr_references_obs_flow),
         _ => false,
     }
 }
@@ -466,6 +488,36 @@ pub fn preflight_gradient_ode(
                 }
             }
         }
+        if let Projection::FlowBindings { projected: Some(proj_expr), .. } = &om.projection {
+            if expr_references_obs_flow(proj_expr) && om.projection_flow_grad.is_empty() {
+                return Err(SimError::Validation(format!(
+                    "ODE gradient (nl-lbfgs): the FlowBindings projection of observation \
+                     stream `{}` carries no ∂projection/∂flow_binding — its flow gradient \
+                     would be silently zero. Recompile with camdlc (IR 0.57).",
+                    om.name
+                )));
+            }
+            for (flow_name, entry) in om.projection_flow_grad.iter() {
+                if let DerivEntry::Unsupported { code, .. } = entry {
+                    return Err(SimError::Validation(format!(
+                        "ODE gradient (nl-lbfgs): the projection of observation stream `{}` is \
+                         a nonsmooth function of flow binding `{}` — it {}. Reformulate with a \
+                         smooth expression, or use `nl-sbplx` on `ode`, which needs no gradient.",
+                        om.name, flow_name, code.reason_message()
+                    )));
+                }
+            }
+            for (comp, entry) in om.projection_state_grad.iter() {
+                if let DerivEntry::Unsupported { code, .. } = entry {
+                    return Err(SimError::Validation(format!(
+                        "ODE gradient (nl-lbfgs): the projection of observation stream `{}` is \
+                         a nonsmooth function of compartment `{}` — it {}. Reformulate with a \
+                         smooth expression, or use `nl-sbplx` on `ode`, which needs no gradient.",
+                        om.name, comp, code.reason_message()
+                    )));
+                }
+            }
+        }
         // A likelihood argument that transforms `projected` (a reporting rate
         // `rho·projected`, the He mean-linked variance) is supported: the compiler
         // emits `∂arg/∂projected` (`proj_grad`). Refused is a nonsmooth function
@@ -482,21 +534,33 @@ pub fn preflight_gradient_ode(
                     code.reason_message()
                 )));
             }
+            for (flow_name, entry) in d.flow_grad.iter() {
+                if let DerivEntry::Unsupported { code, .. } = entry {
+                    return Err(SimError::Validation(format!(
+                        "ODE gradient (nl-lbfgs): observation stream `{}` argument `{}` is a \
+                         nonsmooth function of flow binding `{}` — it {}. Reformulate it with a \
+                         smooth expression, or use `nl-sbplx` on `ode`, which needs no gradient.",
+                        om.name,
+                        arg,
+                        flow_name,
+                        code.reason_message()
+                    )));
+                }
+            }
         }
-        // A Binomial/BetaBinomial `n` that reads the projection output: `n` is
-        // rounded to an integer and carries no `proj_grad`, so its projection
-        // dependence would be dropped from the chain rule. Refuse.
+        // A Binomial/BetaBinomial `n` that reads the projection output or a flow binding:
+        // `n` is rounded to an integer and carries no gradient, so refuse.
         let n_expr = match &om.likelihood {
             Likelihood::Binomial(l) => Some(&l.n),
             Likelihood::BetaBinomial(l) => Some(&l.n),
             _ => None,
         };
         if let Some(n) = n_expr {
-            if expr_references_projected(n) {
+            if expr_references_projected(n) || expr_references_obs_flow(n) {
                 return Err(SimError::Validation(format!(
                     "ODE gradient (nl-lbfgs): observation stream `{}` has a Binomial/BetaBinomial \
-                     denominator `n` that depends on the projection output — `n` is rounded to \
-                     an integer and carries no gradient, so its projection dependence cannot be \
+                     denominator `n` that depends on the projection output or a flow binding — `n` \
+                     is rounded to an integer and carries no gradient, so its dependence cannot be \
                      differentiated (gh#275 §1d). Make `n` a constant or an observed data column.",
                     om.name
                 )));
@@ -719,7 +783,12 @@ mod tests {
             match om.name.as_str() {
                 "weekly_cases" => {
                     om.likelihood = Likelihood::NegBinomial(NegBinomialLikelihood {
-                        mean: Diffable { expr: projected(), grad: HashMap::new(), proj_grad: None },
+                        mean: Diffable {
+                            expr: projected(),
+                            grad: HashMap::new(),
+                            proj_grad: None,
+                            flow_grad: Default::default(),
+                        },
                         dispersion: Diffable {
                             expr: Expr::Param(ParamExpr { param: "k".to_string() }),
                             grad: HashMap::from([(
@@ -727,12 +796,18 @@ mod tests {
                                 DerivEntry::Grad(Expr::Const(ConstExpr { value: 1.0 })),
                             )]),
                             proj_grad: None,
+                            flow_grad: Default::default(),
                         },
                     });
                 }
                 "detection" => {
                     om.likelihood = Likelihood::Poisson(PoissonLikelihood {
-                        rate: Diffable { expr: projected(), grad: HashMap::new(), proj_grad: None },
+                        rate: Diffable {
+                            expr: projected(),
+                            grad: HashMap::new(),
+                            proj_grad: None,
+                            flow_grad: Default::default(),
+                        },
                     });
                 }
                 _ => {}
@@ -1349,6 +1424,7 @@ mod tests {
                         expr: Expr::un_op(UnOp::Neg, projected()),
                         grad: HashMap::new(),
                         proj_grad: Some(DerivEntry::Grad(Expr::Const(ConstExpr { value: -1.0 }))),
+                        flow_grad: Default::default(),
                     };
                 }
             }
@@ -1380,6 +1456,7 @@ mod tests {
                             node: "floor/ceil expression".to_string(),
                             code: UnsupportedReason::NonsmoothState,
                         }),
+                        flow_grad: Default::default(),
                     };
                 }
             }

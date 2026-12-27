@@ -468,8 +468,9 @@ let transition_found (tr : transition_decl) : found =
   in_exprs (trans_dynamics_exprs trdyn @ dst_exprs)
 
 let obs_found (od : obs_decl) : found =
-  let { oname = _; oindices = _; osource = _; ocolumns = _; omeasurement;
+  let { oname = _; oindices = _; osource = _; ocolumns = _; oflow_lets; omeasurement;
         oprojection; oschedule; ocovers; odoc = _; oloc = _; ospan = _ } = od in
+  let flow_lets = in_exprs (List.map (fun (fl : obs_flow_let) -> fl.ofl_body) oflow_lets) in
   let covers = match ocovers with
     | None -> none
     | Some { ocv_form = _; ocv_col = _; ocv_span; ocv_loc = _ } -> opt field ocv_span
@@ -482,7 +483,7 @@ let obs_found (od : obs_decl) : found =
     | None | Some (ProjIncidence _) -> none
     | Some (ProjDerived e) -> in_exprs [e]
   in
-  opt schedule_core_found oschedule ++ covers ++ measurement ++ projection
+  opt schedule_core_found oschedule ++ covers ++ flow_lets ++ measurement ++ projection
 
 let intervention_found (iv : intervention_decl) : found =
   let { ivname = _; ivindices = _; ivaction; ivschedule; ivguard = _; ivloc = _; ivspan = _ } = iv in

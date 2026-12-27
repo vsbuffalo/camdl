@@ -142,7 +142,7 @@ fn project_trajectory_to_obs(
                 global_to_int: &compiled.global_to_int,
                 global_to_real: &compiled.global_to_real,
                 table_meta: &table_meta,
-            };
+            obs_flow_index: None };
             resolve_likelihood(&om.likelihood, &ctx).unwrap()
         })
         .collect();
@@ -219,7 +219,7 @@ fn project_trajectory_to_obs_shifted(
                 global_to_int: &compiled.global_to_int,
                 global_to_real: &compiled.global_to_real,
                 table_meta: &table_meta,
-            };
+            obs_flow_index: None };
             resolve_likelihood(&om.likelihood, &ctx).unwrap()
         })
         .collect();
@@ -272,7 +272,7 @@ fn obs_sd_for_likelihood(
     let ctx = |proj: f64| EvalCtx {
         model: compiled, int_s, real_s, params, t, dt: 0.0,
         projected: Some(proj), aux: None, int_float_override: None, per_eval: None,
-    };
+    obs_flows: None, in_observation: false };
     match lh {
         ResolvedLikelihood::NegBinomial { mean, dispersion, .. } => {
             // var = μ + μ²/k → sd = √(μ + μ²/k)
@@ -350,7 +350,7 @@ fn obs_mean_for_likelihood(
     let ctx = |proj: f64| EvalCtx {
         model: compiled, int_s, real_s, params, t, dt: 0.0,
         projected: Some(proj), aux: None, int_float_override: None, per_eval: None,
-    };
+    obs_flows: None, in_observation: false };
     match lh {
         ResolvedLikelihood::NegBinomial { mean, .. } => eval_resolved(mean, &ctx(projected)),
         ResolvedLikelihood::Normal { mean, .. } => eval_resolved(mean, &ctx(projected)),
@@ -599,7 +599,7 @@ fn build_poisson_seir() -> ir::Model {
             om.likelihood = Likelihood::Poisson(PoissonLikelihood {
                 // rate = rho * projected → ∂rate/∂rho = projected. Reuse the
                 // compiler-emitted mean_grad from the NegBin source verbatim.
-                rate: ir::Diffable { expr: nb.mean.expr.clone(), grad: nb.mean.grad.clone(), proj_grad: nb.mean.proj_grad.clone() },
+                rate: ir::Diffable { expr: nb.mean.expr.clone(), grad: nb.mean.grad.clone(), proj_grad: nb.mean.proj_grad.clone(), flow_grad: Default::default() },
             });
         }
     }
@@ -712,9 +712,9 @@ fn build_discretized_normal_seir() -> ir::Model {
         if let Likelihood::NegBinomial(nb) = &om.likelihood {
             om.likelihood = Likelihood::Normal(NormalLikelihood {
                 // mean = rho * projected → ∂mean/∂rho = projected (reuse source).
-                mean: ir::Diffable { expr: nb.mean.expr.clone(), grad: nb.mean.grad.clone(), proj_grad: nb.mean.proj_grad.clone() },
+                mean: ir::Diffable { expr: nb.mean.expr.clone(), grad: nb.mean.grad.clone(), proj_grad: nb.mean.proj_grad.clone(), flow_grad: Default::default() },
                 // sd = sigma_obs → ∂sd/∂sigma_obs = 1.
-                sd: ir::Diffable { expr: Expr::Param(ParamExpr { param: "sigma_obs".to_string() }), grad: grad1("sigma_obs", const1()), proj_grad: None },
+                sd: ir::Diffable { expr: Expr::Param(ParamExpr { param: "sigma_obs".to_string() }), grad: grad1("sigma_obs", const1()), proj_grad: None, flow_grad: Default::default() },
             });
         }
     }
@@ -767,7 +767,7 @@ fn build_binomial_seir() -> ir::Model {
             om.likelihood = Likelihood::Binomial(BinomialLikelihood {
                 n: Expr::Projected(ProjectedExpr { projected: () }),
                 // p = rho → ∂p/∂rho = 1. (n = projected is θ-independent — no grad.)
-                p: ir::Diffable { expr: Expr::Param(ParamExpr { param: "rho".to_string() }), grad: grad1("rho", const1()), proj_grad: None },
+                p: ir::Diffable { expr: Expr::Param(ParamExpr { param: "rho".to_string() }), grad: grad1("rho", const1()), proj_grad: None, flow_grad: Default::default() },
             });
         }
     }
@@ -851,9 +851,9 @@ fn build_beta_binomial_seir() -> ir::Model {
             om.likelihood = Likelihood::BetaBinomial(BetaBinomialLikelihood {
                 n: Expr::Projected(ProjectedExpr { projected: () }),
                 // alpha = a_obs → ∂alpha/∂a_obs = 1.
-                alpha: ir::Diffable { expr: Expr::Param(ParamExpr { param: "a_obs".to_string() }), grad: grad1("a_obs", const1()), proj_grad: None },
+                alpha: ir::Diffable { expr: Expr::Param(ParamExpr { param: "a_obs".to_string() }), grad: grad1("a_obs", const1()), proj_grad: None, flow_grad: Default::default() },
                 // beta = b_obs → ∂beta/∂b_obs = 1.
-                beta: ir::Diffable { expr: Expr::Param(ParamExpr { param: "b_obs".to_string() }), grad: grad1("b_obs", const1()), proj_grad: None },
+                beta: ir::Diffable { expr: Expr::Param(ParamExpr { param: "b_obs".to_string() }), grad: grad1("b_obs", const1()), proj_grad: None, flow_grad: Default::default() },
             });
         }
     }
@@ -967,12 +967,14 @@ fn build_beta_seir() -> ir::Model {
                     expr: add(konst(M0), div(mul(param("q_obs"), projected()), konst(N_REF))),
                     grad: grad1("q_obs", div(projected(), konst(N_REF))),
                     proj_grad: None,
+                    flow_grad: Default::default(),
                 },
                 // concentration = phi_obs → ∂φ/∂phi_obs = 1.
                 concentration: ir::Diffable {
                     expr: param("phi_obs"),
                     grad: grad1("phi_obs", const1()),
                     proj_grad: None,
+                    flow_grad: Default::default(),
                 },
             });
         }
@@ -1101,6 +1103,7 @@ fn build_parametric_projection_poisson_seir() -> ir::Model {
                 ),
                 grad: rate_grad,
                 proj_grad: None,
+                flow_grad: Default::default(),
             },
         });
     }

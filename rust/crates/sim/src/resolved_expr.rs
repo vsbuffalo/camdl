@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use ir::expr::{BinOp, Expr, UnOp};
-use ir::deriv::{CompGradMap, DerivEntry, UnsupportedReason};
+use ir::deriv::{CompGradMap, DerivEntry, FlowGradMap, UnsupportedReason};
 use ir::table::OobPolicy;
 
 use crate::error::SimError;
@@ -78,6 +78,10 @@ pub enum ResolvedExpr {
     /// denominator `n = tested`). Reads `ctx.aux` by name; observation
     /// likelihood context only.
     ObsColumnRef(String),
+    /// Stream-local accumulated flow binding referenced by slot index into
+    /// `ctx.obs_flows` (in the stream's declared `bindings` order). Observation
+    /// context only; panics if evaluated without `ctx.obs_flows` or out of bounds.
+    ObsFlowRef(usize),
     /// Dimensional escape; transparent at eval time (identity over
     /// `inner`). The asserted dimension is not stored here: the compiler's
     /// dimension checker has already consumed it.
@@ -167,7 +171,8 @@ pub fn first_real_state_read(expr: &ResolvedExpr, bindings: &[ResolvedExpr]) -> 
         | ResolvedExpr::TimeFunc(_)
         | ResolvedExpr::ForcingBasis { .. }
         | ResolvedExpr::Projected
-        | ResolvedExpr::ObsColumnRef(_) => None,
+        | ResolvedExpr::ObsColumnRef(_)
+        | ResolvedExpr::ObsFlowRef(_) => None,
     }
 }
 
@@ -223,6 +228,7 @@ pub fn per_eval_staging_violation(expr: &ResolvedExpr, slot: usize) -> Option<&'
         // Observation-context only, never valid in the dynamics.
         ResolvedExpr::Projected => Some("the observation projection"),
         ResolvedExpr::ObsColumnRef(_) => Some("an observation data column"),
+        ResolvedExpr::ObsFlowRef(_) => Some("an observation flow binding"),
 
         // Compound: well-formed iff every child is.
         ResolvedExpr::BinOp { left, right, .. } => per_eval_staging_violation(left, slot)
@@ -260,6 +266,10 @@ pub struct ResolveCtx<'a> {
     /// Model constant name → value. `ConstRef(name)` resolves to
     /// `ResolvedExpr::Const(value)`: a constant is a literal by another name.
     pub const_values: &'a HashMap<String, f64>,
+    /// Stream-local accumulated flow binding name → slot index (`0..bindings.len()`).
+    /// `Some` only while resolving a `FlowBindings` observation stream's `projected`,
+    /// `projection_flow_grad`, `projection_state_grad`, or `likelihood`; `None` elsewhere.
+    pub obs_flow_index: Option<&'a HashMap<String, usize>>,
 }
 
 /// Resolve an `Expr` tree into a `ResolvedExpr` tree.
@@ -388,6 +398,18 @@ pub fn resolve_expr(expr: &Expr, ctx: &ResolveCtx<'_>) -> Result<ResolvedExpr, S
             // Resolved by name at eval against `ctx.aux` (filled per
             // observation by the scoring loop) — no index map to consult here.
             Ok(ResolvedExpr::ObsColumnRef(w.obs_column_ref.clone()))
+        }
+
+        Expr::ObsFlowRef(w) => {
+            let slot = ctx
+                .obs_flow_index
+                .and_then(|m| m.get(w.obs_flow_ref.as_str()).copied())
+                .ok_or_else(|| SimError::Validation(format!(
+                    "observation flow binding '{}' referenced outside its enclosing \
+                     FlowBindings observation stream (or not declared in that stream)",
+                    w.obs_flow_ref
+                )))?;
+            Ok(ResolvedExpr::ObsFlowRef(slot))
         }
 
         // Deliberately not given a `ResolvedExpr` counterpart. An anchor has no
@@ -666,8 +688,11 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
             // typed error, the degenerate paths return NaN by default, and
             // the rate check downstream (`propensity::guard_propensity`)
             // turns a non-finite rate into SimError::NumericalCollapse.
-            // Under `allow_degenerate_rates` they return 0.0 instead.
-            let allow = ctx.model.eval.allow_degenerate_rates;
+            // Under `allow_degenerate_rates` they return 0.0 instead, EXCEPT
+            // inside observation expressions (`ctx.in_observation == true`),
+            // where `0 / 0` must always produce `NaN` so `FlowRatio` and
+            // `FlowBindings` have identical observation semantics.
+            let allow = ctx.model.eval.allow_degenerate_rates && !ctx.in_observation;
             match op {
                 BinOp::Add => a + b,
                 BinOp::Sub => a - b,
@@ -702,7 +727,7 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
 
         ResolvedExpr::UnOp { op, arg } => {
             let a = eval_resolved(arg, ctx);
-            let allow = ctx.model.eval.allow_degenerate_rates;
+            let allow = ctx.model.eval.allow_degenerate_rates && !ctx.in_observation;
             let result = match op {
                 UnOp::Neg   => -a,
                 UnOp::Exp   => a.exp(),
@@ -823,6 +848,20 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
                 .unwrap_or(0.0)
         }
 
+        ResolvedExpr::ObsFlowRef(slot) => {
+            // Strict contract: never default a missing or out-of-bounds
+            // flow-binding context to 0.0.
+            let flows = ctx.obs_flows.expect(
+                "internal error: ResolvedExpr::ObsFlowRef evaluated without ctx.obs_flows",
+            );
+            *flows.get(*slot).unwrap_or_else(|| {
+                panic!(
+                    "internal error: ResolvedExpr::ObsFlowRef({slot}) out of bounds (obs_flows len {})",
+                    flows.len()
+                )
+            })
+        }
+
         ResolvedExpr::UncheckedDim { inner } => {
             eval_resolved(inner, ctx)
         }
@@ -922,7 +961,7 @@ pub fn eval_per_eval_scratch(
                 // Lend the prefix already filled, so `PerEvalRef(j<i)` reads the
                 // staged value instead of recursing.
                 per_eval: Some(&scratch[..i]),
-            };
+            obs_flows: None, in_observation: false };
             eval_resolved(&bindings[i], &ctx)
         };
         scratch.push(v);
@@ -958,6 +997,7 @@ pub fn first_disallowed_joint_noise_dep(
         ResolvedExpr::TimeFunc(_) | ResolvedExpr::ForcingBasis { .. } => Some("a time-varying forcing"),
         ResolvedExpr::Projected => Some("`projected`"),
         ResolvedExpr::ObsColumnRef(_) => Some("an observation data column"),
+        ResolvedExpr::ObsFlowRef(_) => Some("an observation flow binding"),
         ResolvedExpr::BinOp { left, right, .. } => check(left).or_else(|| check(right)),
         ResolvedExpr::UnOp { arg, .. } => check(arg),
         ResolvedExpr::Cond { pred, then_, else_ } => {
@@ -1168,7 +1208,7 @@ impl StagedEval {
                 aux: None,
                 int_float_override: None,
                 per_eval: pe_ref,
-            };
+            obs_flows: None, in_observation: false };
             let mut staged = Vec::new();
             for np in &model.noise_processes {
                 if let crate::compiled_model::CompiledNoiseProcess::JointGamma(jg) = np {
@@ -1358,6 +1398,44 @@ pub(crate) fn resolve_comp_grad_map(
     Ok(ResolvedCompGradMap(out))
 }
 
+/// A resolved flow-binding-keyed gradient map: `(flow_slot, ResolvedDerivEntry)`
+/// pairs, sorted by `flow_slot` for deterministic summation order.
+#[derive(Debug, Clone, Default)]
+pub struct ResolvedFlowGradMap(pub Vec<(usize, ResolvedDerivEntry)>);
+
+/// Resolve a [`FlowGradMap`] (`binding_name → DerivEntry`) into a
+/// [`ResolvedFlowGradMap`], looking up each key in `ctx.obs_flow_index`.
+pub(crate) fn resolve_flow_grad_map(
+    grad: &FlowGradMap,
+    ctx: &ResolveCtx<'_>,
+) -> Result<ResolvedFlowGradMap, SimError> {
+    if grad.0.is_empty() {
+        return Ok(ResolvedFlowGradMap(Vec::new()));
+    }
+    let flow_index = ctx.obs_flow_index.ok_or_else(|| {
+        SimError::Validation(
+            "flow_grad map present on an observation stream without FlowBindings".into(),
+        )
+    })?;
+    let mut out = Vec::with_capacity(grad.0.len());
+    for (name, entry) in grad.iter() {
+        let slot = *flow_index.get(name.as_str()).ok_or_else(|| {
+            SimError::Validation(format!(
+                "flow_grad references unknown flow binding '{name}'"
+            ))
+        })?;
+        let resolved = match entry {
+            DerivEntry::Grad(e) => ResolvedDerivEntry::Grad(resolve_expr(e, ctx)?),
+            DerivEntry::Unsupported { code, .. } => {
+                ResolvedDerivEntry::Unsupported { code: *code }
+            }
+        };
+        out.push((slot, resolved));
+    }
+    out.sort_by_key(|(slot, _)| *slot);
+    Ok(ResolvedFlowGradMap(out))
+}
+
 /// Evaluate a compiler-emitted gradient map's `∂arg/∂θ` for model parameter
 /// index `model_idx`.
 ///
@@ -1426,32 +1504,39 @@ pub type ResolvedProjGrad = Option<ResolvedDerivEntry>;
 /// (Binomial/BetaBinomial) carries no gradient: it must be θ-independent.
 #[derive(Debug, Clone)]
 pub enum ResolvedLikelihood {
-    Poisson { rate: ResolvedExpr, rate_grad: ResolvedGradMap, rate_proj: ResolvedProjGrad },
+    Poisson {
+        rate: ResolvedExpr, rate_grad: ResolvedGradMap, rate_proj: ResolvedProjGrad, rate_flow: ResolvedFlowGradMap,
+    },
     NegBinomial {
-        mean: ResolvedExpr, mean_grad: ResolvedGradMap, mean_proj: ResolvedProjGrad,
-        dispersion: ResolvedExpr, dispersion_grad: ResolvedGradMap, dispersion_proj: ResolvedProjGrad,
+        mean: ResolvedExpr, mean_grad: ResolvedGradMap, mean_proj: ResolvedProjGrad, mean_flow: ResolvedFlowGradMap,
+        dispersion: ResolvedExpr, dispersion_grad: ResolvedGradMap, dispersion_proj: ResolvedProjGrad, dispersion_flow: ResolvedFlowGradMap,
     },
     Normal {
-        mean: ResolvedExpr, mean_grad: ResolvedGradMap, mean_proj: ResolvedProjGrad,
-        sd: ResolvedExpr, sd_grad: ResolvedGradMap, sd_proj: ResolvedProjGrad,
+        mean: ResolvedExpr, mean_grad: ResolvedGradMap, mean_proj: ResolvedProjGrad, mean_flow: ResolvedFlowGradMap,
+        sd: ResolvedExpr, sd_grad: ResolvedGradMap, sd_proj: ResolvedProjGrad, sd_flow: ResolvedFlowGradMap,
     },
-    Binomial { n: ResolvedExpr, p: ResolvedExpr, p_grad: ResolvedGradMap, p_proj: ResolvedProjGrad },
+    Binomial {
+        n: ResolvedExpr,
+        p: ResolvedExpr, p_grad: ResolvedGradMap, p_proj: ResolvedProjGrad, p_flow: ResolvedFlowGradMap,
+    },
     BetaBinomial {
         n: ResolvedExpr,
-        alpha: ResolvedExpr, alpha_grad: ResolvedGradMap, alpha_proj: ResolvedProjGrad,
-        beta: ResolvedExpr, beta_grad: ResolvedGradMap, beta_proj: ResolvedProjGrad,
+        alpha: ResolvedExpr, alpha_grad: ResolvedGradMap, alpha_proj: ResolvedProjGrad, alpha_flow: ResolvedFlowGradMap,
+        beta: ResolvedExpr, beta_grad: ResolvedGradMap, beta_proj: ResolvedProjGrad, beta_flow: ResolvedFlowGradMap,
     },
     Beta {
-        mean: ResolvedExpr, mean_grad: ResolvedGradMap, mean_proj: ResolvedProjGrad,
-        concentration: ResolvedExpr, concentration_grad: ResolvedGradMap, concentration_proj: ResolvedProjGrad,
+        mean: ResolvedExpr, mean_grad: ResolvedGradMap, mean_proj: ResolvedProjGrad, mean_flow: ResolvedFlowGradMap,
+        concentration: ResolvedExpr, concentration_grad: ResolvedGradMap, concentration_proj: ResolvedProjGrad, concentration_flow: ResolvedFlowGradMap,
     },
-    Bernoulli { p: ResolvedExpr, p_grad: ResolvedGradMap, p_proj: ResolvedProjGrad },
+    Bernoulli {
+        p: ResolvedExpr, p_grad: ResolvedGradMap, p_proj: ResolvedProjGrad, p_flow: ResolvedFlowGradMap,
+    },
     /// Zero-inflated NegBinomial. Differentiable in all three arguments, so it
-    /// carries the same `_grad`/`_proj` pairs as every other family.
+    /// carries the same `_grad`/`_proj`/`_flow` triples as every other family.
     ZeroInflatedNegBinomial {
-        mean: ResolvedExpr, mean_grad: ResolvedGradMap, mean_proj: ResolvedProjGrad,
-        dispersion: ResolvedExpr, dispersion_grad: ResolvedGradMap, dispersion_proj: ResolvedProjGrad,
-        pi: ResolvedExpr, pi_grad: ResolvedGradMap, pi_proj: ResolvedProjGrad,
+        mean: ResolvedExpr, mean_grad: ResolvedGradMap, mean_proj: ResolvedProjGrad, mean_flow: ResolvedFlowGradMap,
+        dispersion: ResolvedExpr, dispersion_grad: ResolvedGradMap, dispersion_proj: ResolvedProjGrad, dispersion_flow: ResolvedFlowGradMap,
+        pi: ResolvedExpr, pi_grad: ResolvedGradMap, pi_proj: ResolvedProjGrad, pi_flow: ResolvedFlowGradMap,
     },
 }
 
@@ -1502,62 +1587,76 @@ pub fn resolve_likelihood(
             rate: resolve_expr(&p.rate.expr, ctx)?,
             rate_grad: resolve_grad_map(&p.rate.grad, ctx)?,
             rate_proj: resolve_proj_grad(&p.rate.proj_grad, ctx)?,
+            rate_flow: resolve_flow_grad_map(&p.rate.flow_grad, ctx)?,
         }),
         Likelihood::NegBinomial(nb) => Ok(ResolvedLikelihood::NegBinomial {
             mean: resolve_expr(&nb.mean.expr, ctx)?,
             mean_grad: resolve_grad_map(&nb.mean.grad, ctx)?,
             mean_proj: resolve_proj_grad(&nb.mean.proj_grad, ctx)?,
+            mean_flow: resolve_flow_grad_map(&nb.mean.flow_grad, ctx)?,
             dispersion: resolve_expr(&nb.dispersion.expr, ctx)?,
             dispersion_grad: resolve_grad_map(&nb.dispersion.grad, ctx)?,
             dispersion_proj: resolve_proj_grad(&nb.dispersion.proj_grad, ctx)?,
+            dispersion_flow: resolve_flow_grad_map(&nb.dispersion.flow_grad, ctx)?,
         }),
         Likelihood::Normal(n) => Ok(ResolvedLikelihood::Normal {
             mean: resolve_expr(&n.mean.expr, ctx)?,
             mean_grad: resolve_grad_map(&n.mean.grad, ctx)?,
             mean_proj: resolve_proj_grad(&n.mean.proj_grad, ctx)?,
+            mean_flow: resolve_flow_grad_map(&n.mean.flow_grad, ctx)?,
             sd: resolve_expr(&n.sd.expr, ctx)?,
             sd_grad: resolve_grad_map(&n.sd.grad, ctx)?,
             sd_proj: resolve_proj_grad(&n.sd.proj_grad, ctx)?,
+            sd_flow: resolve_flow_grad_map(&n.sd.flow_grad, ctx)?,
         }),
         Likelihood::Binomial(b) => Ok(ResolvedLikelihood::Binomial {
             n: resolve_expr(&b.n, ctx)?,
             p: resolve_expr(&b.p.expr, ctx)?,
             p_grad: resolve_grad_map(&b.p.grad, ctx)?,
             p_proj: resolve_proj_grad(&b.p.proj_grad, ctx)?,
+            p_flow: resolve_flow_grad_map(&b.p.flow_grad, ctx)?,
         }),
         Likelihood::BetaBinomial(bb) => Ok(ResolvedLikelihood::BetaBinomial {
             n: resolve_expr(&bb.n, ctx)?,
             alpha: resolve_expr(&bb.alpha.expr, ctx)?,
             alpha_grad: resolve_grad_map(&bb.alpha.grad, ctx)?,
             alpha_proj: resolve_proj_grad(&bb.alpha.proj_grad, ctx)?,
+            alpha_flow: resolve_flow_grad_map(&bb.alpha.flow_grad, ctx)?,
             beta: resolve_expr(&bb.beta.expr, ctx)?,
             beta_grad: resolve_grad_map(&bb.beta.grad, ctx)?,
             beta_proj: resolve_proj_grad(&bb.beta.proj_grad, ctx)?,
+            beta_flow: resolve_flow_grad_map(&bb.beta.flow_grad, ctx)?,
         }),
         Likelihood::Beta(b) => Ok(ResolvedLikelihood::Beta {
             mean: resolve_expr(&b.mean.expr, ctx)?,
             mean_grad: resolve_grad_map(&b.mean.grad, ctx)?,
             mean_proj: resolve_proj_grad(&b.mean.proj_grad, ctx)?,
+            mean_flow: resolve_flow_grad_map(&b.mean.flow_grad, ctx)?,
             concentration: resolve_expr(&b.concentration.expr, ctx)?,
             concentration_grad: resolve_grad_map(&b.concentration.grad, ctx)?,
             concentration_proj: resolve_proj_grad(&b.concentration.proj_grad, ctx)?,
+            concentration_flow: resolve_flow_grad_map(&b.concentration.flow_grad, ctx)?,
         }),
         Likelihood::Bernoulli(b) => Ok(ResolvedLikelihood::Bernoulli {
             p: resolve_expr(&b.p.expr, ctx)?,
             p_grad: resolve_grad_map(&b.p.grad, ctx)?,
             p_proj: resolve_proj_grad(&b.p.proj_grad, ctx)?,
+            p_flow: resolve_flow_grad_map(&b.p.flow_grad, ctx)?,
         }),
         Likelihood::ZeroInflatedNegBinomial(zi) => {
             Ok(ResolvedLikelihood::ZeroInflatedNegBinomial {
                 mean: resolve_expr(&zi.mean.expr, ctx)?,
                 mean_grad: resolve_grad_map(&zi.mean.grad, ctx)?,
                 mean_proj: resolve_proj_grad(&zi.mean.proj_grad, ctx)?,
+                mean_flow: resolve_flow_grad_map(&zi.mean.flow_grad, ctx)?,
                 dispersion: resolve_expr(&zi.dispersion.expr, ctx)?,
                 dispersion_grad: resolve_grad_map(&zi.dispersion.grad, ctx)?,
                 dispersion_proj: resolve_proj_grad(&zi.dispersion.proj_grad, ctx)?,
+                dispersion_flow: resolve_flow_grad_map(&zi.dispersion.flow_grad, ctx)?,
                 pi: resolve_expr(&zi.pi.expr, ctx)?,
                 pi_grad: resolve_grad_map(&zi.pi.grad, ctx)?,
                 pi_proj: resolve_proj_grad(&zi.pi.proj_grad, ctx)?,
+                pi_flow: resolve_flow_grad_map(&zi.pi.flow_grad, ctx)?,
             })
         }
     }

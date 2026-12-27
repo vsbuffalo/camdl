@@ -667,11 +667,13 @@ fn obs_files(
     for (obs_ir, plan) in model.observations.iter().zip(&plans) {
         let sampler = sim::inference::obs_model::compile_obs_try_sample_pf(obs_ir, compiled.clone(), &params).map_err(|e| e.to_string())?;
         let rows = plan.scored();
-        let projected = crate::project_coverages(traj, obs_ir, model, &rows, eval)?;
+        let proj_rows = crate::project_stream_rows(traj, obs_ir, model, &rows, eval)?;
         let mut draws = Vec::with_capacity(rows.len());
         for (ti, &(at, _)) in rows.iter().enumerate() {
             let snap = crate::snap_at(traj, at);
-            let y = sampler(projected[ti], at, &snap.int_state.counts, &[], &mut obs_rng).map_err(|undef| {
+            let proj_val = proj_rows.projected_at(ti);
+            let obs_flows = proj_rows.obs_flows_at(ti);
+            let y = sampler(proj_val, obs_flows, at, &snap.int_state.counts, &[], &mut obs_rng).map_err(|undef| {
                 format!(
                     "simulated observation draw for stream '{}' at t = {} is undefined ({undef}) — \
                      for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \

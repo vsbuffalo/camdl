@@ -706,6 +706,12 @@ type covers = {
         weekly_cases  ~ neg_binomial(mean = rho * projected, r = 10)
       }
     ]} *)
+type obs_flow_let = {
+  ofl_name    : string;
+  ofl_indices : index_binding list;
+  ofl_body    : declared_expr;
+}
+
 type observation_decl = {
   ob_name          : string;
   ob_indices       : index_binding list;
@@ -713,8 +719,10 @@ type observation_decl = {
       (** [from label]: the key the data file is supplied under; [None]
           means the stream's name. *)
   ob_columns       : obs_column list;
+  ob_flow_lets     : obs_flow_let list;
+      (** Stream-local accumulated flow bindings ([let adults = incidence(...)]). *)
   ob_measurement   : measurement;
-  ob_projection    : projection;
+  ob_projection    : projection option;
   ob_emit_schedule : schedule_core option;
       (** When [simulate --obs] writes synthetic rows. A fit never reads
           it. *)
@@ -1671,19 +1679,32 @@ let schedule_core_of_json j =
   | t, _ -> fail "schedule: unknown variant '%s'" t
 
 let observation_to_json o =
-  obj
+    let flow_lets_field =
+      if o.ob_flow_lets = [] then []
+      else
+        [ ("flow_lets",
+           list
+             (fun fl ->
+               obj
+                 [ ("name", str fl.ofl_name);
+                   ("indices", bindings fl.ofl_indices);
+                   ("body", dx fl.ofl_body) ])
+             o.ob_flow_lets) ]
+    in
+    obj (
     [ ("name", str o.ob_name); ("indices", bindings o.ob_indices);
       ("source", opt str o.ob_source);
       ("columns",
        list
          (fun c ->
            obj [ ("name", str c.oc_name); ("role", column_role_to_json c.oc_role) ])
-         o.ob_columns);
-      ("measurement",
+         o.ob_columns) ]
+    @ flow_lets_field
+    @ [ ("measurement",
        obj
          [ ("scored", str o.ob_measurement.ms_scored);
            ("likelihood", distribution_to_json o.ob_measurement.ms_likelihood) ]);
-      ("projection", projection_to_json o.ob_projection);
+      ("projection", opt projection_to_json o.ob_projection);
       ("emit_schedule", opt schedule_core_to_json o.ob_emit_schedule);
       ("covers",
        opt
@@ -1693,38 +1714,61 @@ let observation_to_json o =
                ("span", opt dx c.cv_span) ])
          o.ob_covers);
       ("expands_to", opt strs o.ob_expands_to);
-      ("source_text", source_text_to_json o.ob_text) ]
+      ("source_text", source_text_to_json o.ob_text) ])
 
 let observation_of_json j =
-  let g =
-    record "observation"
-      [ "name"; "indices"; "source"; "columns"; "measurement"; "projection";
-        "emit_schedule"; "covers"; "expands_to"; "source_text" ]
-      j
-  in
-  { ob_name = as_str (g "name"); ob_indices = of_bindings (g "indices");
-    ob_source = of_opt as_str (g "source");
-    ob_columns =
-      of_list
-        (fun j ->
-          let g = record "column" [ "name"; "role" ] j in
-          { oc_name = as_str (g "name"); oc_role = column_role_of_json (g "role") })
-        (g "columns");
-    ob_measurement =
-      (let g = record "measurement" [ "scored"; "likelihood" ] (g "measurement") in
-       { ms_scored = as_str (g "scored");
-         ms_likelihood = distribution_of_json (g "likelihood") });
-    ob_projection = projection_of_json (g "projection");
-    ob_emit_schedule = of_opt schedule_core_of_json (g "emit_schedule");
-    ob_covers =
-      of_opt
-        (fun j ->
-          let g = record "covers" [ "form"; "column"; "span" ] j in
-          { cv_form = as_str (g "form"); cv_column = as_str (g "column");
-            cv_span = of_opt xd (g "span") })
-        (g "covers");
-    ob_expands_to = of_opt of_strs (g "expands_to");
-    ob_text = source_text_of_json (g "source_text") }
+  match j with
+  | `Assoc kvs ->
+    let allowed =
+      [ "name"; "indices"; "source"; "columns"; "flow_lets"; "measurement";
+        "projection"; "emit_schedule"; "covers"; "expands_to"; "source_text" ]
+    in
+    List.iter
+      (fun (k, _) ->
+        if not (List.mem k allowed) then fail "observation: unknown field '%s'" k)
+      kvs;
+    let g k =
+      match List.assoc_opt k kvs with
+      | Some v -> v
+      | None -> fail "observation: missing field '%s'" k
+    in
+    let ob_flow_lets =
+      match List.assoc_opt "flow_lets" kvs with
+      | None | Some `Null -> []
+      | Some v ->
+        of_list
+          (fun flj ->
+            let fg = record "flow_let" [ "name"; "indices"; "body" ] flj in
+            { ofl_name = as_str (fg "name");
+              ofl_indices = of_bindings (fg "indices");
+              ofl_body = xd (fg "body") })
+          v
+    in
+    { ob_name = as_str (g "name"); ob_indices = of_bindings (g "indices");
+      ob_source = of_opt as_str (g "source");
+      ob_columns =
+        of_list
+          (fun j ->
+            let g = record "column" [ "name"; "role" ] j in
+            { oc_name = as_str (g "name"); oc_role = column_role_of_json (g "role") })
+          (g "columns");
+      ob_flow_lets;
+      ob_measurement =
+        (let g = record "measurement" [ "scored"; "likelihood" ] (g "measurement") in
+         { ms_scored = as_str (g "scored");
+           ms_likelihood = distribution_of_json (g "likelihood") });
+      ob_projection = of_opt projection_of_json (g "projection");
+      ob_emit_schedule = of_opt schedule_core_of_json (g "emit_schedule");
+      ob_covers =
+        of_opt
+          (fun j ->
+            let g = record "covers" [ "form"; "column"; "span" ] j in
+            { cv_form = as_str (g "form"); cv_column = as_str (g "column");
+              cv_span = of_opt xd (g "span") })
+          (g "covers");
+      ob_expands_to = of_opt of_strs (g "expands_to");
+      ob_text = source_text_of_json (g "source_text") }
+  | _ -> fail "observation: expected an object, got %s" (Yojson.Safe.to_string j)
 
 let action_to_json = function
   | AcTransfer a -> variant "transfer" [ ("args", args a) ]

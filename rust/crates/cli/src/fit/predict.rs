@@ -1468,14 +1468,10 @@ impl crate::engine::RunSink for PredictiveSink {
             // Each row is projected over the period the LIKELIHOOD scored it
             // over — the stream's declared coverage — so the first bin opens
             // where the likelihood's did, not at the model origin (gh#702).
-            let projected = crate::project_coverages(
+            let proj_rows = crate::project_stream_rows(
                 &cell.traj, obs_ir, model, &self.leaf_coverages[si], self.compiled.eval,
             )?;
             let leaf_aux = &self.leaf_aux[si];
-            // Where each row is scored: its period's stop, or the instant it
-            // reads. The state and the time its likelihood arguments are
-            // evaluated at are read there, as the fit scores it, never at the
-            // row's label (a `starting_on` row labelled 21 is scored at 28).
             let scored_at: Vec<f64> = self.leaf_coverages[si].iter()
                 .map(|&(t, cov)| match cov {
                     score::trace::Coverage::Interval { stop, .. } => stop,
@@ -1483,8 +1479,6 @@ impl crate::engine::RunSink for PredictiveSink {
                     | score::trace::Coverage::Unrecorded => t,
                 })
                 .collect();
-            // The density of a scored row's value, by the likelihood the
-            // sampler draws from, at the same state and parameters.
             let density = match &self.outcomes {
                 Some(o) if o.observed[si].iter().any(Option::is_some) => Some(
                     sim::inference::obs_model::compile_obs_loglik_pf(obs_ir, self.compiled.clone(), &params)
@@ -1496,11 +1490,10 @@ impl crate::engine::RunSink for PredictiveSink {
             let mut stream_means: Vec<f64> = Vec::with_capacity(times.len());
             for (ti, &at) in scored_at.iter().enumerate() {
                 let snap = crate::snap_at(&cell.traj, at);
-                // Carry the OBSERVED aux (survey denominator) at this obs time
-                // into the draw; `&[]` when the leaf has no aux (aligned 1:1 with
-                // `times`, so a wrong index is impossible).
                 let aux: &[(String, f64)] = leaf_aux.get(ti).map(|v| v.as_slice()).unwrap_or(&[]);
-                let y = sampler(projected[ti], at, &snap.int_state.counts, aux, &mut obs_rng)
+                let proj_val = proj_rows.projected_at(ti);
+                let obs_flows = proj_rows.obs_flows_at(ti);
+                let y = sampler(proj_val, obs_flows, at, &snap.int_state.counts, aux, &mut obs_rng)
                     .map_err(|undef| format!(
                         "free-forward predictive draw for stream '{}' at t = {} is undefined ({undef}) — \
                          for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
@@ -1508,10 +1501,10 @@ impl crate::engine::RunSink for PredictiveSink {
                         obs_ir.name, times[ti]
                     ))?;
                 stream_vals.push(y);
-                stream_means.push(meaner(projected[ti], at, &snap.int_state.counts, aux));
+                stream_means.push(meaner(proj_val, obs_flows, at, &snap.int_state.counts, aux));
                 if let (Some(density), Some(o)) = (&density, &self.outcomes) {
                     if let Some((y_obs, y_aux)) = &o.observed[si][ti] {
-                        leaf_ll[si].push((ti, density(*y_obs, projected[ti], at, &snap.int_state.counts, y_aux)));
+                        leaf_ll[si].push((ti, density(*y_obs, proj_val, obs_flows, at, &snap.int_state.counts, y_aux)));
                     }
                 }
             }

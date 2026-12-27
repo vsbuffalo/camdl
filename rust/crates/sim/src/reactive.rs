@@ -12,8 +12,10 @@
 //! refuses a reactive model through `Capabilities::REACTIVE_INTERVENTIONS`.
 
 use crate::compiled_model::CompiledModel;
-use crate::inference::multi_stream_obs::{eval_stream_projection, StreamProjection};
-use crate::inference::obs_model::{resolve_likelihood_from_model, sample_obs_resolved};
+use crate::inference::multi_stream_obs::{
+    eval_stream_projection, eval_stream_projection_with_flows, StreamProjection,
+};
+use crate::inference::obs_model::{resolve_likelihood_from_model, sample_obs_resolved_with_flows};
 use crate::resolved_expr::ResolvedLikelihood;
 use crate::rng::StatefulRng;
 use crate::state::{IntState, RealState};
@@ -173,7 +175,7 @@ impl ReactiveObs {
                 })?;
             let projection = StreamProjection::from_ir(&obs.projection, compiled, name)?;
             let kind = obs.projection.temporal_kind();
-            let resolved = resolve_likelihood_from_model(&obs.likelihood, compiled, name)
+            let resolved = resolve_likelihood_from_model(&obs.likelihood, &obs.projection, compiled, name)
                 .map_err(|e| {
                     format!("reactive trigger stream '{name}': likelihood resolution failed: {e:?}")
                 })?;
@@ -255,11 +257,15 @@ impl ReactiveObs {
         t: f64,
         rng: &mut StatefulRng,
     ) -> f64 {
-        let projected = self.projected(idx, &int_s.counts, real_s, params, compiled, t);
-        sample_obs_resolved(
-            &self.streams[idx].resolved,
+        let s = &self.streams[idx];
+        let (projected, obs_flows) = eval_stream_projection_with_flows(
+            &s.projection, &s.interval_flows, &int_s.counts, params, compiled, real_s, t,
+        );
+        sample_obs_resolved_with_flows(
+            &s.resolved,
             t,
             projected,
+            obs_flows.as_deref(),
             &[],
             params,
             compiled,
@@ -724,6 +730,7 @@ mod tests {
                     rate: crate::resolved_expr::ResolvedExpr::Const(1.0),
                     rate_grad: Vec::new(),
                     rate_proj: None,
+                    rate_flow: Default::default(),
                 },
                 interval_flows: vec![0],
                 emit_times: vec![7.0, 14.0],
@@ -751,6 +758,7 @@ mod tests {
                     rate: crate::resolved_expr::ResolvedExpr::Const(1.0),
                     rate_grad: Vec::new(),
                     rate_proj: None,
+                    rate_flow: Default::default(),
                 },
                 interval_flows: vec![0],
                 emit_times: vec![7.0],

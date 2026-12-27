@@ -746,9 +746,8 @@ fn fit_checkpoint(
         if p.start() >= plan.origin() - TIME_TIE_EPS {
             continue;
         }
-        let of_stream = |slot: &str| slot == t.stream
-            || slot.strip_prefix(t.stream.as_str()).is_some_and(|r| r == "_numerator" || r == "_denominator");
-        if let Some(bin) = state.bins.iter().find(|b| of_stream(&b.slot) && (b.opened_at - p.start()).abs() > TIME_TIE_EPS) {
+        let owned_slots = obs_model.stream_slot_names(&t.stream);
+        if let Some(bin) = state.bins.iter().find(|b| owned_slots.contains(&b.slot) && (b.opened_at - p.start()).abs() > TIME_TIE_EPS) {
             return Err(format!(
                 "the target of '{}' beginning at t = {} began before the origin t = {}, and the state the fit \
                  stored for {} holds that stream's flow since t = {}; a forecast from the fit's states reads such \

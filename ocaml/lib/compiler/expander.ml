@@ -434,6 +434,14 @@ type context = {
           stream declares. A name among them resolves to a per-row data
           reference ({!Ir.ObsColumnRef}), as [tested] in
           [binomial(n = tested, ...)]; elsewhere the list is empty. *)
+  mutable obs_flow_bindings : string list;
+      (** While an observation stream's [projected] or likelihood is resolved,
+          the concrete names of its stream-local accumulated flow bindings.
+          Elsewhere the list is empty. *)
+  mutable obs_indexed_flow_bindings : (string * string list) list;
+      (** While an observation stream's [projected] or likelihood is resolved,
+          the base names of its indexed stream-local flow bindings paired with
+          their declared dimension names in declared order. *)
   mutable table_index    : (string, Ir.expr array * string list) Hashtbl.t;
       (** Each compile-time scalar table, as its cells (row-major) and its
           dimensions, filled by [build_table_index] before transitions are
@@ -577,6 +585,8 @@ let empty_context ?(source_dir = "") ?(filename = "<input>") () = {
   table_unit_dims      = [];
   typed_let_seen       = Hashtbl.create 16;
   obs_aux_cols         = [];
+  obs_flow_bindings    = [];
+  obs_indexed_flow_bindings = [];
   table_index          = Hashtbl.create 16;
   list_table_index     = Hashtbl.create 16;
   external_table_map   = Hashtbl.create 16;
@@ -2488,6 +2498,8 @@ let apply_via_rewrite ctx (rw : expr -> expr) : unit =
   ctx.balance_decl <- Option.map (fun (bd : balance_decl) ->
     { bd with bexpr = rw bd.bexpr }) ctx.balance_decl;
   ctx.obs_decls <- List.map (fun (od : obs_decl) ->
+    let oflow_lets = List.map (fun (fl : obs_flow_let) ->
+      { fl with ofl_body = rw fl.ofl_body }) od.oflow_lets in
     let oprojection = match od.oprojection with
       | Some (ProjDerived e) -> Some (ProjDerived (rw e))
       | other -> other
@@ -2495,7 +2507,7 @@ let apply_via_rewrite ctx (rw : expr -> expr) : unit =
     let omeasurement = Option.map (fun (om : obs_measurement) ->
       { om with om_lik = map_likelihood_kwargs rw om.om_lik }) od.omeasurement
     in
-    { od with oprojection; omeasurement }
+    { od with oflow_lets; oprojection; omeasurement }
   ) ctx.obs_decls;
   ctx.quantity_decls <- List.map (fun (qd : quantity_decl) ->
     { qd with qd_body = rw qd.qd_body }) ctx.quantity_decls;
@@ -5224,6 +5236,11 @@ type name_class =
   | Name_obs_column
       (** A value column of the observation stream whose likelihood is being
           resolved, read per row: [tested] in [binomial(n = tested, ...)]. *)
+  | Name_obs_flow
+      (** A concrete stream-local accumulated flow binding of the observation
+          stream being resolved: [adults] in [let adults = incidence(...)]. *)
+  | Name_obs_flow_indexed_bare of string list
+      (** An indexed stream-local flow binding referenced without its indices. *)
   | Name_compartment_cell
       (** A fully-expanded compartment written literally, e.g. [S_child]. *)
   | Name_compartment
@@ -5279,11 +5296,18 @@ type name_class =
 
     Emits no diagnostic and builds no IR. Its one effect is the memo inside
     [let_is_hoistable]. *)
-let classify_name ctx ~(obs_aux_cols : string list) ~(suppress_hoist : bool)
+let classify_name ctx ~(obs_aux_cols : string list)
+    ?(obs_flow_bindings : string list = [])
+    ?(obs_indexed_flow_bindings : (string * string list) list = [])
+    ~(suppress_hoist : bool)
     (name : string) : name_class =
   if List.mem name obs_aux_cols then Name_obs_column
+  else if List.mem name obs_flow_bindings then Name_obs_flow
+  else match List.assoc_opt name obs_indexed_flow_bindings with
+  | Some dims -> Name_obs_flow_indexed_bare dims
+  | None ->
   (* 1. Compartment: an expanded cell, a base name, or a derived compartment. *)
-  else if Hashtbl.mem ctx.expanded_comp_tbl name then Name_compartment_cell
+  if Hashtbl.mem ctx.expanded_comp_tbl name then Name_compartment_cell
   else if Hashtbl.mem ctx.comp_tbl name then Name_compartment
   else if Hashtbl.mem ctx.derived_tbl name then
     if Hashtbl.mem ctx.cyclic_lets name then Name_derived_cyclic
@@ -5318,6 +5342,8 @@ let classify_name ctx ~(obs_aux_cols : string list) ~(suppress_hoist : bool)
 (** What the head of an indexed reference [name[...]] resolves to, in
     precedence order. *)
 type indexed_name_class =
+  | Indexed_obs_flow of string list
+      (** An indexed stream-local flow binding with its declared dimensions. *)
   | Indexed_table of table_decl
       (** A table declaration (scalar with axes, or a list table — the latter
           is refused in ordinary expressions with E385). *)
@@ -5342,6 +5368,9 @@ type indexed_name_class =
 (** Classify the head of an indexed reference. [base_name] is the head after
     any binder substitution. Emits no diagnostic and builds no IR. *)
 let classify_indexed_name ctx (base_name : string) : indexed_name_class =
+  match List.assoc_opt base_name ctx.obs_indexed_flow_bindings with
+  | Some dims -> Indexed_obs_flow dims
+  | None ->
   match find_table_decl ctx base_name with
   | Some td when td.taxes <> [] || td.tcell = TCellList -> Indexed_table td
   | _ ->
@@ -5726,6 +5755,22 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
       match List.assoc_opt name env with Some n -> n | None -> name
     in
     match classify_indexed_name ctx base_name with
+    (* 0. Stream-local indexed flow binding → Ir.ObsFlowRef "<base>_<vals>". *)
+    | Indexed_obs_flow dims ->
+      if not (check_index_arity ctx ~loc:idx_loc ~axes:dims ~kind:"flow binding"
+                ~name:base_name ~declared:(List.length dims)
+                ~provided:(List.length items) ())
+      then Ir.Const 0.0
+      else
+        let items = resolve_index_order ctx ~loc:idx_loc
+                      ~what:(Printf.sprintf "flow binding '%s'" base_name)
+                      ~dims items in
+        let idx_vals = List.map (index_item_to_str env) items in
+        let concrete = String.concat "_" (base_name :: idx_vals) in
+        if List.mem concrete ctx.obs_flow_bindings then
+          Ir.ObsFlowRef concrete
+        else
+          resolve_ident_name ctx concrete ~loc:idx_loc
     (* 1. Table → TableLookup with a single flattened linear index.
        For a table of dims [d1; d2; ...] with sizes [n1; n2; ...], the
        linear index is: i1*n2*n3*... + i2*n3*... + ... + iN.
@@ -6431,6 +6476,8 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
 
 and resolve_ident_name ctx name ~loc =
   match classify_name ctx ~obs_aux_cols:ctx.obs_aux_cols
+          ~obs_flow_bindings:ctx.obs_flow_bindings
+          ~obs_indexed_flow_bindings:ctx.obs_indexed_flow_bindings
           ~suppress_hoist:ctx.suppress_hoist name with
   (* Per-observation aux data column (§3): inside a likelihood, a declared
      value-column name (other than the scored outcome) is a reference to that
@@ -6458,6 +6505,11 @@ and resolve_ident_name ctx name ~loc =
                the likelihood reference is unambiguous"
         ();
     Ir.ObsColumnRef name
+  | Name_obs_flow -> Ir.ObsFlowRef name
+  | Name_obs_flow_indexed_bare axes ->
+    ignore (check_index_arity ctx ~loc ~axes ~kind:"flow binding" ~name
+              ~declared:(List.length axes) ~provided:0 ());
+    Ir.Const 0.0
   | Name_compartment_cell -> Ir.Pop name
   | Name_compartment ->
     let expansions = expand_compartment_name ctx name in
@@ -7427,7 +7479,7 @@ let first_state_in_ir ctx (e : Ir.expr) : string option =
       List.find_map (go visiting) es
     | Ir.UncheckedDim { inner; _ } -> go visiting inner
     | Ir.Const _ | Ir.Param _ | Ir.ConstRef _ | Ir.Time | Ir.Dt | Ir.TimeFunc _
-    | Ir.BindingRef _ | Ir.PerEvalRef _ | Ir.Projected | Ir.ObsColumnRef _
+    | Ir.BindingRef _ | Ir.PerEvalRef _ | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsFlowRef _
     | Ir.ObsAnchor _ | Ir.ForcingBasis _ | Ir.UnitLiteral _ -> None
   in
   go [] e
@@ -7451,6 +7503,7 @@ let first_disallowed_joint_dep ctx (e : Ir.expr) : string option =
     | Ir.TimeFunc tf -> Some (Printf.sprintf "forcing '%s'" tf)
     | Ir.ForcingBasis { forcing; _ } -> Some (Printf.sprintf "forcing '%s'" forcing)
     | Ir.ObsColumnRef col -> Some (Printf.sprintf "observation column '%s'" col)
+    | Ir.ObsFlowRef f -> Some (Printf.sprintf "observation flow binding '%s'" f)
     | Ir.ObsAnchor _ -> Some "observation anchor"
     | Ir.Projected -> Some "`projected`"
     | Ir.BindingRef b when not (List.mem b visiting) ->
@@ -8199,7 +8252,7 @@ let analyze_affine_in_state ctx (e : Ir.expr) : (affine_form, string) result =
     | Ir.UnitLiteral { value; _ } -> Ok { af_coeffs = []; af_const = Some value }
     | Ir.ConstRef c -> Ok { af_coeffs = []; af_const = Hashtbl.find_opt const_tbl c }
     | Ir.Param _ | Ir.Time | Ir.Dt | Ir.TimeFunc _ | Ir.ObsAnchor _
-    | Ir.Projected | Ir.ObsColumnRef _ ->
+    | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsFlowRef _ ->
       Ok { af_coeffs = []; af_const = None }
     | Ir.ForcingBasis _ ->
       Ok { af_coeffs = []; af_const = None }
@@ -10176,7 +10229,7 @@ let classify_and_resolve_prior_spec ?(loc = Diagnostics.no_loc) ?(bounds = None)
       | Ir.Pop _ | Ir.PopSum _ | Ir.BindingRef _ -> refuse_runtime "the model state"
       | Ir.TimeFunc _ | Ir.ForcingBasis _ -> refuse_runtime "a forcing"
       | Ir.TableLookup _ -> refuse_runtime "a table"
-      | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsAnchor _ ->
+      | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsFlowRef _ | Ir.ObsAnchor _ ->
         refuse_runtime "an observation"
       | Ir.PerEvalRef _ -> failwith "PerEvalRef before LICM (gh#272 compiler invariant)"
     in
@@ -10992,7 +11045,7 @@ let init_law_spec ctx ~(comp : string) ~(is_real : bool) ~(loc : Diagnostics.loc
         ();
       None
   in
-  let diff e : Ir.diffable = { Ir.expr = e; Ir.grad = []; Ir.proj_grad = None } in
+  let diff e : Ir.diffable = { Ir.expr = e; Ir.grad = []; Ir.proj_grad = None; Ir.flow_grad = [] } in
   (* `CompartmentKind` selects the admissible set. A continuous law seeds no
      count and a count law seeds no reservoir, so the pair is refused here
      rather than made representable in the IR. *)
@@ -11417,6 +11470,7 @@ let resolve_comp_name ctx env e =
       | Ir.Dt         -> "the integrator step `dt`"
       | Ir.Projected  -> "a projected value"
       | Ir.ObsColumnRef c -> Printf.sprintf "an observation data column ('%s')" c
+      | Ir.ObsFlowRef f -> Printf.sprintf "an observation flow binding ('%s')" f
       | Ir.Pop _      -> "a compartment" (* unreachable by pattern *)
       | Ir.UncheckedDim _ -> "a dimensional-escape expression"
       | Ir.Reduce _   -> "a sum (reduce)"
@@ -12776,7 +12830,7 @@ let lag_sign ctx ~(parameters : Ir.parameter list)
       if nonneg a && nonneg b then Lag_nonneg
       else Lag_unsigned (doubt_of [a; b])
     | Ir.UncheckedDim { inner; _ } -> go inner
-    | Ir.PerEvalRef _ | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsAnchor _
+    | Ir.PerEvalRef _ | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsFlowRef _ | Ir.ObsAnchor _
     | Ir.ForcingBasis _ ->
       Lag_unsigned (Doubt_form "has a form whose sign is not analysed")
   in
@@ -14500,7 +14554,7 @@ let ir_cells ctx (e : Ir.expr) : string list =
     | Ir.UncheckedDim { inner; _ } -> go visiting acc inner
     | Ir.UnitLiteral _ -> acc
     | Ir.Const _ | Ir.Param _ | Ir.ConstRef _ | Ir.Time | Ir.Dt | Ir.TimeFunc _
-    | Ir.BindingRef _ | Ir.PerEvalRef _ | Ir.Projected | Ir.ObsColumnRef _
+    | Ir.BindingRef _ | Ir.PerEvalRef _ | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsFlowRef _
     | Ir.ObsAnchor _ | Ir.ForcingBasis _ -> acc
   in
   let seen = Hashtbl.create 8 in
@@ -14737,7 +14791,7 @@ let check_observation_surface ctx =
    stream's `covers` must agree with them. *)
 let projection_accumulates (p : Ir.projection) =
   match p with
-  | Ir.CumulativeFlow _ | Ir.CumulativeFlowSum _ | Ir.FlowRatio _ -> true
+  | Ir.CumulativeFlow _ | Ir.CumulativeFlowSum _ | Ir.FlowRatio _ | Ir.FlowBindings _ -> true
   | Ir.CurrentPop _ | Ir.CurrentPopSum _ | Ir.DerivedExpr _ -> false
 
 (* Lower `covers = <form>(<time column>[, <span>])`, or a `window_start` /
@@ -14922,9 +14976,11 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
     in
     (* `emit_schedule` is optional (§2.5): simulate-only, ignored in fit. *)
     let sched_v = od.oschedule in
-    let proj_v = match od.oprojection with
-      | Some p -> p
-      | None -> missing_field "projection"; ProjIncidence (od.oname, [])
+    let has_flow_lets = od.oflow_lets <> [] in
+    let proj_opt = match od.oprojection with
+      | Some p -> Some p
+      | None when has_flow_lets -> None
+      | None -> missing_field "projection"; Some (ProjIncidence (od.oname, []))
     in
     let meas_v = match od.omeasurement with
       | Some m -> m
@@ -15054,7 +15110,59 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
                 "index the stream header, e.g. `%s[p in %s] { ... }`, or remove the column"
                 od.oname d) ()
         ) dim_cols
-      end
+      end;
+      (* Stream-local flow bindings (`let x = incidence(...)`) must not shadow
+         reserved names, stream columns, stream index binders, or global model
+         declarations. Checked once per stream declaration. *)
+      let header_vars = List.filter_map (function
+        | IBind (v, _) | IConsec (v, _, _) -> Some v
+        | IComp _ | IStages _ -> None) od.oindices in
+      List.iter (fun (fl : obs_flow_let) ->
+        let fl_loc = diag_loc_of_ast_ctx ctx fl.ofl_loc in
+        let n = fl.ofl_name in
+        if n = "projected" || n = "t" || n = "dt" || n = "pi" || n = "e" || n = "origin" then
+          Diagnostics.error ctx.diags ~code:"E283" ~loc:fl_loc
+            ~message:(Printf.sprintf
+              "observation '%s': flow binding '%s' shadows reserved name '%s'"
+              od.oname n n)
+            ~hint:"choose a different name for the stream-local flow binding" ()
+        else if List.exists (fun c -> c.oc_name = n) columns_v then
+          Diagnostics.error ctx.diags ~code:"E279" ~loc:fl_loc
+            ~message:(Printf.sprintf
+              "observation '%s': flow binding '%s' collides with declared \
+               observation column '%s'" od.oname n n)
+            ~hint:"rename the flow binding so it does not collide with a column \
+                   in `columns { }`" ()
+        else if List.mem n header_vars then
+          Diagnostics.error ctx.diags ~code:"E283" ~loc:fl_loc
+            ~message:(Printf.sprintf
+              "observation '%s': flow binding '%s' shadows stream index binder '%s'"
+              od.oname n n)
+            ~hint:"rename the flow binding or the stream index binder" ()
+        else match declared_global_kind ctx n with
+        | Some kind ->
+          Diagnostics.error ctx.diags ~code:"E283" ~loc:fl_loc
+            ~message:(Printf.sprintf
+              "observation '%s': flow binding '%s' shadows the declared %s '%s'"
+              od.oname n kind n)
+            ~hint:"rename the stream-local flow binding so it does not shadow \
+                   a model declaration" ()
+        | None ->
+          if List.exists (fun tr -> tr.trname = n) ctx.transitions then
+            Diagnostics.error ctx.diags ~code:"E283" ~loc:fl_loc
+              ~message:(Printf.sprintf
+                "observation '%s': flow binding '%s' shadows the declared \
+                 transition '%s'" od.oname n n)
+              ~hint:"rename the stream-local flow binding so it does not shadow \
+                     a transition name" ()
+          else if Hashtbl.mem ctx.noise_tbl n then
+            Diagnostics.error ctx.diags ~code:"E283" ~loc:fl_loc
+              ~message:(Printf.sprintf
+                "observation '%s': flow binding '%s' shadows the declared \
+                 noise driver '%s'" od.oname n n)
+              ~hint:"rename the stream-local flow binding so it does not shadow \
+                     a noise driver" ()
+      ) od.oflow_lets
     in
     let combos = cartesian_product ~loc:od_loc od.oindices ctx in
     (* If no indices, combos = [[]] — one iteration with empty env *)
@@ -15363,11 +15471,13 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
        above accepts, including a bare `incidence(tr)`, which
        [explicit_incidence_sum]'s top dispatch leaves to the `EFuncCall` arm
        because on its own it lowers to `CumulativeFlow` rather than a sum. *)
-    let flow_side e =
+    let flow_side_in local_env e =
       match e with
-      | ESum _ | ESumStages _ | EBinOp (Add, _, _) | EFuncCall ("incidence", _) -> flow_terms e env
+      | ESum _ | ESumStages _ | EBinOp (Add, _, _) | EFuncCall ("incidence", _) ->
+        flow_terms e local_env
       | _ -> None
     in
+    let flow_side e = flow_side_in env e in
     (* Does this expression mention `incidence` anywhere? Used to tell a
        near-miss apart from an ordinary state expression: `incidence` is not a
        declared function, so anything mentioning it that [explicit_incidence_sum]
@@ -15407,12 +15517,15 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
            weight a term, subtract one, mix a flow with a state read, divide \
            by a constant or a state, or divide twice"
           od.oname)
-        ~hint:"put a per-stream coefficient in the likelihood instead \
-               (`cases ~ poisson(rate = rho * projected)`); index a stratified \
-               family (`incidence(tr[p])`) or sum it explicitly; for the \
-               fraction of the window's events pair the ratio with `binomial`, \
-               `beta_binomial` or `beta`; a per-stratum weight inside the \
-               projection is not yet supported"
+        ~hint:"bind each accumulated flow with a stream-local `let` and combine \
+               them in `projected` or the likelihood — e.g.:\n\
+              \      let a = incidence(tr_a)\n\
+              \      let b = incidence(tr_b)\n\
+              \      projected = (a + tau * p0) / (a + b + tau)\n\
+              \  or, for a single reporting rate on one flow sum, put the \
+                 coefficient in the likelihood (`cases ~ poisson(rate = rho * \
+                 projected)`); index a stratified family (`incidence(tr[p])`) \
+                 or sum it explicitly"
         ();
       ignore e;
       projection_refused := true;
@@ -15553,7 +15666,137 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
       check_rate_ratio resolved;
       Ir.DerivedExpr resolved
     in
-    let projection = match proj_v with
+    let projection =
+      if has_flow_lets then begin
+        (* Stream-local accumulated flow bindings (`let x = incidence(...)`).
+           Each binding's RHS must be a unit-weighted sum of `incidence(...)`
+           terms (or a single `incidence(...)`), optionally indexed (`let
+           inc[a in age] = incidence(infection[a])`). *)
+        let seen_bnames = Hashtbl.create 8 in
+        let col_names = List.map (fun c -> c.oc_name) columns_v in
+        let expanded_bindings =
+          List.concat_map (fun (fl : obs_flow_let) ->
+            let fl_loc = diag_loc_of_ast_ctx ctx fl.ofl_loc in
+            let fl_combos = cartesian_product ~loc:fl_loc fl.ofl_indices ctx in
+            List.filter_map (fun fl_sub_env ->
+              let fl_env = fl_sub_env @ env in
+              let parts = name_parts_from_bindings fl.ofl_indices fl_sub_env in
+              let bname =
+                if parts = [] then fl.ofl_name
+                else fl.ofl_name ^ "_" ^ String.concat "_" parts
+              in
+              if Hashtbl.mem seen_bnames bname then begin
+                Diagnostics.error ctx.diags ~code:"E279" ~loc:fl_loc
+                  ~message:(Printf.sprintf
+                    "observation '%s': duplicate expanded flow binding name '%s'"
+                    od.oname bname)
+                  ~hint:"rename one of the flow bindings so their expanded \
+                         names do not collide" ();
+                projection_refused := true;
+                None
+              end else begin
+                Hashtbl.add seen_bnames bname ();
+                if fl.ofl_indices <> [] && (
+                  List.mem bname col_names
+                  || Hashtbl.mem ctx.expanded_comp_tbl bname
+                  || is_expanded_indexed_param_name ctx bname)
+                then
+                  Diagnostics.error ctx.diags ~code:"E279" ~loc:fl_loc
+                    ~message:(Printf.sprintf
+                      "observation '%s': expanded flow binding '%s' collides \
+                       with a model or column name" od.oname bname)
+                    ~hint:"rename the indexed flow binding so its expanded \
+                           names do not collide" ();
+                match flow_side_in fl_env fl.ofl_body with
+                | Some (_ :: _ as flows) ->
+                  check_flows_disjoint flows;
+                  Some { Ir.ofb_name = bname; Ir.ofb_flows = flows }
+                | Some [] ->
+                  Diagnostics.error ctx.diags ~code:"E351" ~loc:fl_loc
+                    ~message:(Printf.sprintf
+                      "observation '%s': flow binding '%s' names no flow after \
+                       its `where` guard pruned every level"
+                      od.oname bname)
+                    ~hint:"each flow binding must accumulate at least one flow \
+                           — widen or drop the guard, or index the family to a \
+                           cell that exists" ();
+                  projection_refused := true;
+                  None
+                | None ->
+                  (* Bare stratified `incidence(tr)` inside a flow-let: emit
+                     the specific E280 hint rather than generic E341. *)
+                  (match fl.ofl_body with
+                   | EFuncCall ("incidence", [ ("", EIdent (tr, tr_l)) ])
+                     when (match expand_transition_name ctx tr with
+                           | Some (_ :: _ :: _) when not (stages_only tr) -> true
+                           | _ -> false) ->
+                     ignore (incidence_projection ~loc:(diag_loc_of_ast_ctx ctx tr_l) tr)
+                   | _ ->
+                     Diagnostics.error ctx.diags ~code:"E341" ~loc:fl_loc
+                       ~message:(Printf.sprintf
+                         "observation '%s': flow binding '%s' must be an \
+                          `incidence(...)` term or a unit-weighted sum of them"
+                         od.oname bname)
+                       ~hint:"bind each accumulated flow with `let x = \
+                              incidence(tr)` or `let x = incidence(a) + \
+                              incidence(b)` (or `sum(k in dim, \
+                              incidence(tr[k]))`), then combine the bound \
+                              names in `projected` or the likelihood" ());
+                  projection_refused := true;
+                  None
+              end
+            ) fl_combos
+          ) od.oflow_lets
+        in
+        let indexed_bnames =
+          List.filter_map (fun (fl : obs_flow_let) ->
+            if fl.ofl_indices <> [] then
+              Some (fl.ofl_name, dims_of_index_bindings fl.ofl_indices)
+            else None) od.oflow_lets
+        in
+        ctx.obs_flow_bindings <- List.map (fun (b : Ir.obs_flow_binding) -> b.ofb_name) expanded_bindings;
+        ctx.obs_indexed_flow_bindings <- indexed_bnames;
+        let proj_expr_opt = match proj_opt with
+          | None -> None
+          | Some (ProjDerived e) when mentions_incidence e ->
+            Diagnostics.error ctx.diags ~code:"E341" ~loc:od_loc
+              ~message:(Printf.sprintf
+                "observation '%s': `projected` cannot call `incidence(...)` \
+                 directly when stream-local `let` flow bindings are declared"
+                od.oname)
+              ~hint:"bind every accumulated flow with `let <name> = \
+                     incidence(...)` and combine the bound names in `projected`" ();
+            projection_refused := true;
+            None
+          | Some (ProjDerived e) when Option.is_some (first_prevalence_call e) ->
+            projection_refused := true;
+            None
+          | Some (ProjDerived e) ->
+            let resolved = resolve_expr ctx env e in
+            check_rate_ratio resolved;
+            Some resolved
+          | Some (ProjIncidence _) ->
+            Diagnostics.error ctx.diags ~code:"E341" ~loc:od_loc
+              ~message:(Printf.sprintf
+                "observation '%s': `projected` cannot use bare `incidence(...)` \
+                 when stream-local `let` flow bindings are declared"
+                od.oname)
+              ~hint:"bind every accumulated flow with `let <name> = \
+                     incidence(...)` and combine the bound names in `projected`" ();
+            projection_refused := true;
+            None
+        in
+        if expanded_bindings = [] then begin
+          projection_refused := true;
+          Ir.DerivedExpr (Ir.Const 0.0)
+        end else
+          Ir.FlowBindings { bindings = expanded_bindings; projected = proj_expr_opt }
+      end else
+      let proj_v = match proj_opt with
+        | Some p -> p
+        | None -> ProjIncidence (od.oname, [])
+      in
+      match proj_v with
       | ProjIncidence (name, idxs) ->
         let idx_vals = List.map (index_item_to_str env) idxs in
         let concrete = if idx_vals = [] then name
@@ -15869,7 +16112,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
     (* Each differentiable argument is a [diffable] with an empty grad here; the
        obs/σ² autodiff driver (a later pass) populates the grads. `n` is a bare
        expr — θ-independent, no grad. *)
-    let diff e : Ir.diffable = { Ir.expr = e; Ir.grad = []; Ir.proj_grad = None } in
+    let diff e : Ir.diffable = { Ir.expr = e; Ir.grad = []; Ir.proj_grad = None; Ir.flow_grad = [] } in
     let likelihood = match lik_v with
       | LikNegBinomial kwargs ->
         Ir.NegBinomial {
@@ -15953,6 +16196,74 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
         Ir.Poisson { Ir.rate = diff (Ir.Const 0.0) }
     in
     ctx.obs_aux_cols <- [];
+    ctx.obs_flow_bindings <- [];
+    ctx.obs_indexed_flow_bindings <- [];
+    (* Compile-time checks on stream-local flow bindings inside the likelihood:
+       1. `Binomial.n` and `BetaBinomial.n` cannot reference an `ObsFlowRef`
+          (the trial count must be known data / parameter / constant, not a
+          stochastic particle flow).
+       2. Referencing `projected` when `projected = ...` was omitted is a
+          compile error naming the available flow bindings. *)
+    let rec first_obs_flow_ref = function
+      | Ir.ObsFlowRef f -> Some f
+      | Ir.BinOp { left; right; _ } ->
+        (match first_obs_flow_ref left with Some _ as r -> r | None -> first_obs_flow_ref right)
+      | Ir.UnOp { arg; _ } -> first_obs_flow_ref arg
+      | Ir.Cond { pred; then_; else_ } ->
+        (match first_obs_flow_ref pred with
+         | Some _ as r -> r
+         | None ->
+           (match first_obs_flow_ref then_ with Some _ as r -> r | None -> first_obs_flow_ref else_))
+      | Ir.TableLookup (_, args) | Ir.Reduce args -> List.find_map first_obs_flow_ref args
+      | Ir.UncheckedDim { inner; _ } -> first_obs_flow_ref inner
+      | _ -> None
+    in
+    let rec expr_has_projected = function
+      | Ir.Projected -> true
+      | Ir.BinOp { left; right; _ } -> expr_has_projected left || expr_has_projected right
+      | Ir.UnOp { arg; _ } -> expr_has_projected arg
+      | Ir.Cond { pred; then_; else_ } ->
+        expr_has_projected pred || expr_has_projected then_ || expr_has_projected else_
+      | Ir.TableLookup (_, args) | Ir.Reduce args -> List.exists expr_has_projected args
+      | Ir.UncheckedDim { inner; _ } -> expr_has_projected inner
+      | _ -> false
+    in
+    (match likelihood with
+     | Ir.Binomial { n; _ } | Ir.BetaBinomial { n; _ } ->
+       (match first_obs_flow_ref n with
+        | Some f ->
+          Diagnostics.error ctx.diags ~code:"E341" ~loc:od_loc
+            ~message:(Printf.sprintf
+              "observation '%s': likelihood argument `n` cannot reference \
+               accumulated flow binding '%s'" od.oname f)
+            ~hint:"the trial count `n` must be a known data column, parameter, \
+                   or constant — not a stochastic particle flow" ()
+        | None -> ())
+     | _ -> ());
+    (match projection with
+     | Ir.FlowBindings { bindings; projected = None } when not !projection_refused ->
+       let lik_exprs = match likelihood with
+         | Ir.NegBinomial { mean; dispersion } -> [mean.expr; dispersion.expr]
+         | Ir.Poisson { rate } -> [rate.expr]
+         | Ir.Normal { mean; sd } -> [mean.expr; sd.expr]
+         | Ir.Binomial { n; p } -> [n; p.expr]
+         | Ir.BetaBinomial { n; alpha; beta } -> [n; alpha.expr; beta.expr]
+         | Ir.Beta { mean; concentration } -> [mean.expr; concentration.expr]
+         | Ir.Bernoulli { p } -> [p.expr]
+         | Ir.ZeroInflatedNegBinomial { mean; dispersion; pi } ->
+           [mean.expr; dispersion.expr; pi.expr]
+       in
+       if List.exists expr_has_projected lik_exprs then
+         let bnames = String.concat ", " (List.map (fun (b : Ir.obs_flow_binding) -> b.ofb_name) bindings) in
+         Diagnostics.error ctx.diags ~code:"E266" ~loc:od_loc
+           ~message:(Printf.sprintf
+             "observation '%s': likelihood references `projected`, but no \
+              `projected = ...` expression was declared" od.oname)
+           ~hint:(Printf.sprintf
+             "either add `projected = <expr>` using the stream's flow bindings \
+              (%s), or reference those bindings directly in the likelihood"
+             bnames) ()
+     | _ -> ());
     let parts = name_parts_from_bindings od.oindices env in
     let obs_name =
       if parts = [] then od.oname
@@ -15986,6 +16297,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
                            ~projection_refused:!projection_refused projection;
       Ir.projection;
       Ir.projection_state_grad = [];
+      Ir.projection_flow_grad = [];
       Ir.likelihood;
     }
     ) combos
@@ -17054,6 +17366,22 @@ let check_no_shadowing ctx =
   List.iter (fun (od : obs_decl) ->
     let decl = Printf.sprintf "observation '%s'" od.oname in
     let seed = loop_vars_of_indices od.oindices in
+    List.iter (fun (fl : obs_flow_let) ->
+      let fl_vars = loop_vars_of_indices fl.ofl_indices in
+      List.iter (fun v ->
+        if List.mem v seed then
+          let fl_decl = Printf.sprintf "flow binding '%s' in %s" fl.ofl_name decl in
+          Diagnostics.error ctx.diags ~code:"E283"
+            ~loc:(diag_loc_of_ast_ctx ctx fl.ofl_loc)
+            ~message:(Printf.sprintf
+              "%s: index binder '%s' shadows the stream binder '%s'"
+              fl_decl v v)
+            ~hint:"rename the flow binding's index variable so it does not \
+                   shadow the stream header binder"
+            ()
+      ) fl_vars;
+      walk decl (fl_vars @ seed) fl.ofl_body
+    ) od.oflow_lets;
     (match od.oprojection with
      | Some (ProjDerived e) -> walk decl seed e
      | Some (ProjIncidence _) | None -> ());
@@ -17908,7 +18236,7 @@ let build_model_structure ctx expanded_trs =
     | Ir.TableLookup (_, args) ->
       List.fold_left collect_numerator_pops acc args
     | Ir.Const _ | Ir.UnitLiteral _ | Ir.Param _ | Ir.ConstRef _ | Ir.Time | Ir.Dt | Ir.Projected
-    | Ir.ObsColumnRef _ | Ir.ObsAnchor _ | Ir.TimeFunc _ | Ir.ForcingBasis _ -> acc
+    | Ir.ObsColumnRef _ | Ir.ObsFlowRef _ | Ir.ObsAnchor _ | Ir.TimeFunc _ | Ir.ForcingBasis _ -> acc
     | Ir.UncheckedDim u -> collect_numerator_pops acc u.inner
     (* Every term of a sum is a numerator contribution (like Add). *)
     | Ir.Reduce terms -> List.fold_left collect_numerator_pops acc terms
@@ -17968,7 +18296,7 @@ let rec expr_contains_param_or_pop = function
   | Ir.Reduce terms -> List.exists expr_contains_param_or_pop terms
   | Ir.BindingRef _ -> false
   | Ir.PerEvalRef _ -> failwith "PerEvalRef before LICM (gh#272 compiler invariant)"
-  | Ir.Const _ | Ir.UnitLiteral _ | Ir.Time | Ir.Dt | Ir.Projected | Ir.ObsColumnRef _
+  | Ir.Const _ | Ir.UnitLiteral _ | Ir.Time | Ir.Dt | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsFlowRef _
   | Ir.ObsAnchor _ | Ir.TimeFunc _ | Ir.ForcingBasis _ -> false
 
 (* A unit literal (`1 'days`) and an `unchecked_dim` around a literal are
@@ -18040,7 +18368,7 @@ let rec walk_expr_for_l401 ~on_match e =
   | Ir.BindingRef _ -> ()
   | Ir.PerEvalRef _ -> failwith "PerEvalRef before LICM (gh#272 compiler invariant)"
   | Ir.Const _ | Ir.UnitLiteral _ | Ir.Param _ | Ir.ConstRef _ | Ir.Pop _ | Ir.PopSum _
-  | Ir.Time | Ir.Dt | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsAnchor _
+  | Ir.Time | Ir.Dt | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsFlowRef _ | Ir.ObsAnchor _
   | Ir.TimeFunc _ | Ir.ForcingBasis _ -> ()
 
 let lint_l401 ctx (expanded_trs : Ir.transition list) =
@@ -18169,7 +18497,7 @@ let rec l403_rate_forcing_in is_rate_forcing = function
     List.find_map (l403_rate_forcing_in is_rate_forcing) args
   | Ir.Reduce terms -> List.find_map (l403_rate_forcing_in is_rate_forcing) terms
   | Ir.TimeFunc _ | Ir.ForcingBasis _ | Ir.Const _ | Ir.UnitLiteral _ | Ir.Param _ | Ir.ConstRef _ | Ir.Pop _ | Ir.PopSum _
-  | Ir.Time | Ir.Dt | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsAnchor _
+  | Ir.Time | Ir.Dt | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsFlowRef _ | Ir.ObsAnchor _
   | Ir.BindingRef _ -> None
   | Ir.PerEvalRef _ -> failwith "PerEvalRef before LICM (gh#272 compiler invariant)"
 
@@ -18221,7 +18549,7 @@ let rec walk_expr_for_l403 mags ~on_match e =
   | Ir.Reduce terms ->
     List.iter (walk_expr_for_l403 mags ~on_match) terms
   | Ir.Const _ | Ir.UnitLiteral _ | Ir.Param _ | Ir.ConstRef _ | Ir.Pop _ | Ir.PopSum _
-  | Ir.Time | Ir.Dt | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsAnchor _
+  | Ir.Time | Ir.Dt | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsFlowRef _ | Ir.ObsAnchor _
   | Ir.TimeFunc _ | Ir.ForcingBasis _ | Ir.BindingRef _ -> ()
   | Ir.PerEvalRef _ -> failwith "PerEvalRef before LICM (gh#272 compiler invariant)"
 
@@ -18827,8 +19155,19 @@ let lower_stage_forms ctx : unit =
              it reads, with `projected = stage(%s, 1)`, or read the whole \
              compartment" comp comp )) in
     let e = expr vars comp_vars od.oloc in
+    let oflow_lets = List.map (fun (fl : obs_flow_let) ->
+      let fl_indices, fl_vars, fl_comp_vars =
+        binders fl.ofl_loc fl.ofl_indices ~stages_refused:(fun comp ->
+          ( "an index of a flow binding, and stages are summed inside `incidence(...)`",
+            Printf.sprintf
+              "a flow binding cannot be indexed by the generated stages of '%s'" comp )) in
+      { fl with
+        ofl_indices = fl_indices;
+        ofl_body = expr (fl_vars @ vars) (fl_comp_vars @ comp_vars) fl.ofl_loc fl.ofl_body }
+    ) od.oflow_lets in
     { od with
       oindices;
+      oflow_lets;
       oprojection = (match od.oprojection with
         | Some (ProjDerived p) -> Some (ProjDerived (e p))
         | Some (ProjIncidence (tr, items)) ->

@@ -137,7 +137,7 @@ and fold tbls (e : expr) : expr =
   (* A unit literal stays a leaf: folding it into neighbouring literals would
      re-associate the arithmetic. *)
   | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _ | BindingRef _
-  | Projected | ObsColumnRef _ | ObsAnchor _ ->
+  | Projected | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _ ->
       e
   (* LICM runs after constant_fold, so a PerEvalRef cannot appear here. *)
   | PerEvalRef _ -> failwith "PerEvalRef before LICM (gh#272 compiler invariant)"
@@ -195,7 +195,8 @@ let fold_grad_map fe (gm : grad_map) : grad_map =
    map. *)
 let fold_diffable fe (d : diffable) : diffable =
   { expr = fe d.expr; grad = fold_grad_map fe d.grad;
-    proj_grad = Option.map (fold_deriv_entry fe) d.proj_grad }
+    proj_grad = Option.map (fold_deriv_entry fe) d.proj_grad;
+    flow_grad = fold_grad_map fe d.flow_grad }
 
 (* Overdispersion σ² and its gradient. *)
 let fold_draw_method fe (dm : draw_method) : draw_method =
@@ -210,6 +211,8 @@ let fold_draw_method fe (dm : draw_method) : draw_method =
 let fold_projection fe (p : projection) : projection =
   match p with
   | DerivedExpr e -> DerivedExpr (fe e)
+  | FlowBindings { bindings; projected } ->
+    FlowBindings { bindings; projected = Option.map fe projected }
   | (CumulativeFlow _ | CurrentPop _ | CurrentPopSum _ | CumulativeFlowSum _
     | FlowRatio _) as p -> p
 
@@ -277,6 +280,7 @@ let fold_model (m : model) : model =
           (fun (o : observation_model) ->
             { o with projection = fold_projection fe o.projection;
                      projection_state_grad = fold_grad_map fe o.projection_state_grad;
+                     projection_flow_grad = fold_grad_map fe o.projection_flow_grad;
                      likelihood = fold_likelihood fe o.likelihood })
           m.observations;
       (* ∂init/∂θ seed: fold each compartment's grad_map like a rate's,

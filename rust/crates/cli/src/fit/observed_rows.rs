@@ -308,6 +308,7 @@ mod tests {
             covers,
             projection,
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: poisson(),
         }
     }

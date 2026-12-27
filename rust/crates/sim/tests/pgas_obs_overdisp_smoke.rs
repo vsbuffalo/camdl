@@ -105,6 +105,7 @@ fn smoke_pgas_nuts_estimates_sigma_se() {
                 covers: None,
                 projection: ir::observation::Projection::CumulativeFlow("infection".into()),
                 projection_state_grad: Default::default(),
+                projection_flow_grad: Default::default(),
                 likelihood: ir::observation::Likelihood::NegBinomial(
                     ir::observation::NegBinomialLikelihood {
                         mean: ir::Diffable::new(ir::expr::Expr::BinOp(ir::expr::BinOpWrap {

@@ -67,7 +67,7 @@ let deps ~(bindings : Ir.binding list) (e : Ir.expr) : string list =
   let rec go (e : Ir.expr) =
     match e with
     | Ir.Const _ | Ir.Param _ | Ir.ConstRef _ | Ir.Time | Ir.Dt | Ir.TimeFunc _ | Ir.ForcingBasis _ | Ir.Projected
-    | Ir.ObsColumnRef _ | Ir.ObsAnchor _ -> ()
+    | Ir.ObsColumnRef _ | Ir.ObsFlowRef _ | Ir.ObsAnchor _ -> ()
     | Ir.Pop c -> add c
     | Ir.PopSum cs -> List.iter add cs
     | Ir.BinOp b -> go b.left; go b.right
@@ -193,7 +193,7 @@ let closed (ic : Ir.initial_conditions) ~(bindings : Ir.binding list)
       let subst = subst_on path in
       match e with
       | Ir.Const _ | Ir.Param _ | Ir.ConstRef _ | Ir.Time | Ir.Dt | Ir.TimeFunc _ | Ir.ForcingBasis _ | Ir.Projected
-      | Ir.ObsColumnRef _ | Ir.ObsAnchor _ -> e
+      | Ir.ObsColumnRef _ | Ir.ObsFlowRef _ | Ir.ObsAnchor _ -> e
       | Ir.Pop c -> (match SM.find_opt c !built with Some ce -> ce | None -> Ir.Const 0.0)
       | Ir.PopSum cs ->
         (match cs with

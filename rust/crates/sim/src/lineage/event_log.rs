@@ -280,7 +280,7 @@ impl TransitionObserver for EventRecorder<'_> {
                 projected: None,
                 aux: None,
                 int_float_override: None, per_eval: None,
-            };
+            obs_flows: None, in_observation: false };
             let mut masses = Vec::with_capacity(exprs.len());
             for ((g, _deme), weight_expr) in route.parent_pools.iter().zip(exprs.iter()) {
                 let w = eval_expr(weight_expr, &ctx)?.max(0.0);

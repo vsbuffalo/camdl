@@ -139,6 +139,7 @@ fn build_sir(obs_times: Vec<f64>) -> (MultiStreamObsModel, Arc<CompiledModel>, V
             covers: None,
             projection: Projection::CumulativeFlow("infection".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: Likelihood::NegBinomial(NegBinomialLikelihood {
                 mean: ir::Diffable::new(mul(p("rho"), Expr::Projected(ProjectedExpr { projected: () }))),
                 dispersion: ir::Diffable::new(p("k")),

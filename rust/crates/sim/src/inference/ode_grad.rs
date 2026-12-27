@@ -164,6 +164,7 @@ mod tests {
                         expr: projected(),
                         grad: HashMap::new(),
                         proj_grad: Some(DerivEntry::Grad(Expr::Const(ConstExpr { value: 1.0 }))),
+                        flow_grad: Default::default(),
                     },
                 });
             }
@@ -266,6 +267,9 @@ mod tests {
                             StreamProjection::Expr(_) => panic!("fixture has no Expr projection"),
                             StreamProjection::FlowRatio { .. } => {
                                 panic!("fixture has no FlowRatio projection")
+                            }
+                            StreamProjection::FlowBindings { .. } => {
+                                panic!("fixture has no FlowBindings projection")
                             }
                         };
                         v.round()
@@ -540,6 +544,9 @@ mod tests {
                             StreamProjection::FlowRatio { .. } => {
                                 panic!("fixture has no FlowRatio projection")
                             }
+                            StreamProjection::FlowBindings { .. } => {
+                                panic!("fixture has no FlowBindings projection")
+                            }
                         };
                         v.round()
                     })
@@ -637,6 +644,7 @@ mod tests {
                         expr: projected(),
                         grad: HashMap::new(),
                         proj_grad: Some(DerivEntry::Grad(Expr::Const(ConstExpr { value: 1.0 }))),
+                        flow_grad: Default::default(),
                     },
                 });
             }
@@ -768,6 +776,9 @@ mod tests {
                             StreamProjection::FlowRatio { .. } => {
                                 panic!("fixture has no FlowRatio projection")
                             }
+                            StreamProjection::FlowBindings { .. } => {
+                                panic!("fixture has no FlowBindings projection")
+                            }
                         };
                         v.round()
                     })
@@ -869,6 +880,7 @@ mod tests {
                     grad: HashMap::new(),
                     // rate is projected, so ∂rate/∂projected = 1.
                     proj_grad: Some(DerivEntry::Grad(Expr::Const(ConstExpr { value: 1.0 }))),
+                    flow_grad: Default::default(),
                 },
             });
             om
@@ -1184,6 +1196,7 @@ mod tests {
                     grad: HashMap::new(),
                     // p is projected, so ∂p/∂projected = 1.
                     proj_grad: Some(DerivEntry::Grad(Expr::Const(ConstExpr { value: 1.0 }))),
+                    flow_grad: Default::default(),
                 },
             });
         let compiled = Arc::new(CompiledModel::new(model).unwrap());

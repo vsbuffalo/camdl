@@ -197,6 +197,7 @@ let rec expr_to_json (e : expr) : Yojson.Safe.t =
   | Dt           -> obj [("dt", null)]
   | Projected    -> obj [("projected", null)]
   | ObsColumnRef c -> obj [("obs_column_ref", str c)]
+  | ObsFlowRef f   -> obj [("obs_flow_ref", str f)]
   (* Through the shared anchor codec, so an expr-position anchor and a
      `value_at` anchor are spelled identically on the wire. *)
   | ObsAnchor a  -> obj [("obs_anchor", anchored_time_to_json a)]
@@ -274,6 +275,7 @@ let rec expr_of_json (j : Yojson.Safe.t) : expr =
     | ["dt"]           -> Dt
     | ["projected"]    -> Projected
     | ["obs_column_ref"] -> ObsColumnRef (as_string (List.assoc "obs_column_ref" kvs))
+    | ["obs_flow_ref"]   -> ObsFlowRef (as_string (List.assoc "obs_flow_ref" kvs))
     | ["obs_anchor"]   -> ObsAnchor (anchored_time_of_json (List.assoc "obs_anchor" kvs))
     | ["forcing_basis"] ->
       let v = List.assoc "forcing_basis" kvs in
@@ -455,7 +457,8 @@ let diffable_to_json (d : diffable) : Yojson.Safe.t =
     | Some de -> [("proj_grad", deriv_entry_to_json de)]
     | None -> []  (* [None]: the expression does not depend on [projected] *)
   in
-  obj (("expr", expr_to_json d.expr) :: (grad_field "grad" d.grad @ proj_field))
+  obj (("expr", expr_to_json d.expr)
+       :: (grad_field "grad" d.grad @ proj_field @ grad_field "flow_grad" d.flow_grad))
 
 let diffable_of_json j : diffable =
   { expr = expr_of_json (member "expr" j);
@@ -464,7 +467,10 @@ let diffable_of_json j : diffable =
             | Some g -> grad_map_of_json g);
     proj_grad = (match member_opt "proj_grad" j with
                  | None | Some `Null -> None
-                 | Some de -> Some (deriv_entry_of_json de)) }
+                 | Some de -> Some (deriv_entry_of_json de));
+    flow_grad = (match member_opt "flow_grad" j with
+                 | None | Some `Null -> []
+                 | Some g -> grad_map_of_json g) }
 
 let draw_method_to_json (dm : draw_method) : Yojson.Safe.t =
   match dm with
@@ -1271,6 +1277,15 @@ let projection_to_json (p : projection) : Yojson.Safe.t =
   | FlowRatio { numerator; denominator } ->
     obj [("flow_ratio", obj [("numerator",   arr (List.map str numerator));
                              ("denominator", arr (List.map str denominator))])]
+  | FlowBindings { bindings; projected } ->
+    let binding_to_json (b : obs_flow_binding) =
+      obj [("name", str b.ofb_name); ("flows", arr (List.map str b.ofb_flows))]
+    in
+    let proj_field = match projected with
+      | None -> []
+      | Some e -> [("projected", expr_to_json e)]
+    in
+    obj [("flow_bindings", obj (("bindings", arr (List.map binding_to_json bindings)) :: proj_field))]
 
 let projection_of_json j =
   match j with
@@ -1284,6 +1299,17 @@ let projection_of_json j =
     | "flow_ratio"          ->
       FlowRatio { numerator   = List.map as_string (as_list (member "numerator" v));
                   denominator = List.map as_string (as_list (member "denominator" v)) }
+    | "flow_bindings"       ->
+      let binding_of_json b =
+        { ofb_name  = as_string (member "name" b);
+          ofb_flows = List.map as_string (as_list (member "flows" b)) }
+      in
+      let bindings = List.map binding_of_json (as_list (member "bindings" v)) in
+      let projected = match member_opt "projected" v with
+        | None | Some `Null -> None
+        | Some e -> Some (expr_of_json e)
+      in
+      FlowBindings { bindings; projected }
     | k -> fail "unknown projection '%s'" k
   )
   | _ -> fail "projection must be a single-key object"
@@ -1465,6 +1491,7 @@ let observation_model_to_json (om : observation_model) : Yojson.Safe.t =
   obj (base @ sched @ stratum @ covers
        @ [("projection", projection_to_json om.projection)]
        @ grad_field "projection_state_grad" om.projection_state_grad
+       @ grad_field "projection_flow_grad" om.projection_flow_grad
        @ [("likelihood", likelihood_to_json om.likelihood)])
 
 let observation_model_of_json j =
@@ -1483,6 +1510,9 @@ let observation_model_of_json j =
                      | Some c -> Some (covers_of_json c));
     projection    = projection_of_json  (member "projection" j);
     projection_state_grad = (match member_opt "projection_state_grad" j with
+                             | Some `Null | None -> []
+                             | Some g -> grad_map_of_json g);
+    projection_flow_grad  = (match member_opt "projection_flow_grad" j with
                              | Some `Null | None -> []
                              | Some g -> grad_map_of_json g);
     likelihood    = likelihood_of_json  (member "likelihood" j);

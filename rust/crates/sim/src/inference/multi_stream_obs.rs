@@ -52,12 +52,12 @@ use super::traits::ObservationModel;
 use super::types::ParticleState;
 use super::obs_attempt::{NegInfCause, ObsCellState, StreamAttempt};
 use super::obs_model::{
-    eval_trial_count, explain_likelihood_neg_inf,
-    resolve_likelihood_from_model, eval_likelihood_resolved,
+    eval_trial_count, explain_likelihood_neg_inf_with_flows,
+    resolve_likelihood_from_model,
     eval_likelihood_resolved_with_override,
-    eval_likelihood_resolved_grad, eval_likelihood_resolved_grad_with_override,
-    dlogp_dprojected,
-    try_sample_obs_resolved, eval_obs_mean_resolved,
+    eval_likelihood_resolved_grad_with_override,
+    dlogp_dprojected_with_flows, dlogp_dobs_flow,
+    try_sample_obs_resolved_with_flows, eval_obs_mean_resolved_with_flows,
 };
 
 /// Collect every design (aux) column name referenced (by `Expr::ObsColumnRef`)
@@ -117,8 +117,8 @@ fn collect_obs_column_refs(e: &ir::expr::Expr, out: &mut Vec<String>) {
         }
         Expr::Const(_) | Expr::UnitLiteral(_) | Expr::ConstRef(_) | Expr::Param(_) | Expr::Pop(_) | Expr::PopSum(_)
         | Expr::Time(_) | Expr::Dt(_) | Expr::TimeFunc(_) | Expr::ForcingBasis(_) | Expr::Projected(_)
-        // A forcing breakpoint, never an aux data column.
-        | Expr::ObsAnchor(_)
+        // A forcing breakpoint or flow binding, never an aux data column.
+        | Expr::ObsAnchor(_) | Expr::ObsFlowRef(_)
         | Expr::BindingRef(_) | Expr::PerEvalRef(_) => {}
     }
 }
@@ -379,6 +379,13 @@ pub enum StreamProjection {
     /// when the window closes (`FlowRatio`). NaN when the denominator flow is
     /// zero; see [`flow_ratio`].
     FlowRatio { numerator: Vec<usize>, denominator: Vec<usize> },
+    /// One or more named accumulated flow sums over the row's window,
+    /// optionally combined by a scalar `projected` expression referencing
+    /// `ResolvedExpr::ObsFlowRef(0..bindings.len())`.
+    FlowBindings {
+        bindings: Vec<(String, Vec<usize>)>,
+        projected: Option<ResolvedExpr>,
+    },
     /// Sum of integer compartment counts read at the observation instant.
     /// Used for prevalence data (`CurrentPop`, `CurrentPopSum`). No reset.
     IntCompSum(Vec<usize>),
@@ -395,9 +402,9 @@ impl StreamProjection {
     pub fn temporal_kind(&self) -> ir::observation::TemporalKind {
         use ir::observation::TemporalKind;
         match self {
-            StreamProjection::FlowSum(_) | StreamProjection::FlowRatio { .. } => {
-                TemporalKind::Interval
-            }
+            StreamProjection::FlowSum(_)
+            | StreamProjection::FlowRatio { .. }
+            | StreamProjection::FlowBindings { .. } => TemporalKind::Interval,
             StreamProjection::IntCompSum(_) | StreamProjection::Expr(_) => TemporalKind::Instant,
         }
     }
@@ -486,6 +493,7 @@ impl StreamProjection {
                     binding_index: &compiled.binding_index,
                     per_eval_index: &compiled.per_eval_index,
                     const_values: &compiled.const_values,
+                    obs_flow_index: None,
                 };
                 let resolved = resolve_expr(expr, &ctx).map_err(|e| format!(
                     "observation '{}': cannot resolve state-snapshot expression: {:?}",
@@ -523,6 +531,69 @@ impl StreamProjection {
                 Ok(StreamProjection::FlowRatio {
                     numerator: resolve(numerator, "numerator")?,
                     denominator: resolve(denominator, "denominator")?,
+                })
+            }
+            P::FlowBindings { bindings, projected } => {
+                use ir::table::OobPolicy;
+                use crate::resolved_expr::{resolve_expr, ResolveCtx};
+                use std::collections::HashMap;
+                let mut resolved_bindings = Vec::with_capacity(bindings.len());
+                let mut flow_map = HashMap::with_capacity(bindings.len());
+                for (slot, b) in bindings.iter().enumerate() {
+                    let mut idxs = Vec::with_capacity(b.flows.len());
+                    for fname in &b.flows {
+                        let idx = compiled.model.transitions.iter()
+                            .position(|tr| tr.name == *fname)
+                            .ok_or_else(|| format!(
+                                "observation '{}': flow binding '{}' references flow '{}', \
+                                 but no transition with that name exists",
+                                obs_name, b.name, fname))?;
+                        idxs.push(idx);
+                    }
+                    flow_map.insert(b.name.clone(), slot);
+                    resolved_bindings.push((b.name.clone(), idxs));
+                }
+                let resolved_proj = match projected {
+                    None => None,
+                    Some(expr) => {
+                        let table_meta: Vec<(OobPolicy, usize)> = compiled.model.tables.iter()
+                            .zip(&compiled.table_values_cache)
+                            .map(|(t, cached)| (t.out_of_bounds.clone(), cached.len()))
+                            .collect();
+                        let ctx = ResolveCtx {
+                            comp_index: &compiled.comp_index,
+                            param_index: &compiled.param_index,
+                            time_func_index: &compiled.time_func_index,
+                            table_index: &compiled.table_index,
+                            global_to_int: &compiled.global_to_int,
+                            global_to_real: &compiled.global_to_real,
+                            table_meta: &table_meta,
+                            binding_index: &compiled.binding_index,
+                            per_eval_index: &compiled.per_eval_index,
+                            const_values: &compiled.const_values,
+                            obs_flow_index: Some(&flow_map),
+                        };
+                        let r = resolve_expr(expr, &ctx).map_err(|e| format!(
+                            "observation '{}': cannot resolve flow-bindings projected expression: {:?}",
+                            obs_name, e))?;
+                        if let Some(local) = crate::resolved_expr::first_real_state_read(
+                            &r, &compiled.resolved.bindings,
+                        ) {
+                            let name = &compiled.model.compartments
+                                [compiled.real_local_to_global[local]].name;
+                            return Err(format!(
+                                "observation '{}': its projection reads the real-valued \
+                                 (ODE) compartment '{}', which observation scoring and \
+                                 emission do not yet support — it would be read as zero \
+                                 (gh#681). Observe integer compartments or flows only.",
+                                obs_name, name));
+                        }
+                        Some(r)
+                    }
+                };
+                Ok(StreamProjection::FlowBindings {
+                    bindings: resolved_bindings,
+                    projected: resolved_proj,
                 })
             }
         }
@@ -563,27 +634,66 @@ pub fn eval_stream_projection(
     real_s: &RealState,
     t: f64,
 ) -> f64 {
+    eval_stream_projection_with_flows(projection, flows, counts, params, compiled, real_s, t).0
+}
+
+/// Evaluate a pre-resolved [`StreamProjection`] at a single snapshot, returning
+/// `(projected, obs_flows)` where `obs_flows` is `Some(binding_values)` for
+/// [`StreamProjection::FlowBindings`] and `None` for all other variants.
+pub fn eval_stream_projection_with_flows(
+    projection: &StreamProjection,
+    flows: &[u64],
+    counts: &[i64],
+    params: &[f64],
+    compiled: &CompiledModel,
+    real_s: &RealState,
+    t: f64,
+) -> (f64, Option<Vec<f64>>) {
     match projection {
         StreamProjection::FlowSum(idxs) => {
-            idxs.iter().map(|&i| flows[i] as f64).sum()
+            (idxs.iter().map(|&i| flows[i] as f64).sum(), None)
         }
-        StreamProjection::FlowRatio { numerator, denominator } => flow_ratio(
-            numerator.iter().map(|&i| flows[i] as f64).sum(),
-            denominator.iter().map(|&i| flows[i] as f64).sum(),
+        StreamProjection::FlowRatio { numerator, denominator } => (
+            flow_ratio(
+                numerator.iter().map(|&i| flows[i] as f64).sum(),
+                denominator.iter().map(|&i| flows[i] as f64).sum(),
+            ),
+            None,
         ),
+        StreamProjection::FlowBindings { bindings, projected } => {
+            let flow_vals: Vec<f64> = bindings
+                .iter()
+                .map(|(_, idxs)| idxs.iter().map(|&i| flows[i] as f64).sum())
+                .collect();
+            let proj = match projected {
+                Some(expr) => with_scratch_int_from_counts(counts, |scratch| {
+                    let ctx = EvalCtx {
+                        model: compiled, int_s: scratch, real_s, params,
+                        t, dt: 0.0, projected: None, aux: None,
+                        int_float_override: None, per_eval: None,
+                        obs_flows: Some(&flow_vals), in_observation: true,
+                    };
+                    eval_resolved(expr, &ctx)
+                }),
+                None => f64::NAN,
+            };
+            (proj, Some(flow_vals))
+        }
         StreamProjection::IntCompSum(idxs) => {
-            idxs.iter().map(|&i| counts[i] as f64).sum()
+            (idxs.iter().map(|&i| counts[i] as f64).sum(), None)
         }
         StreamProjection::Expr(expr) => {
-            with_scratch_int_from_counts(counts, |scratch| {
+            let val = with_scratch_int_from_counts(counts, |scratch| {
                 let ctx = EvalCtx {
                     model: compiled, int_s: scratch, real_s, params,
                     // dt: 0.0 — observation projection runs at obs
                     // boundaries with no integrator step in scope.
                     t, dt: 0.0, projected: None, aux: None, int_float_override: None, per_eval: None,
+                    obs_flows: None, in_observation: true,
                 };
                 eval_resolved(expr, &ctx)
-            })
+            });
+            (val, None)
         }
     }
 }
@@ -602,6 +712,7 @@ fn resolve_int_comp(compiled: &CompiledModel, name: &str) -> Option<usize> {
 /// dropped term is never reached. An empty map gives an empty list.
 fn resolve_projection_state_grad(
     grad: &ir::deriv::CompGradMap,
+    obs_flow_index: Option<&std::collections::HashMap<String, usize>>,
     compiled: &CompiledModel,
 ) -> Result<Vec<(usize, ResolvedExpr)>, crate::error::SimError> {
     use crate::error::SimError;
@@ -624,17 +735,12 @@ fn resolve_projection_state_grad(
         binding_index: &compiled.binding_index,
         per_eval_index: &compiled.per_eval_index,
         const_values: &compiled.const_values,
+        obs_flow_index,
     };
     let mut out = Vec::with_capacity(grad.0.len());
     for (comp_name, entry) in grad.0.iter() {
         match entry {
             ir::deriv::DerivEntry::Grad(expr) => {
-                // A ∂proj/∂(real compartment) entry is dropped, not an error: real
-                // compartments carry no int-local forward sensitivity, and the
-                // gradient gate refuses any model with real compartments, so
-                // this entry is never consumed on the gradient path. Erroring
-                // here would break the shared obs-model constructor for the
-                // gradient-free methods (`mh`/`pgas`/…), which never read it.
                 let Some(local) = resolve_int_comp(compiled, comp_name) else {
                     continue;
                 };
@@ -642,18 +748,64 @@ fn resolve_projection_state_grad(
                     format!("cannot resolve ∂projection/∂{comp_name}: {e:?}")))?;
                 out.push((local, resolved));
             }
-            // Nonsmooth projection gradient — refused by the capability gate; skip.
             ir::deriv::DerivEntry::Unsupported { .. } => {}
         }
     }
-    // This list's order is the summation order of
-    // `dp[k] += g * state_sens[j*d + k]` in `ode_loglik_and_grad`'s
-    // `StreamProjection::Expr` arm, and floating-point addition is not
-    // associative. `CompGradMap` iteration is `HashMap` iteration, whose order
-    // Rust seeds per process, so without this sort a `DerivedExpr` stream's
-    // observation gradient would differ in its last bits from run to run.
-    // `resolve_comp_grad_map` sorts `rate_state_grad` for the same reason.
     out.sort_by_key(|(local, _)| *local);
+    Ok(out)
+}
+
+/// Resolve a `FlowBindings` projection's `∂proj/∂flow_binding` into a sorted
+/// list of `(flow_slot, ResolvedExpr)`.
+fn resolve_projection_flow_grad(
+    grad: &ir::deriv::FlowGradMap,
+    obs_flow_index: Option<&std::collections::HashMap<String, usize>>,
+    compiled: &CompiledModel,
+) -> Result<Vec<(usize, ResolvedExpr)>, crate::error::SimError> {
+    use crate::error::SimError;
+    use crate::resolved_expr::{resolve_expr, ResolveCtx};
+    if grad.0.is_empty() {
+        return Ok(Vec::new());
+    }
+    let flow_index = obs_flow_index.ok_or_else(|| {
+        SimError::Validation(
+            "projection_flow_grad present on an observation stream without FlowBindings".into(),
+        )
+    })?;
+    let table_meta: Vec<(ir::table::OobPolicy, usize)> = compiled.model.tables.iter()
+        .zip(&compiled.table_values_cache)
+        .map(|(t, cached)| (t.out_of_bounds.clone(), cached.len()))
+        .collect();
+    let ctx = ResolveCtx {
+        comp_index: &compiled.comp_index,
+        param_index: &compiled.param_index,
+        time_func_index: &compiled.time_func_index,
+        table_index: &compiled.table_index,
+        global_to_int: &compiled.global_to_int,
+        global_to_real: &compiled.global_to_real,
+        table_meta: &table_meta,
+        binding_index: &compiled.binding_index,
+        per_eval_index: &compiled.per_eval_index,
+        const_values: &compiled.const_values,
+        obs_flow_index: Some(flow_index),
+    };
+    let mut out = Vec::with_capacity(grad.0.len());
+    for (name, entry) in grad.0.iter() {
+        match entry {
+            ir::deriv::DerivEntry::Grad(expr) => {
+                let slot = *flow_index.get(name.as_str()).ok_or_else(|| {
+                    SimError::Validation(format!(
+                        "projection_flow_grad references unknown flow binding '{name}'"
+                    ))
+                })?;
+                let resolved = resolve_expr(expr, &ctx).map_err(|e| SimError::Validation(
+                    format!("cannot resolve ∂projection/∂{name}: {e:?}")))?;
+                out.push((slot, resolved));
+            }
+            ir::deriv::DerivEntry::Unsupported { .. } => {}
+        }
+    }
+    out.sort_by_key(|(slot, _)| *slot);
     Ok(out)
 }
 
@@ -735,6 +887,7 @@ mod real_state_projection_tests {
             covers: None,
             projection: Projection::CurrentPop("I".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: Likelihood::Poisson(PoissonLikelihood {
                 rate: ir::Diffable::new(rate_expr),
             }),
@@ -856,7 +1009,7 @@ mod projection_state_grad_tests {
         inner.insert(int_comp.clone(), DerivEntry::Grad(Expr::Const(ConstExpr { value: 1.0 })));
         inner.insert(real_comp, DerivEntry::Grad(Expr::Const(ConstExpr { value: 2.0 })));
 
-        let resolved = resolve_projection_state_grad(&CompGradMap(inner), &compiled)
+        let resolved = resolve_projection_state_grad(&CompGradMap(inner), None, &compiled)
             .expect("a real-compartment gradient entry must be dropped, not an error");
         // Only the int compartment survives; the real one is skipped.
         assert_eq!(resolved.len(), 1, "the real compartment entry must be dropped");
@@ -902,7 +1055,7 @@ mod projection_state_grad_tests {
                     DerivEntry::Grad(Expr::Const(ConstExpr { value: i as f64 + 1.0 })),
                 );
             }
-            let resolved = resolve_projection_state_grad(&CompGradMap(inner), &compiled).unwrap();
+            let resolved = resolve_projection_state_grad(&CompGradMap(inner), None, &compiled).unwrap();
             let idxs: Vec<usize> = resolved.iter().map(|(j, _)| *j).collect();
             assert_eq!(idxs.len(), int_comps.len(), "every int compartment resolves");
             assert!(
@@ -1690,6 +1843,9 @@ struct Stream {
     /// `∂projected/∂θ = Σ_j (∂proj/∂x_j)·∂x_j/∂θ`. Empty for the other
     /// projections, whose gradient `ode_loglik_and_grad` reads directly.
     projection_state_grad: Vec<(usize, ResolvedExpr)>,
+    /// ∂projection/∂flow_binding for a `FlowBindings { projected: Some(e) }`
+    /// projection, keyed by local flow slot `0..bindings.len()`.
+    projection_flow_grad: Vec<(usize, ResolvedExpr)>,
     /// Resolved likelihood expression tree, evaluated with the parameters of
     /// each call.
     resolved: ResolvedLikelihood,
@@ -1885,15 +2041,35 @@ impl MultiStreamObsModel {
 
         let mut streams = Vec::with_capacity(bound_streams.len());
         for spec in bound_streams {
+            let obs_flow_map: Option<std::collections::HashMap<String, usize>> =
+                match &spec.ir_model.projection {
+                    ir::observation::Projection::FlowBindings { bindings, .. } => Some(
+                        bindings
+                            .iter()
+                            .enumerate()
+                            .map(|(i, b)| (b.name.clone(), i))
+                            .collect(),
+                    ),
+                    _ => None,
+                };
             let resolved = resolve_likelihood_from_model(
-                &spec.ir_model.likelihood, &compiled, &spec.ir_model.name,
+                &spec.ir_model.likelihood, &spec.ir_model.projection, &compiled, &spec.ir_model.name,
             )?;
-            let projection_state_grad =
-                resolve_projection_state_grad(&spec.ir_model.projection_state_grad, &compiled)?;
+            let projection_state_grad = resolve_projection_state_grad(
+                &spec.ir_model.projection_state_grad,
+                obs_flow_map.as_ref(),
+                &compiled,
+            )?;
+            let projection_flow_grad = resolve_projection_flow_grad(
+                &spec.ir_model.projection_flow_grad,
+                obs_flow_map.as_ref(),
+                &compiled,
+            )?;
             streams.push(Stream {
                 name: spec.ir_model.name.clone(),
                 projection: spec.projection,
                 projection_state_grad,
+                projection_flow_grad,
                 resolved,
                 at_union: spec.at_union,
                 reset_at_union: spec.reset_at_union,
@@ -1903,10 +2079,9 @@ impl MultiStreamObsModel {
             });
         }
 
-        // The `acc` layout: one bin per `FlowSum` (incidence) stream and two
-        // per `FlowRatio` stream, in stream order, which is the dense `acc`
-        // index. `stream_bins[si]` is the range stream `si` owns;
-        // prevalence/`Instant` streams own none.
+        // The `acc` layout: one bin per `FlowSum` (incidence) stream, two
+        // per `FlowRatio` stream, and `bindings.len()` per `FlowBindings` stream,
+        // in stream order, which is the dense `acc` index.
         let mut interval_slots: Vec<IntervalSlot> = Vec::new();
         let mut stream_bins: Vec<Option<BinRange>> = Vec::with_capacity(streams.len());
         for (si, s) in streams.iter().enumerate() {
@@ -1921,12 +2096,18 @@ impl MultiStreamObsModel {
                     interval_slots.push(slot(idxs));
                 }
                 StreamProjection::FlowRatio { numerator, denominator } => {
-                    // Two consecutive bins on the stream's one reset schedule,
-                    // numerator first, so both fold and reset with the rest
-                    // and nothing in the fold/reset seam knows about ratios.
                     stream_bins.push(Some(BinRange { first: interval_slots.len(), len: 2 }));
                     interval_slots.push(slot(numerator));
                     interval_slots.push(slot(denominator));
+                }
+                StreamProjection::FlowBindings { bindings, .. } => {
+                    stream_bins.push(Some(BinRange {
+                        first: interval_slots.len(),
+                        len: bindings.len(),
+                    }));
+                    for (_, idxs) in bindings {
+                        interval_slots.push(slot(idxs));
+                    }
                 }
                 StreamProjection::IntCompSum(_) | StreamProjection::Expr(_) => {
                     stream_bins.push(None);
@@ -1993,11 +2174,37 @@ impl MultiStreamObsModel {
                     (StreamProjection::FlowRatio { .. }, Some(_)) => {
                         format!("{}_denominator", s.name)
                     }
+                    (StreamProjection::FlowBindings { bindings, .. }, Some(b)) => {
+                        format!("{}_{}", s.name, bindings[k - b.first].0)
+                    }
                     _ => s.name.clone(),
                 };
                 (name, slot.flow_indices.clone())
             })
             .collect()
+    }
+
+    /// The `acc` slot names owned by stream `stream_name`, matching
+    /// [`Self::incidence_streams`]. Used by `--state-source fit` checkpoint
+    /// alignment checks to inspect every interval bin belonging to a stream
+    /// without hardcoding projection-variant naming conventions.
+    pub fn stream_slot_names(&self, stream_name: &str) -> Vec<String> {
+        let Some((si, s)) = self.streams.iter().enumerate().find(|(_, s)| s.name == stream_name)
+        else {
+            return Vec::new();
+        };
+        match (&s.projection, self.stream_bins[si]) {
+            (StreamProjection::FlowSum(_), Some(_)) => vec![s.name.clone()],
+            (StreamProjection::FlowRatio { .. }, Some(_)) => vec![
+                format!("{}_numerator", s.name),
+                format!("{}_denominator", s.name),
+            ],
+            (StreamProjection::FlowBindings { bindings, .. }, Some(_)) => bindings
+                .iter()
+                .map(|(bname, _)| format!("{}_{}", s.name, bname))
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// Fold this interval's per-transition `flow_accumulators` into the
@@ -2092,32 +2299,45 @@ impl MultiStreamObsModel {
         }
     }
 
-    /// Project stream `stream_idx` for scoring given the per-stream folded
-    /// `acc` and the integer `counts`. A `FlowSum` stream reads its already-
-    /// summed bin directly (no `idxs` re-sum); a `FlowRatio` stream reads its
-    /// two bins and takes their quotient; a prevalence/`Instant` stream
-    /// projects from `counts` via `eval_stream_projection` (flows unused).
-    fn project_stream_from_acc(
+    /// Project stream `stream_idx` and extract any `FlowBindings` accumulated
+    /// flow values from `acc`. Returns `(projected, obs_flows)` where `obs_flows`
+    /// is `Some(values)` for `FlowBindings` and `None` for all other projections.
+    fn project_stream_and_flows_from_acc(
         &self,
         stream_idx: usize,
         acc: &[u64],
         counts: &[i64],
         params: &[f64],
         t: f64,
-    ) -> f64 {
+    ) -> (f64, Option<Vec<f64>>) {
         match (&self.streams[stream_idx].projection, self.stream_bins[stream_idx]) {
-            (StreamProjection::FlowSum(_), Some(b)) => acc[b.first] as f64,
+            (StreamProjection::FlowSum(_), Some(b)) => (acc[b.first] as f64, None),
             (StreamProjection::FlowRatio { .. }, Some(b)) => {
                 debug_assert_eq!(b.len, 2, "a ratio stream owns two bins");
-                flow_ratio(acc[b.first] as f64, acc[b.first + 1] as f64)
+                (flow_ratio(acc[b.first] as f64, acc[b.first + 1] as f64), None)
+            }
+            (StreamProjection::FlowBindings { projected, .. }, Some(b)) => {
+                let flow_vals: Vec<f64> = (0..b.len).map(|j| acc[b.first + j] as f64).collect();
+                let proj = match projected {
+                    Some(expr) => with_scratch_int_from_counts(counts, |scratch| {
+                        let ctx = EvalCtx {
+                            model: &self.compiled, int_s: scratch, real_s: &self.real_s,
+                            params, t, dt: 0.0, projected: None, aux: None,
+                            int_float_override: None, per_eval: None,
+                            obs_flows: Some(&flow_vals), in_observation: true,
+                        };
+                        eval_resolved(expr, &ctx)
+                    }),
+                    None => f64::NAN,
+                };
+                (proj, Some(flow_vals))
             }
             (StreamProjection::IntCompSum(_) | StreamProjection::Expr(_), None) => {
-                eval_stream_projection(
+                let val = eval_stream_projection(
                     &self.streams[stream_idx].projection,
-                    // Interval flows are never read for an `Instant` stream;
-                    // pass an empty slice to make that explicit.
                     &[], counts, params, &self.compiled, &self.real_s, t,
-                )
+                );
+                (val, None)
             }
             _ => unreachable!(
                 "an interval projection owns a bin range and an instant one owns none, \
@@ -2126,27 +2346,55 @@ impl MultiStreamObsModel {
         }
     }
 
-    /// Real-acc sibling of [`project_stream_from_acc`]: the Interval bins are
-    /// already `f64` (the ODE path) and are read directly.
-    fn project_stream_from_acc_real(
+    fn project_stream_from_acc(
+        &self,
+        stream_idx: usize,
+        acc: &[u64],
+        counts: &[i64],
+        params: &[f64],
+        t: f64,
+    ) -> f64 {
+        self.project_stream_and_flows_from_acc(stream_idx, acc, counts, params, t).0
+    }
+
+    /// Real-acc sibling of [`project_stream_and_flows_from_acc`]: the Interval
+    /// bins are already `f64` (the ODE path) and are read directly.
+    fn project_stream_and_flows_from_acc_real(
         &self,
         stream_idx: usize,
         acc: &[f64],
         counts: &[i64],
         params: &[f64],
         t: f64,
-    ) -> f64 {
+    ) -> (f64, Option<Vec<f64>>) {
         match (&self.streams[stream_idx].projection, self.stream_bins[stream_idx]) {
-            (StreamProjection::FlowSum(_), Some(b)) => acc[b.first],
+            (StreamProjection::FlowSum(_), Some(b)) => (acc[b.first], None),
             (StreamProjection::FlowRatio { .. }, Some(b)) => {
                 debug_assert_eq!(b.len, 2, "a ratio stream owns two bins");
-                flow_ratio(acc[b.first], acc[b.first + 1])
+                (flow_ratio(acc[b.first], acc[b.first + 1]), None)
+            }
+            (StreamProjection::FlowBindings { projected, .. }, Some(b)) => {
+                let flow_vals: Vec<f64> = acc[b.first..b.first + b.len].to_vec();
+                let proj = match projected {
+                    Some(expr) => with_scratch_int_from_counts(counts, |scratch| {
+                        let ctx = EvalCtx {
+                            model: &self.compiled, int_s: scratch, real_s: &self.real_s,
+                            params, t, dt: 0.0, projected: None, aux: None,
+                            int_float_override: None, per_eval: None,
+                            obs_flows: Some(&flow_vals), in_observation: true,
+                        };
+                        eval_resolved(expr, &ctx)
+                    }),
+                    None => f64::NAN,
+                };
+                (proj, Some(flow_vals))
             }
             (StreamProjection::IntCompSum(_) | StreamProjection::Expr(_), None) => {
-                eval_stream_projection(
+                let val = eval_stream_projection(
                     &self.streams[stream_idx].projection,
                     &[], counts, params, &self.compiled, &self.real_s, t,
-                )
+                );
+                (val, None)
             }
             _ => unreachable!(
                 "an interval projection owns a bin range and an instant one owns none, \
@@ -2278,7 +2526,7 @@ impl MultiStreamObsModel {
         counts: &[i64],
         params: &[f64],
         use_: LikelihoodUse,
-        project: impl Fn(usize, f64) -> f64,
+        project: impl Fn(usize, f64) -> (f64, Option<Vec<f64>>),
     ) -> Vec<f64> {
         let absent = match use_ {
             LikelihoodUse::Assimilate => 0.0,
@@ -2287,20 +2535,10 @@ impl MultiStreamObsModel {
         let t = self.obs_times[obs_idx];
         (0..self.streams.len()).map(|si| {
             let s = &self.streams[si];
-            // `obs_idx` indexes the union axis; `at_union` maps it to this
-            // stream's own local cell. Not scheduled here (a sibling's cadence)
-            // ⇒ omit the term entirely.
             let local = match s.at_union[obs_idx] {
                 Some(l) => l,
                 None => return absent,
             };
-            // Hole: scheduled but value missing. Omit the likelihood factor
-            // (log-contribution 0): marginalized, not scored as zero. The
-            // accumulator reset is not gated on value presence: the filter
-            // loop resets on each bin's schedule regardless, so a hole still
-            // closes the incidence bin on schedule (as pomp's `accumvars` do).
-            // A held-out value is a hole to the assimilation likelihood and
-            // the only thing the scoring likelihood reads.
             let observed = match (s.observations[local], use_) {
                 (Some(ObsCell::Scalar(v)), LikelihoodUse::Assimilate) => v,
                 (Some(ObsCell::HeldOut(v)), LikelihoodUse::ScoreHeldOut) => v,
@@ -2308,29 +2546,16 @@ impl MultiStreamObsModel {
                 | (Some(ObsCell::Scalar(_)), LikelihoodUse::ScoreHeldOut)
                 | (None, _) => return absent,
             };
-            let projected = project(si, t);
-            // The likelihood's p/mean/sd expressions can reference
-            // compartment state (e.g. `p = projected / N` with
-            // `N = S + I + R`), so they are evaluated against the actual
-            // counts. Against a zero state such a denominator is 0, the
-            // argument NaN, and the binomial sampler clamps the NaN to low
-            // values, producing surveys inconsistent with the true prevalence.
+            let (projected, obs_flows) = project(si, t);
             with_scratch_int_from_counts(counts, |int_s| {
-                eval_likelihood_resolved(
-                    &s.resolved, t, projected, observed, &s.aux[local],
-                    params, &self.compiled, int_s, &self.real_s,
+                eval_likelihood_resolved_with_override(
+                    &s.resolved, t, projected, obs_flows.as_deref(), observed, &s.aux[local],
+                    params, &self.compiled, int_s, &self.real_s, None,
                 )
             })
         }).collect()
     }
 
-    /// Project + score from raw per-particle arrays. Used by PGAS which
-    /// carries `counts` and the per-stream `acc` as flat Vec<i64>/Vec<u64> and
-    /// has no `ParticleState`.
-    ///
-    /// `acc` is the folded bin vector, length `n_interval_streams()`, indexed
-    /// by `stream_bins`. An Interval stream reads its bins directly; a
-    /// prevalence stream projects from `counts`.
     pub fn log_likelihood_from_flows_and_counts(
         &self,
         acc: &[u64],
@@ -2339,14 +2564,10 @@ impl MultiStreamObsModel {
         params: &[f64],
     ) -> f64 {
         self.score_streams(obs_idx, counts, params, LikelihoodUse::Assimilate, |si, t| {
-            self.project_stream_from_acc(si, acc, counts, params, t)
+            self.project_stream_and_flows_from_acc(si, acc, counts, params, t)
         }).iter().sum()
     }
 
-    /// Per-stream sibling of [`log_likelihood_from_flows_and_counts`]: the
-    /// vector of per-stream log-likelihood contributions whose sum is the
-    /// joint. A stream not scheduled here or a hole contributes `0.0`. Used by
-    /// the prequential recorder to expose per-stream scores; uses no RNG.
     pub fn log_likelihood_per_stream_from_flows_and_counts(
         &self,
         acc: &[u64],
@@ -2355,16 +2576,10 @@ impl MultiStreamObsModel {
         params: &[f64],
     ) -> Vec<f64> {
         self.score_streams(obs_idx, counts, params, LikelihoodUse::Assimilate, |si, t| {
-            self.project_stream_from_acc(si, acc, counts, params, t)
+            self.project_stream_and_flows_from_acc(si, acc, counts, params, t)
         })
     }
 
-    /// The scoring likelihood: per stream, the log-likelihood of the
-    /// held-out value at union index `obs_idx` under this particle's state,
-    /// through the same `score_streams` seam the filter's likelihood uses, so a
-    /// held-out value is evaluated by exactly the code that would have scored
-    /// it had it been assimilated. NaN for a stream holding no held-out
-    /// value here. Uses no RNG and changes no state.
     pub fn held_out_log_likelihood_per_stream_from_flows_and_counts(
         &self,
         acc: &[u64],
@@ -2373,13 +2588,10 @@ impl MultiStreamObsModel {
         params: &[f64],
     ) -> Vec<f64> {
         self.score_streams(obs_idx, counts, params, LikelihoodUse::ScoreHeldOut, |si, t| {
-            self.project_stream_from_acc(si, acc, counts, params, t)
+            self.project_stream_and_flows_from_acc(si, acc, counts, params, t)
         })
     }
 
-    /// Real-acc sibling of [`log_likelihood_from_flows_and_counts`] for the
-    /// deterministic ODE path: the Interval bins are `f64` (un-rounded
-    /// continuous flow), so scoring reads them directly.
     pub fn log_likelihood_from_flows_and_counts_real(
         &self,
         acc: &[f64],
@@ -2388,14 +2600,10 @@ impl MultiStreamObsModel {
         params: &[f64],
     ) -> f64 {
         self.score_streams(obs_idx, counts, params, LikelihoodUse::Assimilate, |si, t| {
-            self.project_stream_from_acc_real(si, acc, counts, params, t)
+            self.project_stream_and_flows_from_acc_real(si, acc, counts, params, t)
         }).iter().sum()
     }
 
-    /// Per-stream sibling of [`log_likelihood_from_flows_and_counts_real`]:
-    /// the vector whose sum is that joint, through the same `score_streams`
-    /// seam. The ODE prequential reads it, so each stream of a deterministic
-    /// trajectory is scored exactly as the ODE likelihood scored it.
     pub fn log_likelihood_per_stream_from_flows_and_counts_real(
         &self,
         acc: &[f64],
@@ -2404,14 +2612,10 @@ impl MultiStreamObsModel {
         params: &[f64],
     ) -> Vec<f64> {
         self.score_streams(obs_idx, counts, params, LikelihoodUse::Assimilate, |si, t| {
-            self.project_stream_from_acc_real(si, acc, counts, params, t)
+            self.project_stream_and_flows_from_acc_real(si, acc, counts, params, t)
         })
     }
 
-    /// One draw per stream from the observation model at union index
-    /// `obs_idx`, given the real-valued Interval bins of a deterministic ODE
-    /// trajectory. The real-acc sibling of the particle path's
-    /// [`ObservationModel::sample`]; both route through `sample_streams`.
     pub fn sample_from_flows_and_counts_real(
         &self,
         acc: &[f64],
@@ -2421,28 +2625,17 @@ impl MultiStreamObsModel {
         rng: &mut StatefulRng,
     ) -> Vec<f64> {
         self.sample_streams(obs_idx, counts, params, rng, |si, t| {
-            self.project_stream_from_acc_real(si, acc, counts, params, t)
+            self.project_stream_and_flows_from_acc_real(si, acc, counts, params, t)
         })
     }
 
-    /// Shared per-stream sampling loop, the sampling twin of
-    /// `score_streams`: `project(stream_idx, t)` supplies each stream's
-    /// projected value, the only thing that differs between the integer
-    /// (particle) and real (ODE) accumulator paths. A stream not scheduled at
-    /// this union index (a sibling's cadence) yields NaN and consumes no RNG.
-    ///
-    /// Uses [`try_sample_obs_resolved`] rather than infallible
-    /// `sample_obs_resolved` (gh#1458): when the observation kernel is
-    /// undefined (for example, an unregularized `0 / 0` flow ratio against
-    /// `n > 0` trials), returns `f64::NAN` without consuming RNG and never
-    /// fabricates `0.0`.
     fn sample_streams(
         &self,
         obs_idx: usize,
         counts: &[i64],
         params: &[f64],
         rng: &mut StatefulRng,
-        project: impl Fn(usize, f64) -> f64,
+        project: impl Fn(usize, f64) -> (f64, Option<Vec<f64>>),
     ) -> Vec<f64> {
         let t = self.obs_times[obs_idx];
         (0..self.streams.len()).map(|si| {
@@ -2451,17 +2644,12 @@ impl MultiStreamObsModel {
                 Some(l) => l,
                 None => return f64::NAN,
             };
-            let projected = project(si, t);
-            // Likelihood arguments are evaluated against the actual state,
-            // as in `score_streams`.
+            let (projected, obs_flows) = project(si, t);
             with_scratch_int_from_counts(counts, |int_s| {
-                match try_sample_obs_resolved(
-                    &s.resolved, t, projected, &s.aux[local], params,
+                try_sample_obs_resolved_with_flows(
+                    &s.resolved, t, projected, obs_flows.as_deref(), &s.aux[local], params,
                     &self.compiled, int_s, &self.real_s, rng,
-                ) {
-                    Ok(v) => v,
-                    Err(_) => f64::NAN,
-                }
+                ).unwrap_or(f64::NAN)
             })
         }).collect()
     }
@@ -2574,10 +2762,14 @@ impl MultiStreamObsModel {
 
     /// Whether stream `si`'s accumulated flow bins are empty in a way that
     /// leaves a windowed-flow observation kernel undefined (e.g. a `FlowRatio`
-    /// with zero denominator events over the row's window).
+    /// with zero denominator events, or a `FlowBindings` stream where a bound
+    /// accumulated flow is zero over the row's window).
     fn is_zero_flow_undefined(&self, si: usize, acc: &[u64]) -> bool {
         match (&self.streams[si].projection, self.stream_bins[si]) {
             (StreamProjection::FlowRatio { .. }, Some(b)) => acc[b.first + 1] == 0,
+            (StreamProjection::FlowBindings { .. }, Some(b)) => {
+                (b.first..b.first + b.len).any(|k| acc[k] == 0)
+            }
             _ => false,
         }
     }
@@ -2618,20 +2810,28 @@ impl MultiStreamObsModel {
             // One call to `score_streams` per particle, so the per-stream
             // terms explained below are the terms the filter weighted with.
             let scores = self.score_streams(obs_idx, counts, params, LikelihoodUse::Assimilate, |si, ti| {
-                self.project_stream_from_acc(si, acc, counts, params, ti)
+                self.project_stream_and_flows_from_acc(si, acc, counts, params, ti)
             });
             for si in 0..n_streams {
                 if matches!(cells[si], ObsCellState::NotScheduled) {
                     continue;
                 }
-                let projected = self.project_stream(si, acc, counts, params, obs_idx);
-                if projected.is_nan() {
-                    n_nan[si] += 1;
-                } else {
-                    if projected == 0.0 {
-                        n_zero[si] += 1;
+                let s = &self.streams[si];
+                let (projected, obs_flows) =
+                    self.project_stream_and_flows_from_acc(si, acc, counts, params, t);
+                let has_projected = !matches!(
+                    s.projection,
+                    StreamProjection::FlowBindings { projected: None, .. }
+                );
+                if has_projected {
+                    if projected.is_nan() {
+                        n_nan[si] += 1;
+                    } else {
+                        if projected == 0.0 {
+                            n_zero[si] += 1;
+                        }
+                        projections[si].push(projected);
                     }
-                    projections[si].push(projected);
                 }
                 // A `Hole` has no value to score against, so it can neither
                 // refuse nor be explained.
@@ -2639,12 +2839,11 @@ impl MultiStreamObsModel {
                 if scores[si] != f64::NEG_INFINITY {
                     continue;
                 }
-                let s = &self.streams[si];
                 let local = s.at_union[obs_idx].expect("a scored cell has a local index");
                 let mut cause = with_scratch_int_from_counts(counts, |int_s| {
-                    explain_likelihood_neg_inf(
-                        &s.resolved, t, projected, observed, &s.aux[local], params,
-                        &self.compiled, int_s, &self.real_s,
+                    explain_likelihood_neg_inf_with_flows(
+                        &s.resolved, t, projected, obs_flows.as_deref(), observed,
+                        &s.aux[local], params, &self.compiled, int_s, &self.real_s,
                     )
                 });
                 // Dedicated diagnostic when a windowed-flow stream evaluates a
@@ -2658,8 +2857,8 @@ impl MultiStreamObsModel {
                     if arg != "n" && self.is_zero_flow_undefined(si, acc) {
                         let n_trials = with_scratch_int_from_counts(counts, |int_s| {
                             eval_trial_count(
-                                &s.resolved, t, projected, &s.aux[local], params,
-                                &self.compiled, int_s, &self.real_s,
+                                &s.resolved, t, projected, obs_flows.as_deref(),
+                                &s.aux[local], params, &self.compiled, int_s, &self.real_s,
                             )
                         });
                         cause = NegInfCause::UndefinedFlowKernel {
@@ -2738,11 +2937,12 @@ impl MultiStreamObsModel {
                 Some(ObsCell::Scalar(v)) => v,
                 Some(ObsCell::HeldOut(_)) | None => continue,
             };
-            let projected = self.project_stream_from_acc(si, acc, counts, params, t);
+            let (projected, obs_flows) =
+                self.project_stream_and_flows_from_acc(si, acc, counts, params, t);
             with_scratch_int_from_counts(counts, |int_s| {
-                eval_likelihood_resolved_grad(
-                    &s.resolved, t, projected, observed, &s.aux[local],
-                    params, &self.compiled, int_s, &self.real_s,
+                eval_likelihood_resolved_grad_with_override(
+                    &s.resolved, t, projected, obs_flows.as_deref(), observed, &s.aux[local],
+                    params, &self.compiled, int_s, &self.real_s, None,
                     estimated_to_model, &mut grad,
                 );
             });
@@ -2845,27 +3045,18 @@ impl MultiStreamObsModel {
                     Some(ObsCell::Scalar(v)) => v,
                     Some(ObsCell::HeldOut(_)) | None => continue,
                 };
-                // Continuous `projected` and `∂projected/∂θ`, read off the record.
-                let (projected, dproj): (f64, Vec<f64>) = match &s.projection {
+                // Continuous `projected`, `∂projected/∂θ`, and optional `obs_flows` slice
+                // (for `FlowBindings`), read off the record.
+                let (projected, dproj, obs_flows_range): (f64, Vec<f64>, Option<BinRange>) = match &s.projection {
                     StreamProjection::FlowSum(_) => {
-                        // Read the per-stream bin, not `rec.inc`: the record is the
-                        // union-interval tally, and only `acc` carries this
-                        // stream's own reporting window. Every `FlowSum` stream
-                        // owns a bin by construction (`stream_bins`).
                         let slot = self.stream_bins[si]
                             .expect("a FlowSum stream must own an Interval acc slot")
                             .first;
                         let p = acc[slot];
                         let dp = acc_sens[slot * d..(slot + 1) * d].to_vec();
-                        (p, dp)
+                        (p, dp, None)
                     }
                     StreamProjection::FlowRatio { .. } => {
-                        // The two bins and their sensitivity blocks, numerator at
-                        // `first` and denominator at `first + 1`, folded and reset
-                        // by the same slot map as the values. The quotient rule:
-                        // ∂(a/b)/∂θ_k = (b·∂a_k − a·∂b_k) / b². With b = 0 the
-                        // value is NaN and the contribution is 0, the convention
-                        // every kernel in `obs_loglik.rs` follows at its −∞ floor.
                         let b = self.stream_bins[si]
                             .expect("a FlowRatio stream must own two Interval acc slots");
                         let (na, nb) = (b.first, b.first + 1);
@@ -2879,7 +3070,44 @@ impl MultiStreamObsModel {
                                 dp[k] = (b_v * da - a_v * db) / (b_v * b_v);
                             }
                         }
-                        (p, dp)
+                        (p, dp, None)
+                    }
+                    StreamProjection::FlowBindings { projected: proj_expr_opt, .. } => {
+                        let b = self.stream_bins[si]
+                            .expect("a FlowBindings stream must own Interval acc slots");
+                        let flow_vals = &acc[b.first..b.first + b.len];
+                        let mut dp = vec![0.0; d];
+                        let p = if let Some(proj_expr) = proj_expr_opt {
+                            let placeholder = crate::state::IntState::new(rec.counts.len());
+                            let ctx = crate::propensity::EvalCtx {
+                                model: &self.compiled, int_s: &placeholder, real_s: &real_s,
+                                params, t, dt: 0.0, projected: None, aux: None,
+                                int_float_override: Some(&rec.counts), per_eval: None,
+                                obs_flows: Some(flow_vals), in_observation: true,
+                            };
+                            let pv = eval_resolved(proj_expr, &ctx);
+                            for (slot, dproj_dflow) in &s.projection_flow_grad {
+                                let g = eval_resolved(dproj_dflow, &ctx);
+                                if g.is_finite() {
+                                    let bin_idx = b.first + *slot;
+                                    for k in 0..d {
+                                        dp[k] += g * acc_sens[bin_idx * d + k];
+                                    }
+                                }
+                            }
+                            for (j, dproj_dcomp) in &s.projection_state_grad {
+                                let g = eval_resolved(dproj_dcomp, &ctx);
+                                if g.is_finite() {
+                                    for k in 0..d {
+                                        dp[k] += g * rec.state_sens[j * d + k];
+                                    }
+                                }
+                            }
+                            pv
+                        } else {
+                            f64::NAN
+                        };
+                        (p, dp, Some(b))
                     }
                     StreamProjection::IntCompSum(idxs) => {
                         let p = idxs.iter().map(|&i| rec.counts[i]).sum();
@@ -2889,22 +3117,9 @@ impl MultiStreamObsModel {
                                 dp[k] += rec.state_sens[i * d + k];
                             }
                         }
-                        (p, dp)
+                        (p, dp, None)
                     }
                     StreamProjection::Expr(value_expr) => {
-                        // Continuous eval at the trajectory state (`rec.counts`,
-                        // unrounded), so the projected value is smooth in θ. Its
-                        // ∂/∂compartment chains through the forward sensitivity S:
-                        // ∂projected/∂θ_k = Σ_j (∂proj/∂x_j) · state_sens[j,k].
-                        // The int-state is a placeholder; the continuous state
-                        // rides `int_float_override`.
-                        //
-                        // An empty resolved gradient here would make the whole
-                        // factor 2 silently zero. The capability gate refuses a
-                        // DerivedExpr with no ∂proj/∂compartment, and `det_grad`,
-                        // the only caller of `ode_loglik_and_grad`, runs the gate
-                        // first; the assertion keeps a new caller that skips the
-                        // gate from producing a zero gradient unnoticed.
                         debug_assert!(
                             !s.projection_state_grad.is_empty(),
                             "DerivedExpr stream '{}' reached ODE scoring with an empty projection \
@@ -2917,6 +3132,7 @@ impl MultiStreamObsModel {
                             model: &self.compiled, int_s: &placeholder, real_s: &real_s,
                             params, t, dt: 0.0, projected: None, aux: None,
                             int_float_override: Some(&rec.counts), per_eval: None,
+                            obs_flows: None, in_observation: true,
                         };
                         let p = eval_resolved(value_expr, &ctx);
                         let mut dp = vec![0.0; d];
@@ -2926,30 +3142,49 @@ impl MultiStreamObsModel {
                                 dp[k] += g * rec.state_sens[j * d + k];
                             }
                         }
-                        (p, dp)
+                        (p, dp, None)
                     }
                 };
-                // Value and factor 1 inside the scratch; pass continuous `rec.counts`
-                // via `int_float_override` so any state or derived-binding reads inside
-                // likelihood args or their compiler-emitted gradients match the unrounded
-                // continuous `projected` value computed above.
-                let dl_dproj = with_scratch_int_from_counts(&counts_i64, |int_s| {
+                let obs_flows: Option<&[f64]> =
+                    obs_flows_range.map(|b| &acc[b.first..b.first + b.len]);
+                // Value, factor 1, factor 2a (`dlogp_dprojected`), and factor 2b
+                // (`dlogp_dobs_flow` for direct `ObsFlowRef` in likelihood args).
+                let (dl_dproj, dl_dflow) = with_scratch_int_from_counts(&counts_i64, |int_s| {
                     total_ll += eval_likelihood_resolved_with_override(
-                        &s.resolved, t, projected, observed, &s.aux[local],
+                        &s.resolved, t, projected, obs_flows, observed, &s.aux[local],
                         params, &self.compiled, int_s, &real_s, Some(&rec.counts),
                     );
                     eval_likelihood_resolved_grad_with_override(
-                        &s.resolved, t, projected, observed, &s.aux[local],
+                        &s.resolved, t, projected, obs_flows, observed, &s.aux[local],
                         params, &self.compiled, int_s, &real_s, Some(&rec.counts),
                         estimated_to_model, &mut grad,
                     );
-                    dlogp_dprojected(
-                        &s.resolved, t, projected, observed, &s.aux[local],
+                    let dl_dp = dlogp_dprojected_with_flows(
+                        &s.resolved, t, projected, obs_flows, observed, &s.aux[local],
                         params, &self.compiled, int_s, &real_s, Some(&rec.counts),
-                    )
+                    );
+                    let dl_df = obs_flows.map(|fv| {
+                        dlogp_dobs_flow(
+                            &s.resolved, t, projected, fv, observed, &s.aux[local],
+                            params, &self.compiled, int_s, &real_s, Some(&rec.counts),
+                        )
+                    });
+                    (dl_dp, dl_df)
                 });
-                for k in 0..d {
-                    grad[k] += dl_dproj * dproj[k];
+                if dl_dproj != 0.0 {
+                    for k in 0..d {
+                        grad[k] += dl_dproj * dproj[k];
+                    }
+                }
+                if let (Some(b), Some(dl_df)) = (obs_flows_range, dl_dflow) {
+                    for (slot, &g_flow) in dl_df.iter().enumerate() {
+                        if g_flow != 0.0 && g_flow.is_finite() {
+                            let bin_idx = b.first + slot;
+                            for k in 0..d {
+                                grad[k] += g_flow * acc_sens[bin_idx * d + k];
+                            }
+                        }
+                    }
                 }
             }
             // Reset after scoring: only the bins whose reset schedule fires at
@@ -3043,7 +3278,7 @@ impl ObservationModel<ParticleState> for MultiStreamObsModel {
         // Not scheduled at this union index (a sibling's cadence): NaN marks
         // the absent cell and no RNG is consumed for it — `sample_streams`.
         self.sample_streams(obs_idx, &state.counts, params, rng, |si, t| {
-            self.project_stream_from_acc(si, &state.acc, &state.counts, params, t)
+            self.project_stream_and_flows_from_acc(si, &state.acc, &state.counts, params, t)
         })
     }
 
@@ -3053,19 +3288,16 @@ impl ObservationModel<ParticleState> for MultiStreamObsModel {
         let t = self.obs_times[obs_idx];
         (0..self.streams.len()).map(|si| {
             let s = &self.streams[si];
-            // Not scheduled at this union index: no value here (NaN placeholder,
-            // preserving the output-vector shape). Homogeneous: always `Some`.
             let local = match s.at_union[obs_idx] {
                 Some(l) => l,
                 None => return f64::NAN,
             };
-            let projected = self.project_stream_from_acc(
+            let (projected, obs_flows) = self.project_stream_and_flows_from_acc(
                 si, &state.acc, &state.counts, params, t,
             );
-            // Likelihood arguments read the actual state, as in `score_streams`.
             with_scratch_int_from_counts(&state.counts, |int_s| {
-                eval_obs_mean_resolved(
-                    &s.resolved, t, projected, &s.aux[local], params,
+                eval_obs_mean_resolved_with_flows(
+                    &s.resolved, t, projected, obs_flows.as_deref(), &s.aux[local], params,
                     &self.compiled, int_s, &self.real_s,
                 )
             })
@@ -3132,6 +3364,7 @@ mod bind_tests {
             covers: None,
             projection: Projection::CumulativeFlow("inc".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: Likelihood::Poisson(PoissonLikelihood {
                 rate: ir::Diffable::new(Expr::Projected(ProjectedExpr { projected: () })),
             }),
@@ -3471,6 +3704,7 @@ mod period_and_covers_tests {
             covers: None,
             projection: Projection::CurrentPop("I".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: Likelihood::Poisson(PoissonLikelihood {
                 rate: ir::Diffable::new(Expr::Projected(ProjectedExpr { projected: () })),
             }),
@@ -3812,6 +4046,7 @@ mod hole_scoring_tests {
                     covers: None,
                     projection: Projection::CumulativeFlow("recovery".into()),
                     projection_state_grad: Default::default(),
+                    projection_flow_grad: Default::default(),
                     likelihood: Likelihood::Poisson(PoissonLikelihood {
                         // rate = rho * projected
                         rate: ir::Diffable::new(Expr::BinOp(BinOpWrap { bin_op: BinOpExpr {

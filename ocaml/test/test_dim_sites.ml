@@ -22,15 +22,15 @@
 
 let expr_keys = [
   "const"; "param"; "const_ref"; "pop"; "pop_sum"; "reduce"; "binding_ref";
-  "per_eval_ref"; "time"; "dt"; "projected"; "obs_column_ref"; "obs_anchor";
+  "per_eval_ref"; "time"; "dt"; "projected"; "obs_column_ref"; "obs_flow_ref"; "obs_anchor";
   "forcing_basis"; "bin_op"; "un_op"; "cond"; "time_func"; "table_lookup";
   "unchecked_dim"; "unit_literal"; "var";
 ]
 
 let exempt_keys = [
   "rate_grad"; "rate_state_grad"; "sigma_sq_grad"; "grad"; "proj_grad";
-  "ic_grad"; "projection_state_grad"; "per_eval_bindings"; "lineage";
-  "lets"; "jacobian"; "second_derivatives";
+  "flow_grad"; "ic_grad"; "projection_state_grad"; "projection_flow_grad";
+  "per_eval_bindings"; "lineage"; "lets"; "jacobian"; "second_derivatives";
 ]
 
 (* The leaves without payload are written with a null value; a reducer such

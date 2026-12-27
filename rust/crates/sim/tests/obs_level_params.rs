@@ -84,6 +84,7 @@ fn model_with_obs_param() -> (Arc<CompiledModel>, Vec<f64>) {
                 covers: None,
                 projection: Projection::CumulativeFlow("death".into()),
                 projection_state_grad: Default::default(),
+                projection_flow_grad: Default::default(),
                 likelihood: Likelihood::NegBinomial(NegBinomialLikelihood {
                     // mean = projected (cumulative deaths)
                     mean: ir::Diffable::new(Expr::Projected(ProjectedExpr { projected: () })),

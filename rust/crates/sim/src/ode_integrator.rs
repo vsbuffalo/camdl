@@ -88,7 +88,7 @@ fn eval_ode_derivs(
     t: f64,
     dt: f64,
 ) -> Result<Vec<f64>, SimError> {
-    let ctx = EvalCtx { model, int_s, real_s, params, t, dt, projected: None, aux: None, int_float_override: None, per_eval: None };
+    let ctx = EvalCtx { model, int_s, real_s, params, t, dt, projected: None, aux: None, int_float_override: None, per_eval: None, obs_flows: None, in_observation: false };
     // Indexed by real-compartment position, which is what `rk4_step_raw`
     // applies them by. Equations are in `ode {}` block order, which need not be
     // compartment declaration order, so each goes through `ode_real_indices`

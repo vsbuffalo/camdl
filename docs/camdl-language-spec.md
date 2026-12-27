@@ -4266,22 +4266,50 @@ could share a level name.
 
 **Flows.** `incidence(tr)` is the number of `tr` events in the period the row
 covers (§12.1.1). It takes exactly one transition: several is **E203** and none
-is **E250**. It may appear only as the whole right-hand side of
-`projected = …`, under `sum(…)`, and as a term of a sum of such terms; it is not
-an expression function. Two flows observed as one column are added,
-`incidence(a) + incidence(b)`, and the strata of one family are pooled with
-`sum(a in age, incidence(tr[a]))`. The two forms combine into one list of
-flows (§25.4). A `where` guard on the sum prunes its domain as it does in a rate
-expression: `sum(p in patch where p != north, incidence(infection[p]))` pools
-the remaining levels.
+is **E250**. It may appear as the whole right-hand side of `projected = …` (or
+a stream-local flow binding `let … = …`, below), under `sum(…)`, and as a term
+of a sum of such terms; it is not a general expression function. Two flows
+observed as one column are added, `incidence(a) + incidence(b)`, and the strata
+of one family are pooled with `sum(a in age, incidence(tr[a]))`. The two forms
+combine into one list of flows (§25.4). A `where` guard on the sum prunes its
+domain as it does in a rate expression:
+`sum(p in patch where p != north, incidence(infection[p]))` pools the remaining
+levels.
 
-A projection whose leaves are all flows accumulates over the row's period; one
+In a bare `projected = …` expression (without stream-local flow bindings), a
+projection whose leaves are all flows accumulates over the row's period; one
 whose leaves are all states is read at an instant. Mixing the two is **E341**,
-and so is any operation on flows other than addition and the one ratio below:
-weighting a term (`rho * incidence(a)`, `rho * sum(p in patch,
-incidence(infection[p]))`), subtracting one, dividing by a constant or a state,
-or dividing twice. A per-stream reporting rate belongs in the measurement:
-`cases ~ poisson(rate = rho * projected)`.
+and so is any operation on bare `incidence(…)` terms other than addition and
+the one ratio below: weighting a term (`rho * incidence(a)`), subtracting one,
+dividing by a constant or a state, or dividing twice. To combine accumulated
+flows with parameters, constants, or other flows using arbitrary arithmetic,
+bind each accumulated flow locally inside the observation stream with `let`
+(below). For a simple reporting scale on a single sum, put the rate in the
+measurement: `cases ~ poisson(rate = rho * projected)`.
+
+**Stream-local accumulated flow bindings.** Inside an observation stream block,
+one or more `let` declarations may bind accumulated flows over the row's period
+(scalar `let adults = incidence(infect[adult])`, or indexed
+`let inc[a in age] = incidence(infect[a])` with optional `where` guard). Each
+right-hand side must be a valid sum of `incidence(…)` terms (dimension `[P]`);
+an empty sum or empty `where` domain is **E351**, and anything else on the
+right-hand side of a stream-local `let` is **E341**. Each declared binding is
+accumulated over the stream's `covers` window and reset alongside the stream.
+
+Once bound, flow-binding names may be used in arbitrary arithmetic expressions
+inside `projected = …` and/or directly inside the stream's likelihood arguments
+(for example regularized proportions
+`projected = (adults + tau * p0) / (adults + preschool + tau)`, weighted sums
+`projected = sum(a in age, w[a] * inc[a])`, or differences). Mixing flow
+bindings with compartment state reads in `projected` is allowed when the
+expression is well-dimensioned; all flow bindings still require `covers` (or
+`window_start`/`window_stop`, **E350**). When a stream declares stream-local
+flow bindings, `projected = …` is optional: omitting `projected` lets the
+likelihood reference the bound names directly, and `camdl simulate --projected-out`
+writes one column per declared flow binding (`<binding_name>`) in place of a
+single `projected` column. Referencing a stream-local flow binding outside its
+own stream (or referencing `projected` when `projected` was omitted) is
+refused (**E200** / **E538**).
 
 **Ratios of flows.** One sum of flows may be divided by another:
 `incidence(a) / (incidence(a) + incidence(b))` is the fraction of the period's
@@ -4291,14 +4319,21 @@ dimensionless, so it fits a probability argument (`binomial`'s `p`,
 `beta_binomial`'s `mean`, `beta`'s `mean`, `bernoulli`'s `p`), and a count
 family (`poisson`, `neg_binomial`) refuses it with **E304**.
 
-When no denominator event occurs in a period the ratio is undefined and the
-projection is `NaN`. Under `binomial` and `beta_binomial` a row with `n = 0`
-then scores exactly 0 and a row with `n > 0` is refused, with the argument
-named; under `beta` and `bernoulli` the row is refused. The numerator need not
-count a subset of the denominator's events: `incidence(die) /
-incidence(onset)` is the case fatality within a period and exceeds 1 on a
-trajectory whose deaths outnumber its onsets, which a binomial scores as
-impossible.
+When no denominator event occurs in a period the unregularized ratio `0 / 0` is
+undefined (`NaN`), identically whether written as a bare ratio or via
+stream-local flow bindings (`let a = incidence(...); let b = incidence(...); a / (a + b)`).
+Under `binomial` and `beta_binomial` a row with `n = 0` then scores exactly 0,
+and a row with `n > 0` scores `-inf` and is diagnosed as an undefined flow
+kernel (failing the filter rather than being treated as genuine zero
+likelihood); under `beta` and `bernoulli` the row scores `-inf`. Note that
+`--allow-degenerate-rates` applies only to transition-rate evaluation and never
+coerces `0 / 0` or undefined observation arithmetic to `0`. Regularized ratios
+written with stream-local flow bindings such as
+`(adults + tau * p0) / (adults + preschool + tau)` remain well-defined (`p0`)
+on zero-event windows. The numerator need not count a subset of the
+denominator's events: `incidence(die) / incidence(onset)` is the case fatality
+within a period and exceeds 1 on a trajectory whose deaths outnumber its
+onsets, which a binomial scores as impossible.
 
 **Ratios of rates.** A projection that divides an expression at least one of
 whose additive terms is structurally equal to a transition's rate, such as

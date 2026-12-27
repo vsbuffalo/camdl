@@ -37,7 +37,7 @@ use crate::expr::{
     BinOp, BinOpExpr, BinOpWrap, BindingRefWrap, CondExpr, CondWrap, ConstExpr, ConstRefExpr,
     DtExpr, Expr,
     BasisSpace, ForcingBasisRef, ForcingBasisWrap,
-    ObsAnchorWrap, ObsColumnRefExpr, ParamExpr, PerEvalRefWrap, PopExpr, PopSumExpr,
+    ObsAnchorWrap, ObsColumnRefExpr, ObsFlowRefExpr, ParamExpr, PerEvalRefWrap, PopExpr, PopSumExpr,
     ProjectedExpr, ReduceWrap, TableLookupExpr, TableLookupWrap, TimeExpr, TimeFuncRef,
     TimeFuncWrap, UnOp, UnOpExpr, UnOpWrap, UncheckedDimExpr, UncheckedDimWrap, UnitLiteralExpr,
     UnitLiteralWrap,
@@ -57,8 +57,8 @@ use crate::model::{
 use crate::observation::{
     BernoulliLikelihood, BetaBinomialLikelihood, BetaLikelihood, BinomialLikelihood,
     NegBinomialLikelihood, NormalLikelihood, PoissonLikelihood,
-    ZeroInflatedNegBinomialLikelihood, ColumnRole, Covers, Likelihood, ObsColumn, ObservationModel, ObservationSchedule,
-    Projection, RegularSchedule, StratumKey,
+    ZeroInflatedNegBinomialLikelihood, ColumnRole, Covers, Likelihood, ObsColumn, ObsFlowBinding,
+    ObservationModel, ObservationSchedule, Projection, RegularSchedule, StratumKey,
 };
 use crate::ode_equation::OdeEquation;
 use crate::parameter::{
@@ -113,7 +113,7 @@ impl ContentAddressed for Diffable {
     fn hash_into(&self, h: &mut CanonicalHasher) {
         // Exhaustive destructure: a new IR field must not silently escape the
         // model hash — add it below, or bind it `_` with the reason.
-        let Diffable { expr, grad: _, proj_grad: _ } = self;
+        let Diffable { expr, grad: _, proj_grad: _, flow_grad: _ } = self;
         header(h, "ir::deriv::Diffable");
         // Only the semantic argument `expr` is identity. The classified gradient
         // maps `grad` (∂arg/∂θ) and `proj_grad` (∂arg/∂projected) are
@@ -312,6 +312,10 @@ impl ContentAddressed for Expr {
                 h.write_f64_bits(*value);
                 dim.hash_into(h);
                 h.write_str(unit);
+            }
+            Expr::ObsFlowRef(ObsFlowRefExpr { obs_flow_ref }) => {
+                h.write_u32(21);
+                h.write_str(obs_flow_ref);
             }
         }
     }
@@ -653,6 +657,15 @@ impl ContentAddressed for Parameter {
 
 // ── observation.rs ───────────────────────────────────────────────────────────
 
+impl ContentAddressed for ObsFlowBinding {
+    fn hash_into(&self, h: &mut CanonicalHasher) {
+        let ObsFlowBinding { name, flows } = self;
+        header(h, "ir::observation::ObsFlowBinding");
+        h.write_str(name);
+        flows.hash_into(h);
+    }
+}
+
 impl ContentAddressed for Projection {
     fn hash_into(&self, h: &mut CanonicalHasher) {
         header(h, "ir::observation::Projection");
@@ -685,6 +698,12 @@ impl ContentAddressed for Projection {
                 h.write_u32(5);
                 numerator.hash_into(h);
                 denominator.hash_into(h);
+            }
+            // Stream-local accumulated flow bindings, then optional projected expr.
+            Projection::FlowBindings { bindings, projected } => {
+                h.write_u32(6);
+                bindings.hash_into(h);
+                projected.hash_into(h);
             }
         }
     }
@@ -847,7 +866,7 @@ impl ContentAddressed for ObservationModel {
         // model hash — add it below, or bind it `_` with the reason.
         let ObservationModel {
             name, source, columns, scored, emit_schedule, stratum, covers, projection,
-            projection_state_grad: _, likelihood,
+            projection_state_grad: _, projection_flow_grad: _, likelihood,
         } = self;
         header(h, "ir::observation::ObservationModel");
         h.write_str(name);

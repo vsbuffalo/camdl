@@ -126,7 +126,7 @@ fn main() {
         aux: None,
         int_float_override: None,
         per_eval: per_eval_scratch.as_deref(),
-    };
+    obs_flows: None, in_observation: false };
 
     // ── Bit-exactness: eval_flat must match eval_resolved on every rate ──
     let check = |vm: &FlatVm, name: &str| -> u64 {
@@ -165,7 +165,7 @@ fn main() {
                 params: black_box(params.as_slice()), t: black_box(0.0), dt: 1.0,
                 projected: None, aux: None, int_float_override: None,
                 per_eval: per_eval_scratch.as_deref(),
-            };
+            obs_flows: None, in_observation: false };
             for i in 0..n_tr {
                 acc += eval_resolved(&rates[i], &ctx);
             }
@@ -184,7 +184,7 @@ fn main() {
                 params: black_box(params.as_slice()), t: black_box(0.0), dt: 1.0,
                 projected: None, aux: None, int_float_override: None,
                 per_eval: per_eval_scratch.as_deref(),
-            };
+            obs_flows: None, in_observation: false };
             for i in 0..n_tr {
                 acc += eval_flat(vm, &vm.rates[i], &ctx, &mut scratch, &mut cache);
             }

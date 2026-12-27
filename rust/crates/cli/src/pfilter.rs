@@ -3558,6 +3558,7 @@ mod tests {
             covers: Some(Covers::From { offset: 0.0, span: 1.0 }),
             projection: Projection::CumulativeFlow("infection".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: Likelihood::Poisson(PoissonLikelihood {
                 rate: ir::Diffable::new(ir::expr::Expr::Projected(ir::expr::ProjectedExpr { projected: () })),
             }),
@@ -4059,6 +4060,7 @@ mod tests {
             covers: None,
             projection: Projection::CurrentPop(format!("I_{level}")),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: Likelihood::Poisson(PoissonLikelihood {
                 rate: ir::Diffable::new(ir::expr::Expr::Projected(ir::expr::ProjectedExpr { projected: () })),
             }),
@@ -4379,6 +4381,7 @@ mod tests {
             covers: None,
             projection: Projection::CurrentPop("I".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood,
         };
         let cols_of = |lik: Likelihood| {

@@ -610,6 +610,24 @@ let diagnose_validate_error ctx (err : Validate.error) : Diagnostics.diagnostic 
             unique valid targets and coordinates, in-range local variable indices, \
             and consistent Jacobian and second-derivative shapes",
       Expander.reparam_loc ctx rp
+    | MalformedFlowBindings (what, site) ->
+      let where = match site with
+        | Validate.InTransition   n -> Printf.sprintf "transition '%s'" n
+        | Validate.InOde          c -> Printf.sprintf "the ODE equation of '%s'" c
+        | Validate.InObservation  n -> Printf.sprintf "observation '%s'" n
+        | Validate.InIntervention n -> Printf.sprintf "intervention '%s'" n
+        | Validate.InBinding      b -> Printf.sprintf "let '%s'" b
+        | Validate.InInit         c -> Printf.sprintf "the initial value of '%s'" c
+        | Validate.InQuantity     q -> Printf.sprintf "quantity '%s'" q
+        | Validate.InNoiseDriver  n -> Printf.sprintf "noise driver '%s'" n
+        | Validate.InDerivedCompartment n -> Printf.sprintf "derived compartment '%s'" n
+      in
+      "E538",
+      Printf.sprintf "malformed observation flow bindings in %s: %s" where what,
+      Some "stream-local flow bindings must be non-empty with unique names and \
+            disjoint transitions, and `obs_flow_ref` may only appear inside its \
+            enclosing observation stream",
+      site_loc site
     | InitLawOnBalanceTarget comp ->
       "E517",
       Printf.sprintf

@@ -259,6 +259,7 @@ fn i_obs(m: &Arc<CompiledModel>, times: &[f64], y: &[f64]) -> MultiStreamObsMode
             emit_schedule: Some(ir::observation::ObservationSchedule::AtTimes(vec![])),
             projection: ir::observation::Projection::CurrentPop("I".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: ir::observation::Likelihood::Poisson(ir::observation::PoissonLikelihood {
                 rate: ir::Diffable::new(ir::expr::Expr::BinOp(ir::expr::BinOpWrap {
                     bin_op: ir::expr::BinOpExpr {
@@ -431,6 +432,7 @@ fn i_obs_nb(m: &Arc<CompiledModel>, times: &[f64], y: &[f64]) -> MultiStreamObsM
             emit_schedule: Some(ir::observation::ObservationSchedule::AtTimes(vec![])),
             projection: ir::observation::Projection::CurrentPop("I".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood: ir::observation::Likelihood::NegBinomial(ir::observation::NegBinomialLikelihood {
                 mean: ir::Diffable::new(mean),
                 dispersion: ir::Diffable {
@@ -440,6 +442,7 @@ fn i_obs_nb(m: &Arc<CompiledModel>, times: &[f64], y: &[f64]) -> MultiStreamObsM
                         ir::deriv::DerivEntry::Grad(Expr::Const(ConstExpr { value: 1.0 })),
                     )]),
                     proj_grad: None,
+                    flow_grad: Default::default(),
                 },
             }),
             stratum: vec![],

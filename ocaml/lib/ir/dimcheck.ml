@@ -268,6 +268,7 @@ let rec expr_to_short_string (e : expr) : string =
   | TableLookup (s, _) -> Printf.sprintf "%s[...]" s
   | Projected -> "projected"
   | ObsColumnRef c -> c
+  | ObsFlowRef f -> f
   | ObsAnchor a ->
     let name = match a.anchor with AnchorFirst -> "first_obs" | AnchorLast -> "last_obs" in
     if a.offset = 0.0 then name
@@ -441,7 +442,16 @@ let declare_model st ~constant_dims ~table_dims (m : model) =
     let (p, t) = tf.dim in Hashtbl.replace st.tf_dims tf.name (make p t)) m.time_functions;
   List.iter (fun (o : observation_model) ->
     (match o.projection with
-     | DerivedExpr _ -> ()
+     | DerivedExpr _ | FlowBindings { bindings = _; projected = Some _ } -> ()
+     | FlowBindings { bindings = _; projected = None } ->
+       (* No `projected = ...` expression: if a quantity references
+          `observations.<name>`, its dimension follows the scored column. *)
+       List.iter (fun (c : obs_column) ->
+         if c.col_name = o.scored then
+           match c.col_role with
+           | RoleValue k -> Option.iter (declare st (Dim_sites.K_stream o.name)) (kind_dim k)
+           | RoleTime | RoleWindowStart | RoleWindowStop | RoleDim _ -> ())
+         o.columns
      | CumulativeFlow _ | CurrentPop _ | CurrentPopSum _ | CumulativeFlowSum _ ->
        declare st (Dim_sites.K_stream o.name) population
      (* A ratio of two accumulated counts is a fraction. *)
@@ -658,6 +668,9 @@ let rec gen st ~(site : Dim_sites.site) ?(local_vars = []) ?(term = false) (e : 
     (match site.stream with
      | Some s -> F (var_form (var_of st (Dim_sites.K_column (s, c))))
      | None -> F (var_form (fresh st)))
+  (* A stream-local accumulated flow binding (`let adults = incidence(...)`)
+     counts events over the row's window, so its dimension is always P. *)
+  | ObsFlowRef _ -> F (const_form population)
   | UncheckedDim u -> F (const_form (make u.dim_p u.dim_t))
   | UnitLiteral u -> F (const_form (make u.dim_p u.dim_t))
   | BinOp b ->
@@ -1014,7 +1027,7 @@ let rec prior_value ~report (e : expr) : prior_value =
   | Cond { pred; then_; else_ } -> ignore (pv pred); ignore (pv then_); ignore (pv else_); Coord
   | Reduce ts -> List.iter (fun t -> ignore (pv t)) ts; Coord
   | UncheckedDim _ | Param _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _
-  | TableLookup _ | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsAnchor _
+  | TableLookup _ | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _
   | ForcingBasis _ -> Coord
 
 (** The dimension a prior argument has in a unit-aware reading of its family,

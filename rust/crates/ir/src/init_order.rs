@@ -56,6 +56,7 @@ fn walk<'a>(
         | Expr::TimeFunc(_)
         | Expr::Projected(_)
         | Expr::ObsColumnRef(_)
+        | Expr::ObsFlowRef(_)
         | Expr::ObsAnchor(_)
         | Expr::ForcingBasis(_)
         | Expr::PerEvalRef(_) => {}

@@ -170,9 +170,10 @@ let mk_obs ?source ?scored ?rate ?(stratum = []) name projection : observation_m
     covers = None;
     projection;
     projection_state_grad = [];
+    projection_flow_grad = [];
     likelihood =
       Poisson { rate = { expr = (match rate with Some e -> e | None -> Projected);
-                         grad = []; proj_grad = None } } }
+                         grad = []; proj_grad = None; flow_grad = [] } } }
 
 (* ── Positive: a genuinely orphan compartment is flagged ─────────────── *)
 
@@ -235,7 +236,8 @@ let test_observation_only_not_dead () =
       covers = None;
       projection = CurrentPop "R";
       projection_state_grad = [];
-      likelihood = Poisson { rate = { expr = Projected; grad = []; proj_grad = None } } } in
+      projection_flow_grad = [];
+      likelihood = Poisson { rate = { expr = Projected; grad = []; proj_grad = None; flow_grad = [] } } } in
   let m = empty_model
     ~compartments:sir_compartments
     ~parameters:[mk_param ~kind:(Some Ir.Rate) "beta"]
@@ -264,8 +266,9 @@ let test_derived_observation_only_not_dead () =
       covers = None;
       projection = DerivedExpr (pop "R" /. (pop "S" +. pop "I" +. pop "R"));
       projection_state_grad = [];
-      likelihood = Normal { mean = { expr = Projected; grad = []; proj_grad = None };
-                            sd = { expr = const 1.0; grad = []; proj_grad = None } } } in
+      projection_flow_grad = [];
+      likelihood = Normal { mean = { expr = Projected; grad = []; proj_grad = None; flow_grad = [] };
+                            sd = { expr = const 1.0; grad = []; proj_grad = None; flow_grad = [] } } } in
   let m = empty_model
     ~compartments:sir_compartments
     ~parameters:[mk_param ~kind:(Some Ir.Rate) "beta"]

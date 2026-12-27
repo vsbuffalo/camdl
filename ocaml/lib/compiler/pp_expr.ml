@@ -51,7 +51,7 @@ let prec_expr : Ir.expr -> int = function
   | Ir.PopSum (_ :: _ :: _) -> prec_binop Ir.Add   (* printed as a chain of [+] *)
   | Ir.Const _ | Ir.UnitLiteral _ | Ir.Param _ | Ir.ConstRef _ | Ir.Pop _ | Ir.PopSum _
   | Ir.Time | Ir.Dt | Ir.TimeFunc _ | Ir.ForcingBasis _ | Ir.TableLookup _ | Ir.Projected
-  | Ir.ObsColumnRef _ -> 10
+  | Ir.ObsColumnRef _ | Ir.ObsFlowRef _ -> 10
   | Ir.ObsAnchor _ -> 10      (* a name (± a number), atomic *)
   | Ir.UncheckedDim _ -> 10   (* function-call-like, atomic *)
   | Ir.Reduce _ -> 10         (* rendered self-parenthesized, atomic *)
@@ -148,7 +148,7 @@ and pp_inner ~mode ~split ~ascii ppf = function
     Fmt.pf ppf "%s(%a, %d)" fn (Term_style.table Fmt.string) forcing index
   | Ir.Projected ->
     Fmt.pf ppf "projected"
-  | Ir.ObsColumnRef c ->
+  | Ir.ObsColumnRef c | Ir.ObsFlowRef c ->
     Term_style.param Fmt.string ppf c
   | Ir.TableLookup (name, idxs) ->
     Term_style.table Fmt.string ppf name;

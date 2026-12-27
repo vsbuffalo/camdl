@@ -245,6 +245,14 @@ pub struct ObsColumnRefExpr {
     pub obs_column_ref: String,
 }
 
+/// `{"obs_flow_ref": "<binding>"}` — a stream-local accumulated flow binding
+/// referenced by name inside its enclosing observation stream's `projected` or
+/// likelihood expression.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ObsFlowRefExpr {
+    pub obs_flow_ref: String,
+}
+
 /// `{"obs_anchor": "last_obs"}` / `{"obs_anchor": {"anchor": …, "offset": …}}` —
 /// an observation anchor ± a constant offset folded by the compiler.
 ///
@@ -333,6 +341,7 @@ pub enum Expr {
     BindingRef(BindingRefWrap),
     PerEvalRef(PerEvalRefWrap),
     ObsColumnRef(ObsColumnRefExpr),
+    ObsFlowRef(ObsFlowRefExpr),
     ObsAnchor(ObsAnchorWrap),
     ForcingBasis(ForcingBasisWrap),
 }
@@ -350,6 +359,8 @@ pub enum RunStateRead {
     Projected,
     /// A per-observation auxiliary data column.
     ObservedColumn(String),
+    /// A stream-local accumulated flow binding.
+    ObservedFlow(String),
     /// An observation anchor, resolved only once a run binds its data.
     ObservationAnchor,
     /// A `BindingRef` or `PerEvalRef` to a name `bindings` does not hold.
@@ -380,6 +391,7 @@ pub fn run_state_read(
         Expr::Dt(_) => Some(RunStateRead::StepSize),
         Expr::Projected(_) => Some(RunStateRead::Projected),
         Expr::ObsColumnRef(w) => Some(RunStateRead::ObservedColumn(w.obs_column_ref.clone())),
+        Expr::ObsFlowRef(w) => Some(RunStateRead::ObservedFlow(w.obs_flow_ref.clone())),
         Expr::ObsAnchor(_) => Some(RunStateRead::ObservationAnchor),
         Expr::BindingRef(w) => body(&w.binding_ref, bindings),
         Expr::PerEvalRef(w) => body(&w.per_eval_ref, per_eval),
@@ -446,6 +458,9 @@ impl Expr {
     }
     pub fn obs_column_ref(name: impl Into<String>) -> Self {
         Expr::ObsColumnRef(ObsColumnRefExpr { obs_column_ref: name.into() })
+    }
+    pub fn obs_flow_ref(name: impl Into<String>) -> Self {
+        Expr::ObsFlowRef(ObsFlowRefExpr { obs_flow_ref: name.into() })
     }
     pub fn obs_anchor(a: crate::anchor::AnchoredTime) -> Self {
         Expr::ObsAnchor(ObsAnchorWrap { obs_anchor: a })
@@ -537,6 +552,9 @@ impl<'de> Deserialize<'de> for Expr {
                     "obs_column_ref" => {
                         Expr::ObsColumnRef(ObsColumnRefExpr { obs_column_ref: map.next_value()? })
                     }
+                    "obs_flow_ref" => {
+                        Expr::ObsFlowRef(ObsFlowRefExpr { obs_flow_ref: map.next_value()? })
+                    }
                     "obs_anchor" => {
                         Expr::ObsAnchor(ObsAnchorWrap { obs_anchor: map.next_value()? })
                     }
@@ -601,6 +619,7 @@ mod deserialize_tests {
             Expr::reduce(vec![]), // empty sum (= 0)
             Expr::binding_ref("N_patch1"),
             Expr::obs_column_ref("tested"),
+            Expr::obs_flow_ref("adults"),
             Expr::per_eval_ref("__licm_0"), // the LICM variant
             // Observation anchors, both wire forms.
             Expr::obs_anchor(crate::anchor::AnchoredTime::bare(crate::anchor::ObsAnchor::Last)),

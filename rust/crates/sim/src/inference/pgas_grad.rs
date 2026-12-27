@@ -91,7 +91,7 @@ pub fn log_transition_density_grad(
     // scratch.
     let ctx = EvalCtx {
         model, int_s: &int_s, real_s: &real_s, params, t, dt, projected: None, aux: None, int_float_override: None, per_eval,
-    };
+    obs_flows: None, in_observation: false };
 
     let n_drivers = model.n_noise_drivers;
     if gammas.len() < n_drivers {
@@ -429,7 +429,7 @@ fn gamma_density_value_and_grad_substep(
     let ctx = EvalCtx {
         model, int_s: &int_s, real_s: &real_s, params, t, dt,
         projected: None, aux: None, int_float_override: None, per_eval,
-    };
+    obs_flows: None, in_observation: false };
 
     // Independent shared environmental noise drivers occupy `gammas[0..n_drivers]`,
     // scored once per driver in the same left-fold order as

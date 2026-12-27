@@ -102,6 +102,7 @@ fn obs_block(name: &str, projection: ir::observation::Projection) -> ir::observa
         covers: None,
         projection,
         projection_state_grad: Default::default(),
+        projection_flow_grad: Default::default(),
         likelihood: Likelihood::NegBinomial(NegBinomialLikelihood {
             mean: ir::Diffable::new(projected_plus(0.5)),
             dispersion: ir::Diffable::new(konst(10.0)),

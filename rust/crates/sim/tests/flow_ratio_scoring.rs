@@ -87,6 +87,7 @@ fn ratio_stream(name: &str, scored_kind: ParamKind, likelihood: Likelihood, extr
             denominator: vec!["comm".into(), "fac".into()],
         },
         projection_state_grad: Default::default(),
+        projection_flow_grad: Default::default(),
         likelihood,
     }
 }
@@ -385,6 +386,7 @@ fn zero_trial_flow_ratio_does_not_poison_sibling_genuine_collapse() {
         covers: Some(Covers::Until { offset: 0.0, span: 7.0 }),
         projection: Projection::CumulativeFlow("comm".into()),
         projection_state_grad: Default::default(),
+        projection_flow_grad: Default::default(),
         likelihood: Likelihood::Poisson(ir::observation::PoissonLikelihood {
             rate: Diffable::new(projected()),
         }),

@@ -221,6 +221,8 @@
     let proj   = ref None in
     let meas   = ref None in
     let covers = ref None in
+    let rev_flow_lets = ref [] in
+    let seen_flow_lets = Hashtbl.create 8 in
     let seen   = Hashtbl.create 8 in
     let has_projected = List.exists (function
         | (`Proj ("projected", _, _, _), _, _) -> true | _ -> false) kvs in
@@ -236,14 +238,25 @@
     List.iter (fun (kv, sp, ep) -> match kv with
       | `Columns c     -> once "`columns`" ~sp ~ep; cols := Some c
       | `Schedule s    -> once "`emit_schedule`" ~sp ~ep; sched := Some s
+      | `FlowLet (fl : obs_flow_let) ->
+        if Hashtbl.mem seen_flow_lets fl.ofl_name then
+          Parser_errors.push_error_hint ~sp ~ep ~code:"E122"
+            ~msg:(Printf.sprintf
+              "observation '%s' declares stream-local flow binding `%s` twice"
+              name fl.ofl_name)
+            ~hint:"give each stream-local `let` binding a distinct name"
+        else begin
+          Hashtbl.replace seen_flow_lets fl.ofl_name ();
+          rev_flow_lets := fl :: !rev_flow_lets
+        end
       | `Proj (key, ksp, kep, p) ->
         if key <> "projected" then begin
           let msg = Printf.sprintf
               "observation '%s': `%s = ...` is not an observation key; the \
                value the likelihood reads is written `projected = ...`"
               name key in
-          let keys = "`columns { ... }`, `covers = ...`, `projected = ...`, \
-                      `emit_schedule = ...` and `<column> ~ D(...)`" in
+          let keys = "`columns { ... }`, `covers = ...`, `let <name> = incidence(...)`, \
+                      `projected = ...`, `emit_schedule = ...` and `<column> ~ D(...)`" in
           (* Offer the rename only when it cannot collide: beside an existing
              `projected` line it would turn this E121 into an E122. *)
           if has_projected then
@@ -268,6 +281,7 @@
     ) kvs;
     { oname = name; oindices = ibs;
       osource = src; ocolumns = !cols;
+      oflow_lets = List.rev !rev_flow_lets;
       omeasurement = !meas; oprojection = !proj;
       oschedule = !sched; ocovers = !covers; odoc = doc;
       oloc = Parser_errors.ast_loc_of ~sp ~ep;
@@ -1329,6 +1343,11 @@ obs_kv:
      usable as ordinary identifiers elsewhere — only `covers` is reserved. *)
   | COVERS EQ e = expr
       { `Covers (build_covers e ~sp:$startpos ~ep:$endpos) }
+  (* Stream-local accumulated flow binding (`let adults = incidence(...)` or
+     indexed `let inc[a in age] = incidence(infection[a])`). *)
+  | LET name = IDENT ibs = index_bindings_opt EQ body = expr
+      { `FlowLet { ofl_name = name; ofl_indices = ibs; ofl_body = body;
+                   ofl_loc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
   (* `<scored_col> ~ Dist(kw = ..., ...)` — the measurement model (§2.1).
      The `| dim` pooling suffix (legal on a prior `~`) is meaningless here and
      is rejected by [obs_measurement_pooled] below. *)

@@ -87,6 +87,10 @@ pub enum ValidationError {
              a union of flows must be disjoint, or every event on it is counted twice")]
     DuplicateFlowInObservation { obs: String, transition: String },
 
+    /// E538 in the OCaml validator. Stream-local flow bindings invariants.
+    #[error("observation '{obs}': malformed flow bindings — {reason}")]
+    MalformedFlowBindings { obs: String, reason: String },
+
     #[error("intervention '{intervention}' action references unknown compartment '{compartment}'")]
     UnknownCompartmentInIntervention { intervention: String, compartment: String },
 
@@ -498,12 +502,94 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
                     }
                 }
             }
+            crate::observation::Projection::FlowBindings { bindings, projected } => {
+                if bindings.is_empty() {
+                    errors.push(ValidationError::MalformedFlowBindings {
+                        obs: obs.name.clone(),
+                        reason: "bindings list is empty".into(),
+                    });
+                }
+                let mut bnames = std::collections::HashSet::new();
+                for b in bindings {
+                    if !bnames.insert(b.name.as_str()) {
+                        errors.push(ValidationError::MalformedFlowBindings {
+                            obs: obs.name.clone(),
+                            reason: format!("duplicate flow binding name '{}'", b.name),
+                        });
+                    }
+                    if b.flows.is_empty() {
+                        errors.push(ValidationError::MalformedFlowBindings {
+                            obs: obs.name.clone(),
+                            reason: format!("flow binding '{}' has no flows", b.name),
+                        });
+                    }
+                    let mut seen = std::collections::HashSet::new();
+                    for tn in &b.flows {
+                        if !tr_names.contains(tn.as_str()) {
+                            errors.push(ValidationError::UnknownTransitionInObservation {
+                                obs: obs.name.clone(),
+                                transition: tn.clone(),
+                            });
+                        }
+                        if !seen.insert(tn.as_str()) {
+                            errors.push(ValidationError::DuplicateFlowInObservation {
+                                obs: obs.name.clone(),
+                                transition: tn.clone(),
+                            });
+                        }
+                    }
+                }
+                if let Some(e) = projected {
+                    check_expr(e, &ctx, false, &mut errors);
+                    check_obs_flow_refs_in_stream(e, &obs.name, &bnames, &mut errors);
+                }
+            }
             crate::observation::Projection::CurrentPop(_)
             | crate::observation::Projection::CurrentPopSum(_)
             | crate::observation::Projection::DerivedExpr(_) => {}
         }
-        // likelihood exprs (projected is allowed)
+        // likelihood exprs (projected is allowed unless FlowBindings omitted it)
         check_likelihood_exprs(&obs.likelihood, &ctx, &mut errors);
+        let allowed_flows: std::collections::HashSet<&str> = match &obs.projection {
+            crate::observation::Projection::FlowBindings { bindings, .. } => {
+                bindings.iter().map(|b| b.name.as_str()).collect()
+            }
+            _ => std::collections::HashSet::new(),
+        };
+        let projected_omitted = matches!(
+            &obs.projection,
+            crate::observation::Projection::FlowBindings { projected: None, .. }
+        );
+        for (_, d) in crate::Differentiable::diffables(&obs.likelihood) {
+            check_obs_flow_refs_in_stream(&d.expr, &obs.name, &allowed_flows, &mut errors);
+            if projected_omitted && expr_mentions_projected(&d.expr) {
+                errors.push(ValidationError::MalformedFlowBindings {
+                    obs: obs.name.clone(),
+                    reason: "likelihood references `projected`, but `projected` is omitted".into(),
+                });
+            }
+        }
+        match &obs.likelihood {
+            crate::observation::Likelihood::Binomial(l) => {
+                check_obs_flow_refs_in_stream(&l.n, &obs.name, &std::collections::HashSet::new(), &mut errors);
+                if projected_omitted && expr_mentions_projected(&l.n) {
+                    errors.push(ValidationError::MalformedFlowBindings {
+                        obs: obs.name.clone(),
+                        reason: "likelihood `n` references `projected`, but `projected` is omitted".into(),
+                    });
+                }
+            }
+            crate::observation::Likelihood::BetaBinomial(l) => {
+                check_obs_flow_refs_in_stream(&l.n, &obs.name, &std::collections::HashSet::new(), &mut errors);
+                if projected_omitted && expr_mentions_projected(&l.n) {
+                    errors.push(ValidationError::MalformedFlowBindings {
+                        obs: obs.name.clone(),
+                        reason: "likelihood `n` references `projected`, but `projected` is omitted".into(),
+                    });
+                }
+            }
+            _ => {}
+        }
     }
 
     // ── Intervention & event action target checks ─────────────────────────────
@@ -899,6 +985,7 @@ fn check_quantity_legal<'a>(
         Expr::Dt(_) => forbid(errors, quantity, "dt"),
         Expr::Projected(_) => forbid(errors, quantity, "projected"),
         Expr::ObsColumnRef(_) => forbid(errors, quantity, "obs_column_ref"),
+        Expr::ObsFlowRef(_) => forbid(errors, quantity, "obs_flow_ref"),
         Expr::PerEvalRef(_) => forbid(errors, quantity, "per_eval_ref"),
         // An observation anchor is a forcing knot, not a value a
         // quantity can read — and a quantity that wants one writes
@@ -1023,7 +1110,7 @@ fn basis_nodes<'a>(e: &'a Expr, out: &mut Vec<&'a crate::expr::ForcingBasisRef>)
         Expr::Reduce(w) => w.reduce.iter().for_each(|t| basis_nodes(t, out)),
         Expr::Const(_) | Expr::UnitLiteral(_) | Expr::Param(_) | Expr::ConstRef(_) | Expr::Pop(_) | Expr::PopSum(_) | Expr::Time(_)
         | Expr::Dt(_) | Expr::TimeFunc(_) | Expr::Projected(_) | Expr::BindingRef(_)
-        | Expr::PerEvalRef(_) | Expr::ObsColumnRef(_) | Expr::ObsAnchor(_) => {}
+        | Expr::PerEvalRef(_) | Expr::ObsColumnRef(_) | Expr::ObsFlowRef(_) | Expr::ObsAnchor(_) => {}
     }
 }
 
@@ -1120,8 +1207,10 @@ fn check_misplaced_forcing_basis(model: &Model, errors: &mut Vec<ValidationError
         sites.extend(spec.exprs());
     }
     for obs in &model.observations {
-        if let Projection::DerivedExpr(e) = &obs.projection {
-            sites.push(e);
+        match &obs.projection {
+            Projection::DerivedExpr(e)
+            | Projection::FlowBindings { projected: Some(e), .. } => sites.push(e),
+            _ => {}
         }
         sites.extend(obs.likelihood.diffables().into_iter().map(|(_, d)| &d.expr));
         match &obs.likelihood {
@@ -1199,7 +1288,7 @@ fn check_gradient_forcing_basis(model: &Model, errors: &mut Vec<ValidationError>
             Expr::Reduce(w) => w.reduce.iter().for_each(|t| walk(t, counts, errors)),
             Expr::Const(_) | Expr::UnitLiteral(_) | Expr::Param(_) | Expr::ConstRef(_) | Expr::Pop(_) | Expr::PopSum(_) | Expr::Time(_)
             | Expr::Dt(_) | Expr::TimeFunc(_) | Expr::Projected(_) | Expr::BindingRef(_)
-            | Expr::PerEvalRef(_) | Expr::ObsColumnRef(_) | Expr::ObsAnchor(_) => {}
+            | Expr::PerEvalRef(_) | Expr::ObsColumnRef(_) | Expr::ObsFlowRef(_) | Expr::ObsAnchor(_) => {}
         }
     }
     let mut each = |entry: &DerivEntry| {
@@ -1221,11 +1310,13 @@ fn check_gradient_forcing_basis(model: &Model, errors: &mut Vec<ValidationError>
     }
     for obs in &model.observations {
         obs.projection_state_grad.iter().for_each(|(_, d)| each(d));
+        obs.projection_flow_grad.iter().for_each(|(_, d)| each(d));
         for (_, d) in obs.likelihood.diffables() {
             d.grad.values().for_each(&mut each);
             if let Some(p) = &d.proj_grad {
                 each(p);
             }
+            d.flow_grad.iter().for_each(|(_, fd)| each(fd));
         }
     }
     for grads in model.ic_grad.values() {
@@ -1247,6 +1338,7 @@ fn first_disallowed_joint_dep<'a>(
         Expr::TimeFunc(w) => Some(format!("forcing '{}'", w.time_func.name)),
         Expr::ForcingBasis(w) => Some(format!("forcing '{}'", w.forcing_basis.name)),
         Expr::ObsColumnRef(w) => Some(format!("observation column '{}'", w.obs_column_ref)),
+        Expr::ObsFlowRef(w) => Some(format!("observation flow binding '{}'", w.obs_flow_ref)),
         Expr::ObsAnchor(_) => Some("observation anchor".into()),
         Expr::Projected(_) => Some("`projected`".into()),
         Expr::BindingRef(w) => {
@@ -1907,11 +1999,106 @@ fn check_expr(expr: &Expr, ctx: &RefCtx<'_>, allow_projected: bool, errors: &mut
         // name against the stream's declared aux columns at load. No
         // model-name resolution applies here.
         Expr::ObsColumnRef(_) => {}
+        // Leaf: a stream-local accumulated flow binding reference. Scoped
+        // checked by `check_obs_flow_refs_in_stream` per observation stream.
+        Expr::ObsFlowRef(_) => {}
         // Leaf, and one the resolver has already substituted away by the
         // time a model is validated on a data-bearing path. Nothing to
         // name-resolve; `CompiledModel::new` is the guard that refuses a model
         // still carrying one.
         Expr::ObsAnchor(_) => {}
+    }
+}
+
+fn check_obs_flow_refs_in_stream(
+    expr: &Expr,
+    obs_name: &str,
+    allowed: &std::collections::HashSet<&str>,
+    errors: &mut Vec<ValidationError>,
+) {
+    match expr {
+        Expr::ObsFlowRef(w) => {
+            if !allowed.contains(w.obs_flow_ref.as_str()) {
+                errors.push(ValidationError::MalformedFlowBindings {
+                    obs: obs_name.to_string(),
+                    reason: format!(
+                        "references undeclared or disallowed flow binding '{}'",
+                        w.obs_flow_ref
+                    ),
+                });
+            }
+        }
+        Expr::BinOp(w) => {
+            check_obs_flow_refs_in_stream(&w.bin_op.left, obs_name, allowed, errors);
+            check_obs_flow_refs_in_stream(&w.bin_op.right, obs_name, allowed, errors);
+        }
+        Expr::UnOp(w) => check_obs_flow_refs_in_stream(&w.un_op.arg, obs_name, allowed, errors),
+        Expr::Cond(w) => {
+            check_obs_flow_refs_in_stream(&w.cond.pred, obs_name, allowed, errors);
+            check_obs_flow_refs_in_stream(&w.cond.then, obs_name, allowed, errors);
+            check_obs_flow_refs_in_stream(&w.cond.else_, obs_name, allowed, errors);
+        }
+        Expr::TableLookup(w) => {
+            for idx in &w.table_lookup.indices {
+                check_obs_flow_refs_in_stream(idx, obs_name, allowed, errors);
+            }
+        }
+        Expr::UncheckedDim(w) => {
+            check_obs_flow_refs_in_stream(&w.unchecked_dim.inner, obs_name, allowed, errors);
+        }
+        Expr::Reduce(w) => {
+            for t in &w.reduce {
+                check_obs_flow_refs_in_stream(t, obs_name, allowed, errors);
+            }
+        }
+        Expr::Const(_)
+        | Expr::UnitLiteral(_)
+        | Expr::Param(_)
+        | Expr::ConstRef(_)
+        | Expr::Pop(_)
+        | Expr::PopSum(_)
+        | Expr::Time(_)
+        | Expr::Dt(_)
+        | Expr::TimeFunc(_)
+        | Expr::ForcingBasis(_)
+        | Expr::Projected(_)
+        | Expr::BindingRef(_)
+        | Expr::PerEvalRef(_)
+        | Expr::ObsColumnRef(_)
+        | Expr::ObsAnchor(_) => {}
+    }
+}
+
+fn expr_mentions_projected(expr: &Expr) -> bool {
+    match expr {
+        Expr::Projected(_) => true,
+        Expr::BinOp(w) => {
+            expr_mentions_projected(&w.bin_op.left) || expr_mentions_projected(&w.bin_op.right)
+        }
+        Expr::UnOp(w) => expr_mentions_projected(&w.un_op.arg),
+        Expr::Cond(w) => {
+            expr_mentions_projected(&w.cond.pred)
+                || expr_mentions_projected(&w.cond.then)
+                || expr_mentions_projected(&w.cond.else_)
+        }
+        Expr::TableLookup(w) => w.table_lookup.indices.iter().any(expr_mentions_projected),
+        Expr::UncheckedDim(w) => expr_mentions_projected(&w.unchecked_dim.inner),
+        Expr::Reduce(w) => w.reduce.iter().any(expr_mentions_projected),
+        Expr::Const(_)
+        | Expr::UnitLiteral(_)
+        | Expr::Param(_)
+        | Expr::ConstRef(_)
+        | Expr::Pop(_)
+        | Expr::PopSum(_)
+        | Expr::Time(_)
+        | Expr::Dt(_)
+        | Expr::TimeFunc(_)
+        | Expr::ForcingBasis(_)
+        | Expr::BindingRef(_)
+        | Expr::PerEvalRef(_)
+        | Expr::ObsColumnRef(_)
+        | Expr::ObsFlowRef(_)
+        | Expr::ObsAnchor(_) => false,
     }
 }
 

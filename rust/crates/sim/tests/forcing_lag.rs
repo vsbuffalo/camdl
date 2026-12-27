@@ -114,7 +114,7 @@ fn eval_vc(model: &CompiledModel, params: &[f64], t: f64) -> f64 {
     let ctx = EvalCtx {
         model, int_s: &int_s, real_s: &real_s, params,
         t, dt: 1.0, projected: None, aux: None, int_float_override: None, per_eval: None,
-    };
+    obs_flows: None, in_observation: false };
     eval_expr(&expr, &ctx).expect("forcing eval must not error")
 }
 
@@ -208,7 +208,7 @@ fn flat_eval_matches_standard_path_for_lagged_forcing() {
         let ctx = EvalCtx {
             model: &cm, int_s: &int_s, real_s: &real_s, params: &params,
             t, dt: 1.0, projected: None, aux: None, int_float_override: None, per_eval: None,
-        };
+        obs_flows: None, in_observation: false };
         let standard = eval_resolved(&cm.resolved.rates[0], &ctx);
         let mut scratch: Vec<f64> = Vec::with_capacity(cap + 16);
         let mut cache = FlatCache::new(vm.n_bindings);

@@ -262,7 +262,7 @@ let rec max_reduce_terms (e : Ir.expr) : int =
     List.fold_left (fun acc i -> max acc (max_reduce_terms i)) 0 idxs
   | UncheckedDim { inner; _ } -> max_reduce_terms inner
   | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _
-  | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsAnchor _ -> 0
+  | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _ -> 0
 
 let max_foi_reduce_terms (m : Ir.model) : int =
   List.fold_left (fun acc (t : Ir.transition) -> max acc (max_reduce_terms t.rate))
@@ -1865,7 +1865,7 @@ let test_table_cell_type_ir_round_trips_through_serde () =
 
 (** Walk an Ir.expr and collect all Pop compartment names. *)
 let rec collect_pops = function
-  | Ir.Const _ | Ir.UnitLiteral _ | Ir.Param _ | Ir.ConstRef _ | Ir.Time | Ir.Dt | Ir.Projected | Ir.ObsColumnRef _
+  | Ir.Const _ | Ir.UnitLiteral _ | Ir.Param _ | Ir.ConstRef _ | Ir.Time | Ir.Dt | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsFlowRef _
   | Ir.ObsAnchor _ -> []
   | Ir.Pop name -> [name]
   | Ir.PopSum names -> names
@@ -3938,7 +3938,7 @@ let test_l401_no_fire_when_dt_used () =
       | Ir.BindingRef _ -> false
       | Ir.PerEvalRef _ -> false
       | Ir.Const _ | Ir.UnitLiteral _ | Ir.Param _ | Ir.ConstRef _ | Ir.Pop _ | Ir.PopSum _ | Ir.ObsAnchor _
-      | Ir.Time | Ir.Projected | Ir.ObsColumnRef _ | Ir.TimeFunc _ | Ir.ForcingBasis _ -> false
+      | Ir.Time | Ir.Projected | Ir.ObsColumnRef _ | Ir.ObsFlowRef _ | Ir.TimeFunc _ | Ir.ForcingBasis _ -> false
     in
     let any_tr_uses_dt = List.exists (fun (t : Ir.transition) ->
       contains_dt t.rate
@@ -5419,7 +5419,7 @@ let test_obs_grad_nonderived_projection () =
      differentiates to a genuine zero, so ∂rate/∂rho = projected. A param not in
      the arg (beta) is a genuine zero → absent key. *)
   let rate = Ir.BinOp { op = Ir.Mul; left = Ir.Param "rho"; right = Ir.Projected } in
-  let lik = Ir.Poisson { rate = { Ir.expr = rate; Ir.grad = []; Ir.proj_grad = None } } in
+  let lik = Ir.Poisson { rate = { Ir.expr = rate; Ir.grad = []; Ir.proj_grad = None; Ir.flow_grad = [] } } in
   match Autodiff.differentiate_likelihood (Ir.CumulativeFlow "inc") lik [ "rho"; "beta" ] [] [] with
   | Ir.Poisson pl ->
     (match List.assoc_opt "rho" pl.rate.grad with
@@ -5436,7 +5436,7 @@ let test_obs_grad_parametric_derived_projection () =
      reaches ∂projected/∂qgam:  ∂rate/∂qgam = rho·P,  ∂rate/∂rho = qgam·P.
      This is the headline gh#180 case — a parametric DerivedExpr projection. *)
   let rate = Ir.BinOp { op = Ir.Mul; left = Ir.Param "rho"; right = Ir.Projected } in
-  let lik = Ir.Poisson { rate = { Ir.expr = rate; Ir.grad = []; Ir.proj_grad = None } } in
+  let lik = Ir.Poisson { rate = { Ir.expr = rate; Ir.grad = []; Ir.proj_grad = None; Ir.flow_grad = [] } } in
   let proj = Ir.DerivedExpr (Ir.BinOp { op = Ir.Mul; left = Ir.Param "qgam"; right = Ir.Pop "P" }) in
   let expect_qgam = Ir.BinOp { op = Ir.Mul; left = Ir.Param "rho";  right = Ir.Pop "P" } in
   let expect_rho  = Ir.BinOp { op = Ir.Mul; left = Ir.Param "qgam"; right = Ir.Pop "P" } in
@@ -5462,7 +5462,7 @@ let test_obs_grad_structural_forcing_is_coded_refusal () =
                           values = [ Ir.Param "knot0"; Ir.Const 1.0 ] };
       method_ = "linear" } in
   let tf : Ir.time_function = { name = "g"; kind = Ir.Interpolated i; dim = (0, 0); lag = None; data_source = None } in
-  let lik = Ir.Poisson { rate = { Ir.expr = Ir.TimeFunc "g"; Ir.grad = []; Ir.proj_grad = None } } in
+  let lik = Ir.Poisson { rate = { Ir.expr = Ir.TimeFunc "g"; Ir.grad = []; Ir.proj_grad = None; Ir.flow_grad = [] } } in
   match Autodiff.differentiate_likelihood (Ir.CumulativeFlow "inc") lik [ "knot0" ] [ tf ] [] with
   | Ir.Poisson pl ->
     (match List.assoc_opt "knot0" pl.rate.grad with
@@ -9944,6 +9944,7 @@ let test_projected_bare_sum_emits_derived_expr () =
        | Ir.CumulativeFlow _ -> "CumulativeFlow"
        | Ir.CumulativeFlowSum _ -> "CumulativeFlowSum"
        | Ir.FlowRatio _ -> "FlowRatio"
+       | Ir.FlowBindings _ -> "FlowBindings"
        | Ir.DerivedExpr _ -> "DerivedExpr")
 
 (** Prevalence-as-proportion — the canonical Garki/surveillance form.
@@ -17422,6 +17423,229 @@ let test_flow_ratio_pairs_with_beta () =
       }
     |})))
 
+(* ── Stream-local accumulated flow bindings (IR 0.57, gh#1456) ────────── *)
+
+let sihd_flow_bindings_model obs_block =
+  Printf.sprintf {|
+    time_unit = 'days
+    compartments { S, I, H, D }
+    parameters {
+      beta : rate  gamma : rate  mu_c : rate  mu_f : rate
+      N0 : count  I0 : count  phi : real  tau : count  p0 : probability
+      a0 : count  b0 : count
+    }
+    transitions {
+      infect   : S --> I @ beta * S * I / N0
+      hosp     : I --> H @ gamma * I
+      die_comm : I --> D @ mu_c * I
+      die_fac  : H --> D @ mu_f * H
+    }
+    init { S = N0 - I0  I = I0  H = 0  D = 0 }
+    observations {
+      %s
+    }
+    simulate { from = 0  to = 30  dt = 1 'days }
+  |} obs_block
+
+let test_flow_bindings_form1_regularized_beta_binomial () =
+  with_dim_check_enabled (fun () ->
+    let m = compile_expect_ok (sihd_flow_bindings_model {|
+      comm_frac {
+        columns       { time : time, comm_deaths : count, n_deaths : count }
+        covers        = closing_at(time, 7 'days)
+        let comm      = incidence(die_comm)
+        let fac       = incidence(die_fac)
+        projected     = (comm + tau * p0) / (comm + fac + tau)
+        emit_schedule = every 7 'days
+        comm_deaths   ~ beta_binomial(n = n_deaths, mean = projected, concentration = phi)
+      }
+    |}) in
+    let obs = List.hd m.observations in
+    (match obs.projection with
+     | Ir.FlowBindings { bindings; projected = Some _ } ->
+       Alcotest.(check (list string)) "binding names" ["comm"; "fac"]
+         (List.map (fun (b : Ir.obs_flow_binding) -> b.ofb_name) bindings);
+       Alcotest.(check (list (list string))) "binding flows" [["die_comm"]; ["die_fac"]]
+         (List.map (fun (b : Ir.obs_flow_binding) -> b.ofb_flows) bindings)
+     | _ -> Alcotest.fail "expected FlowBindings with projected = Some _");
+    (* Autodiff: projection_flow_grad has both comm and fac; alpha.grad has tau, p0, phi;
+       alpha.proj_grad is Some; alpha.flow_grad is empty (no double-counting). *)
+    Alcotest.(check bool) "projection_flow_grad has comm" true
+      (List.mem_assoc "comm" obs.projection_flow_grad);
+    Alcotest.(check bool) "projection_flow_grad has fac" true
+      (List.mem_assoc "fac" obs.projection_flow_grad);
+    (match obs.likelihood with
+     | Ir.BetaBinomial { alpha; beta; _ } ->
+       Alcotest.(check bool) "alpha.proj_grad is Some" true (Option.is_some alpha.proj_grad);
+       Alcotest.(check int) "alpha.flow_grad empty (no double count)" 0 (List.length alpha.flow_grad);
+       Alcotest.(check bool) "alpha.grad has tau" true (List.mem_assoc "tau" alpha.grad);
+       Alcotest.(check bool) "alpha.grad has p0" true (List.mem_assoc "p0" alpha.grad);
+       Alcotest.(check bool) "alpha.grad has phi" true (List.mem_assoc "phi" alpha.grad);
+       Alcotest.(check bool) "beta.grad has tau" true (List.mem_assoc "tau" beta.grad)
+     | _ -> Alcotest.fail "expected BetaBinomial");
+    (* JSON round-trip *)
+    let json = Serde.model_to_string m in
+    match Serde.model_of_string json with
+    | Ok m2 ->
+      Alcotest.(check bool) "serde round-trip preserves FlowBindings"
+        true (obs.projection = (List.hd m2.observations).projection)
+    | Error msg -> Alcotest.failf "serde round-trip failed: %s" msg)
+
+let test_flow_bindings_form2_omitted_projected () =
+  with_dim_check_enabled (fun () ->
+    let m = compile_expect_ok (sihd_flow_bindings_model {|
+      comm_frac {
+        columns       { time : time, comm_deaths : count, n_deaths : count }
+        covers        = closing_at(time, 7 'days)
+        let comm      = incidence(die_comm)
+        let fac       = incidence(die_fac)
+        emit_schedule = every 7 'days
+        comm_deaths   ~ beta_binomial(
+          n = n_deaths,
+          alpha = phi * (comm + tau * p0) / (comm + fac + tau),
+          beta  = phi * (fac + tau * (1 - p0)) / (comm + fac + tau))
+      }
+    |}) in
+    let obs = List.hd m.observations in
+    (match obs.projection with
+     | Ir.FlowBindings { bindings; projected = None } ->
+       Alcotest.(check (list string)) "binding names" ["comm"; "fac"]
+         (List.map (fun (b : Ir.obs_flow_binding) -> b.ofb_name) bindings)
+     | _ -> Alcotest.fail "expected FlowBindings with projected = None");
+    Alcotest.(check int) "projection_flow_grad empty when projected = None"
+      0 (List.length obs.projection_flow_grad);
+    (match obs.likelihood with
+     | Ir.BetaBinomial { alpha; beta; _ } ->
+       Alcotest.(check bool) "alpha.proj_grad is None" true (Option.is_none alpha.proj_grad);
+       Alcotest.(check bool) "alpha.flow_grad has comm" true (List.mem_assoc "comm" alpha.flow_grad);
+       Alcotest.(check bool) "alpha.flow_grad has fac" true (List.mem_assoc "fac" alpha.flow_grad);
+       Alcotest.(check bool) "beta.flow_grad has comm" true (List.mem_assoc "comm" beta.flow_grad);
+       Alcotest.(check bool) "beta.flow_grad has fac" true (List.mem_assoc "fac" beta.flow_grad);
+       Alcotest.(check bool) "alpha.grad has tau" true (List.mem_assoc "tau" alpha.grad)
+     | _ -> Alcotest.fail "expected BetaBinomial");
+    let json = Serde.model_to_string m in
+    match Serde.model_of_string json with
+    | Ok m2 ->
+      Alcotest.(check bool) "serde round-trip preserves projected=None"
+        true (obs.projection = (List.hd m2.observations).projection)
+    | Error msg -> Alcotest.failf "serde round-trip failed: %s" msg)
+
+let test_flow_bindings_indexed_weighted_sum () =
+  with_dim_check_enabled (fun () ->
+    let src = {|
+      time_unit = 'days
+      dimensions { age = [child, adult] }
+      compartments { S, I, R }
+      stratify(by = age)
+      parameters {
+        beta : rate  gamma : rate  N0 : count  I0 : count
+        rho[age] : probability
+      }
+      transitions {
+        infect[a in age]  : S[a] --> I[a] @ beta * S[a] * I[a] / N0
+        recover[a in age] : I[a] --> R[a] @ gamma * I[a]
+      }
+      init { S[a in age] = N0 - I0  I[a in age] = I0  R[a in age] = 0 }
+      observations {
+        weighted_cases {
+          columns       { time : time, cases : count }
+          covers        = closing_at(time, 7 'days)
+          let inc[a in age] = incidence(infect[a])
+          projected     = sum(a in age, rho[a] * inc[a])
+          emit_schedule = every 7 'days
+          cases         ~ poisson(rate = projected)
+        }
+      }
+      simulate { from = 0  to = 30  dt = 1 'days }
+    |} in
+    let m = compile_expect_ok src in
+    let obs = List.hd m.observations in
+    match obs.projection with
+    | Ir.FlowBindings { bindings; projected = Some _ } ->
+      Alcotest.(check (list string)) "expanded indexed flow bindings"
+        ["inc_child"; "inc_adult"]
+        (List.map (fun (b : Ir.obs_flow_binding) -> b.ofb_name) bindings);
+      Alcotest.(check bool) "projection_flow_grad has inc_child"
+        true (List.mem_assoc "inc_child" obs.projection_flow_grad);
+      Alcotest.(check bool) "projection_flow_grad has inc_adult"
+        true (List.mem_assoc "inc_adult" obs.projection_flow_grad)
+    | _ -> Alcotest.fail "expected FlowBindings")
+
+let test_flow_bindings_rejections () =
+  (* Missing covers -> E350 *)
+  compile_expect_error_code ~code:"E350" ~contains:"covers"
+    (sihd_flow_bindings_model {|
+      comm_frac {
+        columns       { time : time, comm_deaths : count, n_deaths : count }
+        let comm      = incidence(die_comm)
+        let fac       = incidence(die_fac)
+        projected     = comm / (comm + fac)
+        comm_deaths   ~ binomial(n = n_deaths, p = projected)
+      }
+    |});
+  (* Non-flow RHS -> E341 *)
+  compile_expect_error_code ~code:"E341" ~contains:"flow binding"
+    (sihd_flow_bindings_model {|
+      comm_frac {
+        columns       { time : time, comm_deaths : count, n_deaths : count }
+        covers        = closing_at(time, 7 'days)
+        let comm      = I
+        comm_deaths   ~ binomial(n = n_deaths, p = comm)
+      }
+    |});
+  (* Duplicate flow within one binding -> E342 *)
+  compile_expect_error_code ~code:"E342" ~contains:"twice"
+    (sihd_flow_bindings_model {|
+      comm_frac {
+        columns       { time : time, comm_deaths : count, n_deaths : count }
+        covers        = closing_at(time, 7 'days)
+        let comm      = incidence(die_comm) + incidence(die_comm)
+        comm_deaths   ~ binomial(n = n_deaths, p = comm)
+      }
+    |});
+  (* Duplicate binding name -> E122 *)
+  compile_expect_error_code ~code:"E122" ~contains:"twice"
+    (sihd_flow_bindings_model {|
+      comm_frac {
+        columns       { time : time, comm_deaths : count, n_deaths : count }
+        covers        = closing_at(time, 7 'days)
+        let comm      = incidence(die_comm)
+        let comm      = incidence(die_fac)
+        comm_deaths   ~ binomial(n = n_deaths, p = comm)
+      }
+    |});
+  (* Shadowing a compartment -> E283 *)
+  compile_expect_error_code ~code:"E283" ~contains:"shadows"
+    (sihd_flow_bindings_model {|
+      comm_frac {
+        columns       { time : time, comm_deaths : count, n_deaths : count }
+        covers        = closing_at(time, 7 'days)
+        let I         = incidence(die_comm)
+        comm_deaths   ~ binomial(n = n_deaths, p = I)
+      }
+    |});
+  (* ObsFlowRef inside binomial.n -> E341 *)
+  compile_expect_error_code ~code:"E341" ~contains:"cannot reference"
+    (sihd_flow_bindings_model {|
+      comm_frac {
+        columns       { time : time, comm_deaths : count }
+        covers        = closing_at(time, 7 'days)
+        let comm      = incidence(die_comm)
+        let fac       = incidence(die_fac)
+        comm_deaths   ~ binomial(n = comm + fac, p = comm / (comm + fac))
+      }
+    |});
+  (* Referencing `projected` when omitted -> E266 *)
+  compile_expect_error_code ~code:"E266" ~contains:"projected"
+    (sihd_flow_bindings_model {|
+      comm_frac {
+        columns       { time : time, comm_deaths : count, n_deaths : count }
+        covers        = closing_at(time, 7 'days)
+        let comm      = incidence(die_comm)
+        comm_deaths   ~ binomial(n = n_deaths, p = projected)
+      }
+    |})
+
 (* gh#875. E341 refuses a projection that mixes a flow with a state read and
    returns a `DerivedExpr (Const 0.0)` placeholder in its place. The defect:
    `lower_covers` read that placeholder as a state reading at an instant and
@@ -21181,6 +21405,10 @@ let () =
       Alcotest.test_case "flow ratio: dimensionless, so a count family refuses it (E304)" `Quick test_flow_ratio_is_refused_by_a_count_family;
       Alcotest.test_case "flow ratio: pairs with binomial, beta_binomial and bernoulli" `Quick test_flow_ratio_pairs_with_the_k_of_n_families;
       Alcotest.test_case "flow ratio: pairs with beta" `Quick test_flow_ratio_pairs_with_beta;
+      Alcotest.test_case "flow bindings: Form 1 regularized beta_binomial + autodiff + roundtrip" `Quick test_flow_bindings_form1_regularized_beta_binomial;
+      Alcotest.test_case "flow bindings: Form 2 omitted projected + direct flow_grad" `Quick test_flow_bindings_form2_omitted_projected;
+      Alcotest.test_case "flow bindings: indexed let inc[a in age] weighted sum" `Quick test_flow_bindings_indexed_weighted_sum;
+      Alcotest.test_case "flow bindings: E350/E341/E342/E122/E283/n-flow/missing-projected rejections" `Quick test_flow_bindings_rejections;
       Alcotest.test_case "gh#678: binder collision in a flow union is E342" `Quick test_flow_union_rejects_binder_collision;
       Alcotest.test_case "gh#678: named-index collision is E342" `Quick test_flow_union_rejects_named_index_collision;
       Alcotest.test_case "gh#678: distinct flows in one stratum still compile" `Quick test_flow_union_allows_distinct_flows_same_stratum;

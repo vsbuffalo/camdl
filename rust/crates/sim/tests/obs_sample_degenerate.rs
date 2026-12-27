@@ -97,6 +97,7 @@ fn model_with_likelihood(likelihood: Likelihood) -> Arc<CompiledModel> {
             covers: None,
             projection: Projection::CumulativeFlow("inflow".into()),
             projection_state_grad: Default::default(),
+            projection_flow_grad: Default::default(),
             likelihood,
         }],
         bindings: vec![],
@@ -146,7 +147,7 @@ fn draw_one(likelihood: Likelihood, projected_val: f64, seed: u64) -> f64 {
             .expect("the fixture resolves");
     let counts = vec![0_i64];
     let mut rng = StatefulRng::new(seed);
-    sampler(projected_val, 7.0, &counts, &[], &mut rng)
+    sampler(projected_val, None, 7.0, &counts, &[], &mut rng)
 }
 
 fn nan_counter() -> u64 {
@@ -198,7 +199,7 @@ fn nb_infinite_dispersion_is_poisson_limit() {
     let mut rng = StatefulRng::new(7);
     let n = 4000;
     let mean: f64 =
-        (0..n).map(|_| sampler(0.0, 7.0, &counts, &[], &mut rng)).sum::<f64>() / n as f64;
+        (0..n).map(|_| sampler(0.0, None, 7.0, &counts, &[], &mut rng)).sum::<f64>() / n as f64;
     assert!(
         (mean - 4.0).abs() < 0.3,
         "Poisson(4) limit: sample mean ≈ 4, got {mean}"
@@ -325,7 +326,7 @@ fn nb_valid_arguments_unchanged() {
     let counts = vec![0_i64];
     let mut rng = StatefulRng::new(11);
     let n = 4000;
-    let draws: Vec<f64> = (0..n).map(|_| sampler(5.0, 7.0, &counts, &[], &mut rng)).collect();
+    let draws: Vec<f64> = (0..n).map(|_| sampler(5.0, None, 7.0, &counts, &[], &mut rng)).collect();
     let mean = draws.iter().sum::<f64>() / n as f64;
     assert!((mean - 5.0).abs() < 0.4, "NB(5, 10) sample mean ≈ 5, got {mean}");
     assert!(draws.iter().any(|&y| y > 0.0), "healthy NB must draw non-zero values");

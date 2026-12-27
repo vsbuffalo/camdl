@@ -104,6 +104,7 @@ fn ir_normal_incidence(name: &str, transition: &str, sd: f64) -> IrObs {
         covers: None,
         projection: Projection::CumulativeFlow(transition.into()),
         projection_state_grad: Default::default(),
+        projection_flow_grad: Default::default(),
         likelihood: Likelihood::Normal(NormalLikelihood {
             mean: Diffable::new(Expr::Projected(ProjectedExpr { projected: () })),
             sd: Diffable::new(c(sd)),

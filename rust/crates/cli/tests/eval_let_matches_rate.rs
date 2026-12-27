@@ -113,7 +113,7 @@ fn a_let_lowered_on_its_own_equals_its_value_in_the_simulators_rates() {
             let ctx = EvalCtx {
                 model: &compiled, int_s: &int_s, real_s: &real_s, params: &params, t, dt: 0.0,
                 projected: None, aux: None, int_float_override: None, per_eval: None,
-            };
+            obs_flows: None, in_observation: false };
             let from_rate = eval_resolved(&compiled.resolved.rates[ti], &ctx) / beta;
             let standalone = eval_expr(&lowered, &ctx).expect("the lowered let evaluates");
             let scale = from_rate.abs().max(standalone.abs()).max(f64::MIN_POSITIVE);

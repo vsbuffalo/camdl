@@ -214,11 +214,11 @@ fn gate_licm_is_byte_identical() {
     let ctx_off = sim::propensity::EvalCtx {
         model: &compiled_off, int_s: &int_off, real_s: &real_off, params: &params_off,
         t: t_start, dt: 1.0, projected: None, aux: None, int_float_override: None, per_eval: None,
-    };
+    obs_flows: None, in_observation: false };
     let ctx_on = sim::propensity::EvalCtx {
         model: &compiled_on, int_s: &int_on, real_s: &real_on, params: &params_on,
         t: t_start, dt: 1.0, projected: None, aux: None, int_float_override: None, per_eval: None,
-    };
+    obs_flows: None, in_observation: false };
     // `rate_grad` is a HashMap in the IR, so its per-transition term order is
     // non-deterministic — compare by param index (the value), not by position.
     use std::collections::HashMap;
@@ -285,7 +285,7 @@ fn gate_licm_is_byte_identical() {
         model: &compiled_on, int_s: &int_on, real_s: &real_on, params: &params_on,
         t: t_start, dt: 1.0, projected: None, aux: None, int_float_override: None,
         per_eval: Some(&scratch),
-    };
+    obs_flows: None, in_observation: false };
     let mut pe_checks = 0usize;
     let mut check = |e: &sim::resolved_expr::ResolvedExpr, what: &str| {
         let v_staged = sim::resolved_expr::eval_resolved(e, &ctx_staged).to_bits();

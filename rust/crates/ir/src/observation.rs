@@ -6,6 +6,14 @@ use crate::parameter::ParamKind;
 
 // ── Projection ────────────────────────────────────────────────────────────────
 
+/// One named accumulated flow sum bound locally inside an observation stream
+/// (`let adults = incidence(die_comm)`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ObsFlowBinding {
+    pub name: String,
+    pub flows: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Projection {
@@ -24,6 +32,13 @@ pub enum Projection {
     /// is never empty (the compiler refuses an empty side, E351; both
     /// validators refuse it again).
     FlowRatio { numerator: Vec<String>, denominator: Vec<String> },
+    /// One or more named accumulated flow sums over the row's period,
+    /// optionally combined by a scalar `projected` expression.
+    FlowBindings {
+        bindings: Vec<ObsFlowBinding>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projected: Option<Expr>,
+    },
 }
 
 /// Whether an observation stream measures a quantity accumulated over a
@@ -58,7 +73,8 @@ impl Projection {
             // of two such flows is taken over the same interval
             Projection::CumulativeFlow(_)
             | Projection::CumulativeFlowSum(_)
-            | Projection::FlowRatio { .. } => TemporalKind::Interval,
+            | Projection::FlowRatio { .. }
+            | Projection::FlowBindings { .. } => TemporalKind::Interval,
             // prevalence — state read at the observation instant
             Projection::CurrentPop(_)
             | Projection::CurrentPopSum(_)
@@ -366,6 +382,11 @@ pub struct ObservationModel {
     /// as `rate_state_grad` is for a rate.
     #[serde(default, skip_serializing_if = "crate::deriv::CompGradMap::is_empty")]
     pub projection_state_grad: crate::deriv::CompGradMap,
+    /// ∂projection/∂flow_binding for a `FlowBindings { projected: Some(e) }`
+    /// projection: the partial derivative w.r.t. each named accumulated flow
+    /// binding, chained with bin-flow sensitivities in ODE gradients.
+    #[serde(default, skip_serializing_if = "crate::deriv::FlowGradMap::is_empty")]
+    pub projection_flow_grad: crate::deriv::FlowGradMap,
     pub likelihood:    Likelihood,
 }
 
@@ -391,6 +412,15 @@ mod tests {
             .temporal_kind(),
             Interval,
             "a ratio of two accumulated flows is taken over the row's window"
+        );
+        assert_eq!(
+            Projection::FlowBindings {
+                bindings: vec![ObsFlowBinding { name: "a".into(), flows: vec!["inf".into()] }],
+                projected: None,
+            }
+            .temporal_kind(),
+            Interval,
+            "stream-local accumulated flow bindings are interval-valued"
         );
         // prevalence — read at the observation instant
         assert_eq!(Projection::CurrentPop("I".into()).temporal_kind(), Instant);

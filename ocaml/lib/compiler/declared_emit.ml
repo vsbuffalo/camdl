@@ -183,6 +183,7 @@ let family : likelihood_kind -> D.family = function
 
 let kind_of_class : Expander.name_class -> D.name_kind option = function
   | Name_obs_column -> Some KDataColumn
+  | Name_obs_flow | Name_obs_flow_indexed_bare _ -> Some KDefinition
   | Name_compartment_cell | Name_compartment
   | Name_derived_cyclic | Name_derived_hoisted _ | Name_derived_inlined _ -> Some KCompartment
   | Name_param | Name_param_cell -> Some KParameter
@@ -229,6 +230,7 @@ let kind_of_head env pos (name : string) : D.name_kind =
   if List.mem name pos.binders then KIndexVar
   else
     match Expander.classify_indexed_name env.ctx name with
+    | Indexed_obs_flow _ -> KDefinition
     | Indexed_table _ -> KTable
     | Indexed_let_cyclic | Indexed_let _ | Indexed_shaped_let _ -> KDefinition
     | Indexed_forcing _ -> KTimeInput
@@ -494,13 +496,14 @@ let observation env (o : obs_decl) : D.observation_decl =
   let pos = with_binders top o.oindices in
   let columns = required "columns block" o.oname o.ocolumns in
   let meas = required "measurement" o.oname o.omeasurement in
-  let proj = required "projection" o.oname o.oprojection in
   let aux_cols =
     List.filter_map (fun (c : Ast.obs_column) ->
       match c.oc_role with
       | ColValue _ when c.oc_name <> meas.om_scored -> Some c.oc_name
       | _ -> None) columns in
-  let lik_pos = { pos with aux_cols } in
+  let flow_let_names = List.map (fun (fl : Ast.obs_flow_let) -> fl.ofl_name) o.oflow_lets in
+  let lik_pos = { pos with aux_cols = aux_cols @ flow_let_names } in
+  let proj_pos = { pos with aux_cols = flow_let_names; reporting = true } in
   { ob_name = o.oname; ob_indices = bindings o.oindices; ob_source = o.osource;
     ob_columns = List.map (fun (c : Ast.obs_column) ->
       { D.oc_name = c.oc_name;
@@ -510,11 +513,16 @@ let observation env (o : obs_decl) : D.observation_decl =
           | ColValue k -> CrValue (param_kind k)
           | ColWindowStart -> CrWindowStart
           | ColWindowStop -> CrWindowStop) }) columns;
+    ob_flow_lets = List.map (fun (fl : Ast.obs_flow_let) ->
+      let fl_pos = with_binders { pos with reporting = true } fl.ofl_indices in
+      { D.ofl_name = fl.ofl_name;
+        ofl_indices = bindings fl.ofl_indices;
+        ofl_body = dexpr env fl_pos fl.ofl_body }) o.oflow_lets;
     ob_measurement = { ms_scored = meas.om_scored;
                        ms_likelihood = distribution env lik_pos meas.om_lik };
-    ob_projection = (match proj with
-      | ProjIncidence (tr, idx) -> PjIncidence (tr, items env pos idx)
-      | ProjDerived e -> PjDerived (dexpr env { pos with reporting = true } e));
+    ob_projection = Option.map (function
+      | ProjIncidence (tr, idx) -> D.PjIncidence (tr, items env pos idx)
+      | ProjDerived e -> D.PjDerived (dexpr env proj_pos e)) o.oprojection;
     ob_emit_schedule = Option.map (schedule_core env pos) o.oschedule;
     ob_covers = Option.map (fun (c : obs_covers) ->
       (* The span may name a data column for a per-row width. *)

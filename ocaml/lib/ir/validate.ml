@@ -118,6 +118,12 @@ type error =
       (** [E537]: (map_name, what is wrong) for a {!reparameterization}
           violating arity, target/coordinate uniqueness, scope bounds,
           constant references, or Jacobian/second-derivative matrix shapes. *)
+  | MalformedFlowBindings of string * site
+      (** [E538]: an observation's {!projection.FlowBindings} or an
+          {!expr.ObsFlowRef} violates structural invariants (empty bindings,
+          duplicate binding name, empty flow list, unknown binding reference,
+          [ObsFlowRef] outside an observation, or [Projected] when
+          [projected = None]). *)
   | NonFiniteConstant of expr * float * site
       (** [E520]: a sub-expression made only of literals whose value is NaN or
           infinite, such as [(0 - 8) ^ 0.5], with that value. The innermost
@@ -169,6 +175,8 @@ let error_to_string = function
     Printf.sprintf "noise process '%s' %s" proc what
   | MalformedReparameterization (rp, what) ->
     Printf.sprintf "reparameterization '%s' %s" rp what
+  | MalformedFlowBindings (what, _) ->
+    Printf.sprintf "malformed observation flow bindings: %s" what
   | NonFiniteConstant (_, v, _) ->
     Printf.sprintf "a sub-expression of literals evaluates to %F" v
 
@@ -187,7 +195,7 @@ let first_param (e : expr) : string option =
   let rec go = function
     | Param p -> Some p
     | Const _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _ | BindingRef _
-    | Projected | ObsColumnRef _ | ObsAnchor _ | UnitLiteral _ -> None
+    | Projected | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _ | UnitLiteral _ -> None
     | PerEvalRef _ -> failwith "PerEvalRef before LICM (gh#272 compiler invariant)"
     | BinOp b -> (match go b.left with Some _ as r -> r | None -> go b.right)
     | UnOp u  -> go u.arg
@@ -272,7 +280,7 @@ let first_non_finite (e : expr) : (expr * float) option =
     | TableLookup (_, idxs) -> List.iter (fun i -> ignore (go i)) idxs; None
     | Reduce terms -> List.iter (fun t -> ignore (go t)) terms; None
     | Param _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _
-    | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsAnchor _ -> None
+    | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsFlowRef _ | ObsAnchor _ -> None
   in
   ignore (go e);
   !found
@@ -314,9 +322,26 @@ let check_finite ~site errors e =
   | Some (node, v) -> errors := NonFiniteConstant (node, v, site) :: !errors
   | None -> ()
 
-let check_expr_refs ~site ~comps ~params ~constants ~tables ~list_tables ~tfs errors e =
+let check_expr_refs ?(obs_flows : SS.t option) ?(allow_projected = true)
+    ~site ~comps ~params ~constants ~tables ~list_tables ~tfs errors e =
   let rec go = function
-    | Const _ | UnitLiteral _ | Time | Dt | Projected | ObsColumnRef _ | ObsAnchor _ -> ()
+    | Const _ | UnitLiteral _ | Time | Dt | ObsColumnRef _ | ObsAnchor _ -> ()
+    | Projected ->
+      if not allow_projected then
+        errors := MalformedFlowBindings (
+          "`projected` referenced in likelihood of a stream that declares no `projected = ...` expression",
+          site) :: !errors
+    | ObsFlowRef f ->
+      (match obs_flows with
+       | None ->
+         errors := MalformedFlowBindings (
+           Printf.sprintf "observation flow binding '%s' referenced outside an observation stream" f,
+           site) :: !errors
+       | Some allowed ->
+         if not (SS.mem f allowed) then
+           errors := MalformedFlowBindings (
+             Printf.sprintf "unknown stream-local flow binding '%s'" f,
+             site) :: !errors)
     | Param p -> if not (SS.mem p params) then errors := UnknownParameter (p, site) :: !errors
     | ConstRef c -> if not (SS.mem c constants) then errors := UnknownConstant (c, site) :: !errors
     | Pop   c -> if not (SS.mem c comps)  then errors := UnknownCompartment (c, site) :: !errors
@@ -519,6 +544,7 @@ let validate (m : model) : (unit, error list) result =
     | TimeFunc tf -> Some (Printf.sprintf "forcing '%s'" tf)
     | ForcingBasis { forcing; _ } -> Some (Printf.sprintf "forcing '%s'" forcing)
     | ObsColumnRef col -> Some (Printf.sprintf "observation column '%s'" col)
+    | ObsFlowRef f -> Some (Printf.sprintf "observation flow binding '%s'" f)
     | ObsAnchor _ -> Some "observation anchor"
     | Projected -> Some "`projected`"
     | BindingRef b | PerEvalRef b ->
@@ -727,9 +753,45 @@ let validate (m : model) : (unit, error list) result =
        List.iter (fun cn ->
          if not (SS.mem cn comp_names) then errors := UnknownCompartment (cn, here) :: !errors
        ) cns
-     | DerivedExpr e -> check_finite ~site:here errors e);
+     | DerivedExpr e -> check_finite ~site:here errors e
+     | FlowBindings { bindings; projected } ->
+       if bindings = [] then
+         errors := MalformedFlowBindings ("flow_bindings must declare at least one binding", here) :: !errors;
+       let seen_names = Hashtbl.create 8 in
+       List.iter (fun (b : obs_flow_binding) ->
+         if Hashtbl.mem seen_names b.ofb_name then
+           errors := MalformedFlowBindings (
+             Printf.sprintf "duplicate stream-local flow binding '%s'" b.ofb_name, here) :: !errors
+         else Hashtbl.add seen_names b.ofb_name ();
+         if b.ofb_flows = [] then
+           errors := MalformedFlowBindings (
+             Printf.sprintf "flow binding '%s' names no transitions" b.ofb_name, here) :: !errors;
+         let seen_flows = Hashtbl.create 8 in
+         List.iter (fun tn ->
+           if not (SS.mem tn tr_set) then errors := UnknownTransition (tn, here) :: !errors;
+           if Hashtbl.mem seen_flows tn then
+             errors := DuplicateFlowInUnion (tn, here) :: !errors
+           else Hashtbl.add seen_flows tn ()
+         ) b.ofb_flows
+       ) bindings;
+       let flow_set =
+         List.fold_left (fun acc (b : obs_flow_binding) -> SS.add b.ofb_name acc) SS.empty bindings
+       in
+       Option.iter (fun pe ->
+         check_expr_refs ~obs_flows:flow_set ~allow_projected:false ~site:here
+           ~comps:comp_names ~params ~constants ~tables ~list_tables ~tfs errors pe
+       ) projected);
     (* Every name in every likelihood argument. *)
-    let chk e = check_expr_r ~site:here e in
+    let obs_flows, allow_projected = match obs.projection with
+      | FlowBindings { bindings; projected } ->
+        let set = List.fold_left (fun acc (b : obs_flow_binding) -> SS.add b.ofb_name acc) SS.empty bindings in
+        (Some set, Option.is_some projected)
+      | _ -> (Some SS.empty, true)
+    in
+    let chk e =
+      check_expr_refs ?obs_flows ~allow_projected ~site:here
+        ~comps:comp_names ~params ~constants ~tables ~list_tables ~tfs errors e
+    in
     (match obs.likelihood with
      | Poisson      { rate }                    -> chk rate.expr
      | NegBinomial  { mean; dispersion }        -> chk mean.expr; chk dispersion.expr

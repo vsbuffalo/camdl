@@ -131,7 +131,7 @@ pub fn eval_prior_arg<E: ParamEnv>(expr: &Expr, env: &E) -> f64 {
         // An anchor is not a valid prior argument either; NaN for the same
         // defence-in-depth reason as the rest of this group.
         | Expr::ObsAnchor(_)
-        | Expr::TableLookup(_) | Expr::Projected(_) | Expr::ObsColumnRef(_) => f64::NAN,
+        | Expr::TableLookup(_) | Expr::Projected(_) | Expr::ObsColumnRef(_) | Expr::ObsFlowRef(_) => f64::NAN,
         // Dimensional escape is transparent — evaluate the inner.
         Expr::UncheckedDim(w) => eval_prior_arg(&w.unchecked_dim.inner, env),
         Expr::Reduce(w) => w.reduce.iter().map(|t| eval_prior_arg(t, env)).sum(),

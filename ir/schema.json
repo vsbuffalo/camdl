@@ -410,6 +410,14 @@
           "additionalProperties": false
         },
         {
+          "comment": "Stream-local accumulated flow binding referenced by name inside an observation stream's `projected` expression or likelihood arguments (e.g. `let adults = incidence(recovery[adu])`). Resolved against the enclosing `flow_bindings` projection's `bindings` list; forbidden outside observation streams.",
+          "required": ["obs_flow_ref"],
+          "properties": {
+            "obs_flow_ref": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        {
           "comment": "gh#616: an UNRESOLVED observation anchor (± a compile-folded constant offset). Emitted only into a `piecewise` forcing's `breakpoints` list — the DSL interception is scoped to that key — and substituted for a `const` by the runtime resolver before compilation; `CompiledModel::new` refuses a model that still carries one, so it never reaches an evaluator.",
           "required": ["obs_anchor"],
           "properties": {
@@ -1448,6 +1456,34 @@
             }
           },
           "additionalProperties": false
+        },
+        {
+          "comment": "One or more named accumulated flow sums over the row's window (`let adults = incidence(recovery[adu])`), optionally combined by a scalar `projected` expression. Referenced via `obs_flow_ref` inside `projected` and/or the stream's likelihood arguments. Interval-valued.",
+          "required": ["flow_bindings"],
+          "properties": {
+            "flow_bindings": {
+              "type": "object",
+              "required": ["bindings"],
+              "properties": {
+                "bindings": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "required": ["name", "flows"],
+                    "properties": {
+                      "name":  { "type": "string" },
+                      "flows": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "projected": { "$ref": "#/definitions/expr" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -1634,7 +1670,11 @@
         "covers": { "$ref": "#/definitions/covers" },
         "projection": { "$ref": "#/definitions/projection" },
         "projection_state_grad": {
-          "description": "Compiler-derived d(projection)/d(compartment) of a derived_expr projection (gh#275 §1h), keyed by compartment. Omitted when empty. Not run identity.",
+          "description": "Compiler-derived d(projection)/d(compartment) of a derived_expr or flow_bindings projection (gh#275 §1h), keyed by compartment. Omitted when empty. Not run identity.",
+          "$ref": "#/definitions/grad_map"
+        },
+        "projection_flow_grad": {
+          "description": "Compiler-derived d(projection)/d(flow_binding) of a flow_bindings projection with an explicit projected expression, keyed by binding name. Omitted when empty. Not run identity.",
           "$ref": "#/definitions/grad_map"
         },
         "likelihood": { "$ref": "#/definitions/likelihood" }
@@ -1960,7 +2000,8 @@
       "properties": {
         "expr": { "$ref": "#/definitions/expr" },
         "grad": { "$ref": "#/definitions/grad_map", "description": "parameter name -> deriv_entry" },
-        "proj_grad": { "$ref": "#/definitions/deriv_entry", "description": "d(arg)/d(projected); absent for an initial-state law, which has no projection" }
+        "proj_grad": { "$ref": "#/definitions/deriv_entry", "description": "d(arg)/d(projected); absent for an initial-state law, which has no projection" },
+        "flow_grad": { "$ref": "#/definitions/grad_map", "description": "d(arg)/d(flow_binding) for each stream-local flow binding referenced directly in the argument; omitted when empty" }
       },
       "additionalProperties": false
     },

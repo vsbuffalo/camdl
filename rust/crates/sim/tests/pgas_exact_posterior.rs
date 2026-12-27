@@ -242,6 +242,7 @@ fn obs_model(compiled: &Arc<CompiledModel>) -> MultiStreamObsModel {
                     covers: None,
                     projection: ir::observation::Projection::CumulativeFlow("death".into()),
                     projection_state_grad: Default::default(),
+                    projection_flow_grad: Default::default(),
                     likelihood: ir::observation::Likelihood::Poisson(
                         ir::observation::PoissonLikelihood { rate },
                     ),

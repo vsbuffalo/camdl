@@ -80,7 +80,7 @@ fn pointwise(model: &CompiledModel, times: &[f64]) -> (usize, f64) {
         let ctx = sim::propensity::EvalCtx {
             model, int_s: &int_s, real_s: &real_s, params: p,
             t, dt: 1.0, projected: None, aux: None, int_float_override: None, per_eval: None,
-        };
+        obs_flows: None, in_observation: false };
         eval_resolved(rate, &ctx)
     };
     let mut worst: f64 = 0.0;

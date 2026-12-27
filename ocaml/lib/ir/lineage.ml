@@ -133,7 +133,7 @@ let classify_parents ~(sources : string list) (rate : expr) : classification =
     (* A table index is a nonlinear context the walk reports on its own. *)
     | TableLookup _ -> None
     | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Time | Dt | Projected
-    | ObsColumnRef _ | TimeFunc _ | ForcingBasis _ | ObsAnchor _ | BindingRef _
+    | ObsColumnRef _ | ObsFlowRef _ | TimeFunc _ | ForcingBasis _ | ObsAnchor _ | BindingRef _
     | PerEvalRef _ -> None
   in
   (* Whether [e] reads a compartment other than a source anywhere, a
@@ -149,7 +149,7 @@ let classify_parents ~(sources : string list) (rate : expr) : classification =
     | Reduce terms -> List.exists reads_parent terms
     | TableLookup (_, args) -> List.exists reads_parent args
     | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Time | Dt | Projected
-    | ObsColumnRef _ | TimeFunc _ | ForcingBasis _ | ObsAnchor _ | BindingRef _
+    | ObsColumnRef _ | ObsFlowRef _ | TimeFunc _ | ForcingBasis _ | ObsAnchor _ | BindingRef _
     | PerEvalRef _ -> false
   in
   let parents = ref [] in           (* reverse first-seen order *)
@@ -179,7 +179,7 @@ let classify_parents ~(sources : string list) (rate : expr) : classification =
       List.iter (record_pop ~in_denom ~in_nonlinear ~enclosing) cs
     (* An anchor is a knot in a forcing breakpoint list, never a
        compartment reference: nothing to record as a parent pool. *)
-    | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Time | Dt | Projected | ObsColumnRef _ | TimeFunc _ | ForcingBasis _
+    | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Time | Dt | Projected | ObsColumnRef _ | ObsFlowRef _ | TimeFunc _ | ForcingBasis _
     | ObsAnchor _ -> ()
     | TableLookup (_, args) ->
       (* Index expressions are evaluated as frozen lookups — a Pop in a
@@ -273,7 +273,7 @@ let rec deriv_num_wrt_pop (comp : string) (e : expr) : expr =
   match e with
   | Pop c        -> if c = comp then Const 1.0 else Const 0.0
   | PopSum cs    -> if List.mem comp cs then Const 1.0 else Const 0.0
-  | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Time | Dt | Projected | ObsColumnRef _ | TimeFunc _ | ForcingBasis _
+  | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Time | Dt | Projected | ObsColumnRef _ | ObsFlowRef _ | TimeFunc _ | ForcingBasis _
   | ObsAnchor _ | TableLookup _ -> Const 0.0
   | UncheckedDim u -> deriv_num_wrt_pop comp u.inner
   | BinOp { op = Add; left; right } ->
