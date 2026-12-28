@@ -71,8 +71,18 @@ fn compile_dsl(dir: &Path, name: &str, src: &str) -> PathBuf {
     ir
 }
 
+fn isolated_store() -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "camdl-store-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ))
+}
+
 fn run_camdl(args: &[&str]) -> Output {
     Command::new(camdl_bin())
+        .env("CAMDL_STORE", isolated_store())
         .args(args)
         .env("CAMDL_NO_UPDATE_CHECK", "1")
         .output()
