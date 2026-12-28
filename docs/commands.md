@@ -315,11 +315,16 @@ boundary_ before the row's end (a time at which some row of some stream ends,
 (chain-binomial: free-forward and one-step; ODE: free-forward only, and
 `--condition filter` is refused, since its one-step prediction equals its
 free-forward one). `--horizon DURATION` asks for a forecast, from the end of the
-training rows or from `--origin TIME`; `--condition none` with `--horizon` is
-refused, since a forecast filters the rows before its origin, and so is
-`--origin` without `--horizon`. A run of an optimizer (IF2, NLopt) is predicted
-at its winning point, repeated `--n-draws` times (default 200) under seeds of
-their own as a fixed point is, and labelled `plug_in`.
+training rows, from `--origin TIME`, or across a rolling schedule
+`--origins SPEC`; `--condition none` with `--horizon` is refused, since a
+forecast filters the rows before its origin, and so is `--origin` or `--origins`
+without `--horizon`. A run of an optimizer (IF2, NLopt) is predicted at its
+winning point, labelled `plug_in`: free-forward and one-step requests repeat the
+point `--n-draws` times (default 200) under seeds of their own as a fixed point
+does, while a filtered forecast (`--horizon`) defaults to `--n-draws 1` because
+the filter's `--particles` swarm already samples the predictive distribution
+(with `--n-draws > 1`, one filter runs to the origin and fans out forward
+continuations from that checkpoint).
 
 Without more data, the one-step band covers the training rows: a stored fit
 keeps its held-out rows' dates and not their values, and filtering through a row
@@ -333,6 +338,7 @@ ahead.
 ```bash
 camdl predict @fit --condition filter --data cases=cases.tsv   # one-step, through the held-out rows
 camdl predict @fit --horizon "4 weeks" --origin 2026-03-14 --data cases=cases.tsv
+camdl predict @fit --horizon "4 weeks" --origins 2026-03-07..2026-04-04:7 days --data cases=cases.tsv --manifest roll.json
 ```
 
 The rows a prediction assimilates before some prediction, its conditioning rows,
@@ -387,27 +393,40 @@ periods ending within the reach are predicted, the period under way at the
 origin included. `--origin TIME` issues it from a later observation boundary,
 with the rows up to it supplied by `--data` or `--data-held-out`; an origin
 before the end of the training rows, at which no row ends, or after the last row
-given is refused. A target's `periods_ahead` counts its stream's own periods
-from that one (1, 2, …); `lead` is the time from the origin to the target's end.
-The targets are the periods the stream declares — a uniform `covers` form
-continues its tiling, window columns use `emit_schedule` — and the rows after
-the training rows (the _held-out_ rows) only select which of those targets have
-an observed value; they never renumber them. A held-out row within the reach
-whose period is not one of the stream's targets is refused, not skipped, and so
-are two held-out rows naming one target. A stream with window columns and no
-`emit_schedule` takes its held-out rows' windows within the reach as its
-targets, which must be in order, distinct and disjoint, and must not overlap its
-training rows; their `periods_ahead` counts the held-out rows, not declared
-periods, so compare such targets by `lead`. A stream whose rows and
-`emit_schedule` give different periods over the same reporting interval is
-refused, with both periods and where each comes from. A stream with no declared
-rhythm and no held-out rows is refused. A refused stream is left out of the
-forecast with a warning, recorded in `report.json` as skipped with the reason
-`forecast_refused`, and the exit status stays 0; its rows still condition the
-filter. A stream none of whose periods ends within the reach is skipped with the
-reason `no_target_within_horizon`. A stream named by `--stream`, or given a
-design file by `--design`, that is refused or has no target within the reach
-refuses the request instead, and nothing is written.
+given is refused. `--origins SPEC` issues a rolling-origin forecast across a
+schedule of origins — a comma-separated list of times or dates (`30,37,44`,
+`1961-01-01,1961-01-29`) or a step range `START..END:STEP` / `START..=END:STEP`
+(`4018..5383:28`, `1961-01-01..1964-12-27:28 days`), every origin falling on a
+bound observation boundary — by running a single checkpointed particle-filter
+pass per unique parameter draw (1 pass for a plug-in or optimizer point, up to
+`--n-draws` for a posterior) through the latest origin and forecasting
+`--horizon` forward from each checkpoint instead of restarting from `t_start`.
+Each origin is stored as its own standard prediction artifact, all are recorded
+in `--manifest` (scoreable in one pass with `camdl score --from-manifest`), and
+`-o DIR` exports each under `DIR/origin_<label>/` with an `origins.tsv` index
+(`origin`, `origin_date`, `prediction_id`, `folder`). `--origins` requires
+`--horizon` and is refused with `--origin`, `--label`, or `--state-source fit`.
+A target's `periods_ahead` counts its stream's own periods from that one (1, 2,
+…); `lead` is the time from the origin to the target's end. The targets are the
+periods the stream declares — a uniform `covers` form continues its tiling,
+window columns use `emit_schedule` — and the rows after the training rows (the
+_held-out_ rows) only select which of those targets have an observed value; they
+never renumber them. A held-out row within the reach whose period is not one of
+the stream's targets is refused, not skipped, and so are two held-out rows
+naming one target. A stream with window columns and no `emit_schedule` takes its
+held-out rows' windows within the reach as its targets, which must be in order,
+distinct and disjoint, and must not overlap its training rows; their
+`periods_ahead` counts the held-out rows, not declared periods, so compare such
+targets by `lead`. A stream whose rows and `emit_schedule` give different
+periods over the same reporting interval is refused, with both periods and where
+each comes from. A stream with no declared rhythm and no held-out rows is
+refused. A refused stream is left out of the forecast with a warning, recorded
+in `report.json` as skipped with the reason `forecast_refused`, and the exit
+status stays 0; its rows still condition the filter. A stream none of whose
+periods ends within the reach is skipped with the reason
+`no_target_within_horizon`. A stream named by `--stream`, or given a design file
+by `--design`, that is refused or has no target within the reach refuses the
+request instead, and nothing is written.
 
 A stream whose likelihood reads a design column, such as a binomial's
 `n = tested`, needs that column's value at every target. `--design SOURCE=FILE`
@@ -618,11 +637,15 @@ as a fit's does. Without either flag every bound row is conditioned on.
 and refuses one it does not hold; the reads after it detect the format from the
 column, so it does not silence W326.
 
-The point is repeated `--n-draws` times (default 200), each copy under its own
-seed derived from `--seed`, and every request pools over the copies as it pools
-over a posterior's draws: free-forward runs one replay per copy, one-step and
-the forecast one filter per copy, pooled over particles (default 500) and
-copies. The bands therefore carry process and observation noise and no parameter
+For free-forward and one-step requests, the point is repeated `--n-draws` times
+(default 200), each copy under its own seed derived from `--seed`, and the
+request pools over the copies as it pools over a posterior's draws: free-forward
+runs one replay per copy, and one-step runs one filter per copy, pooled over
+particles (default 500) and copies. A filtered forecast (`--horizon`, including
+`--origins`) defaults to `--n-draws 1` because the filter's `--particles` swarm
+already samples the predictive distribution; passing `--n-draws > 1` runs one
+filter to the origin and fans out forward continuations from that checkpoint.
+The bands therefore carry process and observation noise and no parameter
 uncertainty. Every row's `treatment` is `plug_in`, the arm with no scenario is
 named `(none)`, and the columns that compare chains or count effective draws are
 empty. `camdl show` says that the bands carry no parameter uncertainty.

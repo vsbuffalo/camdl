@@ -954,6 +954,27 @@ an equal weight. `forecast.json` records the weights and their diagnostics
 and weights, the tables' `weights_reliable` whether the diagnostics passed, and
 `forecast-samples.tsv` each sample's `weight`.
 
+`--origins SPEC` runs a rolling-origin forecast across a strictly ascending
+schedule of origins without restarting the particle filter from `t_start` for
+each origin. `SPEC` is either a comma-separated list of numeric times or dates
+(`30,37,44`, `1961-01-01,1961-01-29`) or a step range `START..END:STEP` or
+`START..=END:STEP` (`4018..5383:28`, `1961-01-01..1964-12-27:28 days`); every
+resolved origin must fall on the end of a bound observation row. When no
+multi-arm `--scenario` or `--sweep` overlay is active, camdl runs one
+checkpointed filter pass per unique parameter draw (1 pass for a plug-in or
+optimizer point regardless of `--n-draws`, or up to `--n-draws` subsampled
+posterior draws) through the latest requested origin and simulates `--horizon`
+forward from each saved checkpoint; multi-arm requests fall back to per-origin
+filtering. Every origin is stored as its own standard prediction artifact (so a
+single-origin `predict --origin` shares its identity and reuses it), all
+predictions are recorded in `--manifest` (which `camdl score --from-manifest`
+scores together, §2.10), and `-o DIR` exports each origin under
+`DIR/origin_<label>/` together with `DIR/origins.tsv` (`origin`, `origin_date`,
+`prediction_id`, `folder`). Refused: `--origins` without `--horizon`, `--origin`
+with `--origins`, `--label` with `--origins`, `--state-source fit` with
+`--origins`, an empty/duplicate/non-positive-step schedule, or an origin not on
+an observation boundary.
+
 `--state-source` says how each draw's latent state at a forecast's origin is
 computed. `filter`, the default, runs a bootstrap particle filter per draw
 through the conditioning rows, with the particle count `particles` records
@@ -972,8 +993,12 @@ under the fit source.
 
 A run of an optimizer (IF2, or an NLopt method) has one best-fit point and no
 posterior, and is predicted from that point: its winner, as
-`fit summary --params-only` prints it, in `--n-draws` copies (default 200), each
-under its own seed, labelled `plug_in` as a fixed point's bands are. A
+`fit summary --params-only` prints it, labelled `plug_in` as a fixed point's
+bands are. Free-forward and one-step requests repeat the point in `--n-draws`
+copies (default 200), each under its own seed; a filtered forecast (`--horizon`)
+defaults to `--n-draws 1` because the filter's `--particles` swarm already
+samples the predictive distribution (with `--n-draws > 1`, one filter runs to
+the origin and fans out forward continuations from that checkpoint). A
 free-forward band therefore pools that many trajectories, and carries process
 and observation noise and no parameter uncertainty. Its training rows are the
 run's problem's, so its scores are conditioned as a sampler's are: `in_sample`,
@@ -1005,26 +1030,29 @@ the cut makes another prediction while changing its value does not (a
 `last_obs - …` cut resolves over the whole files, held-out rows included, as a
 fit's does); `--table`, `--backend`, `--integrator`, `--binomial` and
 `--allow-degenerate-rates` are the numerics `simulate` resolves, and `--dt` must
-agree with the model's declared step (§1.3.1). The point is repeated `--n-draws`
-times (default 200), each copy under the seed a posterior draw at its place
-gets, and every request pools over the copies as it pools over a posterior, so
-the bands carry no parameter uncertainty. The prediction is stored at
-`prediction/<model>-<12 hex>/<requests>-<12 hex>/`, grouped by the compiled
-model. Its identity is the compiled model rewritten from the data (anchored
-times, bound tables, `--integrator`), every parameter's value, the numerics
-(backend, step, binomial sampler, `allow_degenerate_rates`), the cut in model
-time, each stream's conditioned rows as a stored data table, the record of its
-target rows, the model's quantities, and the same options as a posterior
-prediction's; a held-out row's value is in none of them. `--no-licm` changes the
-compiled model and so re-keys it. A posterior flag (`--by-chain`,
+agree with the model's declared step (§1.3.1). For free-forward and one-step
+requests the point is repeated `--n-draws` times (default 200), each copy under
+the seed a posterior draw at its place gets, and every request pools over the
+copies as it pools over a posterior; for a filtered forecast (`--horizon`,
+including `--origins`), `--n-draws` defaults to 1 because the filter's
+`--particles` swarm already samples the predictive distribution (passing
+`--n-draws > 1` runs one filter to the origin and fans out forward continuations
+from that checkpoint). The bands therefore carry no parameter uncertainty. The
+prediction is stored at `prediction/<model>-<12 hex>/<requests>-<12 hex>/`,
+grouped by the compiled model. Its identity is the compiled model rewritten from
+the data (anchored times, bound tables, `--integrator`), every parameter's
+value, the numerics (backend, step, binomial sampler, `allow_degenerate_rates`),
+the cut in model time, each stream's conditioned rows as a stored data table,
+the record of its target rows, the model's quantities, and the same options as a
+posterior prediction's; a held-out row's value is in none of them. `--no-licm`
+changes the compiled model and so re-keys it. A posterior flag (`--by-chain`,
 `--exclude-chains`, `--chains`, `--data-held-out`, `--model`) is refused with a
-model file, and a fixed-point flag with a handle. `--origin` is refused with a
-model file, and so is a held-out one-step score of a fixed point (§2.2.4): a
-one-step prediction of a row is conditioned on the rows before it, and a fixed
-point assimilates no row after its cut. A window-column stream with no emit
-schedule has no forecast target, since no held-out row's value is kept, and is
-refused for a forecast. Contrasts, which fork from a fit's saved smoothing
-paths, are skipped with a notice.
+model file, and a fixed-point flag with a handle. A held-out one-step score of a
+fixed point is refused (§2.2.4): a one-step prediction of a row is conditioned
+on the rows before it, and a fixed point assimilates no row after its cut. A
+window-column stream with no emit schedule has no forecast target, since no
+held-out row's value is kept, and is refused for a forecast. Contrasts, which
+fork from a fit's saved smoothing paths, are skipped with a notice.
 
 Both forms take `--store DIR` (the store a fixed-point prediction is stored in
 and a run handle is looked up in, over `CAMDL_STORE`; a folder handle names its
@@ -9498,6 +9526,13 @@ camdl predict RUN            RUN: the positional run handle, same grammar as `fi
                               (`4 weeks`, `28 days`); refused with --condition none
   --origin TIME               forecast from TIME, a later row end of the rows
                               --data supplies (a number or a date); needs --horizon
+  --origins SPEC              rolling-origin forecast schedule (comma-separated
+                              times/dates or START..END:STEP / START..=END:STEP);
+                              runs one checkpointed filter pass per unique draw
+                              through the latest origin; stores one prediction per
+                              origin (`-o DIR` writes `origin_<label>/` +
+                              `origins.tsv`); needs --horizon, refused with
+                              --origin, --label or --state-source fit
   --parameter-update reweight|fixed
                               whether rows after the training rows that a
                               prediction assimilates reweight the posterior draws
@@ -9513,7 +9548,10 @@ camdl predict RUN            RUN: the positional run handle, same grammar as `fi
                               origin are: prospective, realised or hold
                               (repeatable; required for each table forcing the
                               forecast reads after its origin; §2.2.2)
-  --n-draws N                 posterior subsample cap for both horizons (default 200)
+  --n-draws N                 draws pooled over (default 200 for posterior fits
+                              and free-forward/one-step replays; 1 for a
+                              fixed-point or optimizer filtered forecast; 4000
+                              for --state-source fit)
   --particles N               particles per draw in the one-step and forecast filters
                               (default: the PMMH fit's count, else 500)
   --seed N                    RNG seed for y_rep sampling (default 1)
