@@ -17644,6 +17644,83 @@ let test_flow_bindings_rejections () =
         let comm      = incidence(die_comm)
         comm_deaths   ~ binomial(n = n_deaths, p = projected)
       }
+    |});
+  (* Shadowing a scalar parameter -> E283 *)
+  compile_expect_error_code ~code:"E283" ~contains:"shadows"
+    (sihd_flow_bindings_model {|
+      comm_frac {
+        columns       { time : time, comm_deaths : count, n_deaths : count }
+        covers        = closing_at(time, 7 'days)
+        let beta      = incidence(die_comm)
+        comm_deaths   ~ binomial(n = n_deaths, p = beta)
+      }
+    |});
+  (* Unindexed flow binding shadowing an expanded compartment cell -> E283,
+     and indexed flow binding colliding with a scalar parameter, a model let,
+     or a forcing function -> E279. *)
+  let stratified_collision_model ~extra_params ~extra_lets ~extra_forcing obs_block =
+    Printf.sprintf {|
+      time_unit = 'days
+      dimensions { age = [child, adult] }
+      compartments { S, I, R }
+      stratify(by = age)
+      parameters {
+        beta : rate  gamma : rate  N0 : count  I0 : count
+        %s
+      }
+      %s
+      %s
+      transitions {
+        infection[a in age] : S[a] --> I[a] @ beta * S[a] * I[a] / N0
+        recovery[a in age]  : I[a] --> R[a] @ gamma * I[a]
+      }
+      init { S[a in age] = N0 - I0  I[a in age] = I0  R[a in age] = 0 }
+      observations {
+        %s
+      }
+      simulate { from = 0  to = 14  dt = 1 'days }
+    |} extra_params extra_lets extra_forcing obs_block
+  in
+  (* Scalar flow binding shadowing expanded compartment cell `I_child` *)
+  compile_expect_error_code ~code:"E283" ~contains:"I_child"
+    (stratified_collision_model ~extra_params:"" ~extra_lets:"" ~extra_forcing:"" {|
+      cases {
+        columns   { time : time, cases : count }
+        covers    = closing_at(time, 7 'days)
+        let I_child = incidence(infection[child])
+        cases     ~ poisson(rate = I_child)
+      }
+    |});
+  (* Indexed flow binding `f[a in age]` expanding to `f_child`, colliding with scalar parameter `f_child` *)
+  compile_expect_error_code ~code:"E279" ~contains:"f_child"
+    (stratified_collision_model ~extra_params:"f_child : positive" ~extra_lets:"" ~extra_forcing:"" {|
+      cases {
+        columns   { time : time, cases : count }
+        covers    = closing_at(time, 7 'days)
+        let f[a in age] = incidence(infection[a])
+        cases     ~ poisson(rate = f[child] + f[adult])
+      }
+    |});
+  (* Indexed flow binding `f[a in age]` expanding to `f_child`, colliding with model let `f_child` *)
+  compile_expect_error_code ~code:"E279" ~contains:"f_child"
+    (stratified_collision_model ~extra_params:"" ~extra_lets:"let f_child = beta * 2.0" ~extra_forcing:"" {|
+      cases {
+        columns   { time : time, cases : count }
+        covers    = closing_at(time, 7 'days)
+        let f[a in age] = incidence(infection[a])
+        cases     ~ poisson(rate = f[child] + f[adult])
+      }
+    |});
+  (* Indexed flow binding `f[a in age]` expanding to `f_child`, colliding with forcing function `f_child` *)
+  compile_expect_error_code ~code:"E279" ~contains:"f_child"
+    (stratified_collision_model ~extra_params:"" ~extra_lets:""
+      ~extra_forcing:"forcing { f_child : sinusoidal 'ratio { amplitude = 0.1  period = 365  phase = 0  baseline = 1.0 } }" {|
+      cases {
+        columns   { time : time, cases : count }
+        covers    = closing_at(time, 7 'days)
+        let f[a in age] = incidence(infection[a])
+        cases     ~ poisson(rate = f[child] + f[adult])
+      }
     |})
 
 (* gh#875. E341 refuses a projection that mixes a flow with a state read and

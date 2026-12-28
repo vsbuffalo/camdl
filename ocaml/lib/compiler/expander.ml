@@ -15162,6 +15162,20 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
                  noise driver '%s'" od.oname n n)
               ~hint:"rename the stream-local flow binding so it does not shadow \
                      a noise driver" ()
+          else if Hashtbl.mem ctx.expanded_comp_tbl n then
+            Diagnostics.error ctx.diags ~code:"E283" ~loc:fl_loc
+              ~message:(Printf.sprintf
+                "observation '%s': flow binding '%s' shadows expanded \
+                 compartment cell '%s'" od.oname n n)
+              ~hint:"rename the stream-local flow binding so it does not shadow \
+                     a compartment cell" ()
+          else if is_expanded_indexed_param_name ctx n then
+            Diagnostics.error ctx.diags ~code:"E283" ~loc:fl_loc
+              ~message:(Printf.sprintf
+                "observation '%s': flow binding '%s' shadows expanded \
+                 parameter '%s'" od.oname n n)
+              ~hint:"rename the stream-local flow binding so it does not shadow \
+                     an expanded parameter" ()
       ) od.oflow_lets
     in
     let combos = cartesian_product ~loc:od_loc od.oindices ctx in
@@ -15699,7 +15713,10 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
                 if fl.ofl_indices <> [] && (
                   List.mem bname col_names
                   || Hashtbl.mem ctx.expanded_comp_tbl bname
-                  || is_expanded_indexed_param_name ctx bname)
+                  || is_expanded_indexed_param_name ctx bname
+                  || declared_global_kind ctx bname <> None
+                  || List.exists (fun tr -> tr.trname = bname) ctx.transitions
+                  || Hashtbl.mem ctx.noise_tbl bname)
                 then
                   Diagnostics.error ctx.diags ~code:"E279" ~loc:fl_loc
                     ~message:(Printf.sprintf
