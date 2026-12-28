@@ -998,23 +998,20 @@ const MACOS_AARCH64: Pins = &[
 ];
 
 /// Linux (glibc), arm64 and x86-64 alike.
-/// NOTE: populated from macOS arm64 after FitRun contract v3 (origin/parent_chain lineage);
-/// fill any glibc-divergent entries from a Linux run of
-/// `each_method_computes_what_it_computed_before_the_move`.
 const LINUX: Pins = &[
     ("if2", &[
         ("chain_0/final_params.toml", "bf3cd13cbaee5469"),
         ("chain_0/parameter_traces.tsv", "5d3ce1adcadae3f5"),
         ("chain_1/final_params.toml", "c2e9645fa509ce1c"),
         ("chain_1/parameter_traces.tsv", "12ab65ee5c2a0d14"),
-        ("chain_evaluations.tsv", "7bbf97e8530c7563"),
+        ("chain_evaluations.tsv", "38af4a392a2db547"),
         ("chain_starts.tsv", "ad11f6c379bf8ac9"),
         ("diagnostics.json", "5cd12af2ed706bbe"),
         ("diagnostics.tsv", "43eb1f154d3fdc47"),
         ("final_params.toml", "e7d200bbcc6cd4b9"),
-        ("fit_state.toml", "22ae74764989e4c5"),
+        ("fit_state.toml", "89bdd8c1fd663034"),
         ("mle_params.toml", "ec945fe6ed3c6f69"),
-        ("summary.json", "333e1df44a926bba"),
+        ("summary.json", "3f318aa1ce04ae51"),
     ]),
     ("pgas", &[
         ("chain_0/restart_states.tsv", "5ed3bb34eaf7b6de"),
@@ -1030,7 +1027,7 @@ const LINUX: Pins = &[
         ("diagnostics.json", "554ca62c723adf39"),
         ("draws.tsv", "cc1492fabc0e6d80"),
         ("filter_ess.tsv", "23a7db759c3e7836"),
-        ("fit_state.toml", "61a4995e238bd7b7"),
+        ("fit_state.toml", "7c5fed8ee2066555"),
         ("pgas_summary.json", "6fe433dc87b85f00"),
         ("summary.json", "e3d03604217cc6f3"),
     ]),
