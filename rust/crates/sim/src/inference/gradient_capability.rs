@@ -161,6 +161,39 @@ fn expr_references_obs_flow(e: &Expr) -> bool {
     }
 }
 
+/// True if `e` references any compartment population (`Pop`, `PopSum`),
+/// directly or through a hoisted model-level binding.
+fn expr_references_compartment(e: &Expr, bindings: &[ir::model::Binding]) -> bool {
+    match e {
+        Expr::Pop(_) | Expr::PopSum(_) => true,
+        Expr::BindingRef(w) => bindings
+            .iter()
+            .find(|b| b.name == w.binding_ref)
+            .is_some_and(|b| expr_references_compartment(&b.expr, bindings)),
+        Expr::BinOp(w) => {
+            expr_references_compartment(&w.bin_op.left, bindings)
+                || expr_references_compartment(&w.bin_op.right, bindings)
+        }
+        Expr::UnOp(w) => expr_references_compartment(&w.un_op.arg, bindings),
+        Expr::Cond(w) => {
+            expr_references_compartment(&w.cond.pred, bindings)
+                || expr_references_compartment(&w.cond.then, bindings)
+                || expr_references_compartment(&w.cond.else_, bindings)
+        }
+        Expr::TableLookup(w) => w
+            .table_lookup
+            .indices
+            .iter()
+            .any(|i| expr_references_compartment(i, bindings)),
+        Expr::UncheckedDim(w) => expr_references_compartment(&w.unchecked_dim.inner, bindings),
+        Expr::Reduce(w) => w
+            .reduce
+            .iter()
+            .any(|x| expr_references_compartment(x, bindings)),
+        _ => false,
+    }
+}
+
 /// True if `e` references a shared model-level binding. `collect_param_refs` does
 /// not descend into a `BindingRef`, so an initial-condition expression that hides
 /// a parameter behind a binding could slip an estimated param past the ic_grad
@@ -546,6 +579,18 @@ pub fn preflight_gradient_ode(
                         code.reason_message()
                     )));
                 }
+            }
+            if matches!(om.projection, Projection::FlowBindings { .. })
+                && expr_references_compartment(&d.expr, &m.bindings)
+            {
+                return Err(SimError::Validation(format!(
+                    "ODE gradient (nl-lbfgs): observation stream `{}` argument `{}` reads \
+                     compartment state directly in a FlowBindings likelihood, which carries no \
+                     ∂{}/∂compartment gradient (the compartment sensitivity term would be \
+                     silently dropped). Move the compartment expression into `projected = ...`, \
+                     or use `nl-sbplx` on `ode`, which needs no gradient.",
+                    om.name, arg, arg
+                )));
             }
         }
         // A Binomial/BetaBinomial `n` that reads the projection output or a flow binding:

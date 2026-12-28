@@ -727,3 +727,138 @@ fn flow_bindings_ode_det_grad_matches_finite_differences_form1_and_form2() {
         );
     }
 }
+
+/// ODE gradient capability refuses a FlowBindings likelihood argument that
+/// reads a compartment directly (e.g. `rate = rho * c * S / N0`), since
+/// `Diffable` carries no `∂arg/∂compartment` term; moving the compartment read
+/// into `projected = c * S / N0` with `rate = rho * projected` is accepted and
+/// matches central finite differences on both dynamic (`beta`) and observation
+/// (`rho`) parameters.
+#[test]
+fn flow_bindings_direct_compartment_in_likelihood_refused_and_projected_matches_fd() {
+    use ir::deriv::CompGradMap;
+    use ir::observation::PoissonLikelihood;
+    use sim::inference::gradient_capability::preflight_gradient_ode;
+    use std::collections::HashSet;
+
+    let mul = |l: Expr, r: Expr| Expr::bin_op(BinOp::Mul, l, r);
+    let div = |l: Expr, r: Expr| Expr::bin_op(BinOp::Div, l, r);
+    let c_ref = Expr::obs_flow_ref("c");
+    let s_pop = Expr::pop("S");
+    let rho_e = Expr::param("rho");
+    let n0_e = Expr::param("N0");
+
+    // 1. Direct compartment `S` inside a FlowBindings likelihood argument:
+    //    `rate = rho * c * S / N0`. Must be refused by `preflight_gradient_ode`.
+    let mut direct_model = load_seir_base();
+    let direct_rate_expr = div(mul(mul(rho_e.clone(), c_ref.clone()), s_pop.clone()), n0_e.clone());
+    let direct_obs = IrObs {
+        name: "cases".into(),
+        source: "cases".into(),
+        columns: vec![
+            ObsColumn { name: "time".into(), role: ColumnRole::Time },
+            col("cases", ParamKind::Count),
+        ],
+        scored: "cases".into(),
+        emit_schedule: Some(ObservationSchedule::AtTimes(vec![])),
+        stratum: vec![],
+        covers: Some(Covers::Until { offset: 0.0, span: 7.0 }),
+        projection: Projection::FlowBindings {
+            bindings: vec![ObsFlowBinding { name: "c".into(), flows: vec!["infection".into()] }],
+            projected: None,
+        },
+        projection_state_grad: Default::default(),
+        projection_flow_grad: Default::default(),
+        likelihood: Likelihood::Poisson(PoissonLikelihood {
+            rate: Diffable {
+                expr: direct_rate_expr,
+                grad: HashMap::from([(
+                    "rho".into(),
+                    DerivEntry::Grad(div(mul(c_ref.clone(), s_pop.clone()), n0_e.clone())),
+                )]),
+                proj_grad: None,
+                flow_grad: FlowGradMap(HashMap::from([(
+                    "c".into(),
+                    DerivEntry::Grad(div(mul(rho_e.clone(), s_pop.clone()), n0_e.clone())),
+                )])),
+            },
+        }),
+    };
+    direct_model.observations = vec![direct_obs];
+    let direct_compiled = Arc::new(CompiledModel::new(direct_model).unwrap());
+    let direct_params = params_vec(&direct_compiled);
+    let est_set: HashSet<&str> = HashSet::from(["beta", "rho"]);
+    let err = preflight_gradient_ode(&direct_compiled, &direct_params, &est_set)
+        .expect_err("FlowBindings likelihood reading compartment directly must be refused");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("FlowBindings") && msg.contains("rate") && msg.contains("projected"),
+        "expected refusal naming FlowBindings, rate, and projected; got: {msg}"
+    );
+
+    // 2. Equivalent formulation moving the compartment read into `projected = c * S / N0`
+    //    with `rate = rho * projected`: accepted and matches central finite differences.
+    let mut proj_model = load_seir_base();
+    let proj_expr = div(mul(c_ref.clone(), s_pop.clone()), n0_e.clone());
+    let proj_obs = IrObs {
+        name: "cases".into(),
+        source: "cases".into(),
+        columns: vec![
+            ObsColumn { name: "time".into(), role: ColumnRole::Time },
+            col("cases", ParamKind::Count),
+        ],
+        scored: "cases".into(),
+        emit_schedule: Some(ObservationSchedule::AtTimes(vec![])),
+        stratum: vec![],
+        covers: Some(Covers::Until { offset: 0.0, span: 7.0 }),
+        projection: Projection::FlowBindings {
+            bindings: vec![ObsFlowBinding { name: "c".into(), flows: vec!["infection".into()] }],
+            projected: Some(proj_expr),
+        },
+        projection_state_grad: CompGradMap(HashMap::from([(
+            "S".into(),
+            DerivEntry::Grad(div(c_ref, n0_e.clone())),
+        )])),
+        projection_flow_grad: FlowGradMap(HashMap::from([(
+            "c".into(),
+            DerivEntry::Grad(div(s_pop, n0_e)),
+        )])),
+        likelihood: Likelihood::Poisson(PoissonLikelihood {
+            rate: Diffable {
+                expr: mul(rho_e.clone(), projected()),
+                grad: HashMap::from([("rho".into(), DerivEntry::Grad(projected()))]),
+                proj_grad: Some(DerivEntry::Grad(rho_e)),
+                flow_grad: Default::default(),
+            },
+        }),
+    };
+    proj_model.observations = vec![proj_obs];
+    let proj_compiled = Arc::new(CompiledModel::new(proj_model).unwrap());
+    let params = params_vec(&proj_compiled);
+    preflight_gradient_ode(&proj_compiled, &params, &est_set)
+        .expect("FlowBindings reading compartment through projected must be accepted");
+
+    let dt = 1.0;
+    let obs_times = vec![7.0, 14.0, 21.0, 28.0];
+    let k_obs = vec![30.0, 80.0, 200.0, 400.0];
+    let aux = vec![vec![]; obs_times.len()];
+    let obs_model = bind_one(proj_compiled.clone(), obs_times.clone(), k_obs, aux);
+    let est = vec![proj_compiled.param_index["beta"], proj_compiled.param_index["rho"]];
+    let names = ["beta", "rho"];
+    let (ll, grad) = det_grad(&proj_compiled, &obs_model, &obs_times, dt, dt, &params, &est).unwrap();
+    assert!(ll.is_finite());
+
+    let eps = 1e-6;
+    for (i, &midx) in est.iter().enumerate() {
+        let mut pp = params.clone();
+        let mut pm = params.clone();
+        pp[midx] += eps;
+        pm[midx] -= eps;
+        let (llp, _) = det_grad(&proj_compiled, &obs_model, &obs_times, dt, dt, &pp, &est).unwrap();
+        let (llm, _) = det_grad(&proj_compiled, &obs_model, &obs_times, dt, dt, &pm, &est).unwrap();
+        let fd = (llp - llm) / (2.0 * eps);
+        let rel = (grad[i] - fd).abs() / fd.abs().max(1e-8);
+        assert!(rel < 1e-5, "∂/∂{} = {} vs FD {} (rel {:.2e})", names[i], grad[i], fd, rel);
+        assert!(grad[i].abs() > 1e-3, "∂/∂{} must be nonzero, got {}", names[i], grad[i]);
+    }
+}
