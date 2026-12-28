@@ -4624,7 +4624,12 @@ non-negative integers (bounded in `[0, 1]`) rather than a continuous density,
   target is `y* = max(0, round(μ))` (half away from zero, matching the
   positive-`sd` rounding rule). Scoring returns `0` when the rounded count
   equals `y*` and `ln(tol)` otherwise; sampling returns `y*` deterministically
-  without consuming RNG.
+  without consuming RNG. Identical seeds guarantee reproducibility under
+  identical execution conditions, but paired-seed simulations with differing
+  parameters or trajectories do not generally guarantee observation-level RNG
+  alignment (multiple observation distributions, including `normal` at `sd = 0`,
+  `neg_binomial` at `mean <= 0`, and `binomial`/`beta_binomial` at `n = 0`,
+  return deterministically without advancing the shared observation RNG).
 - **Refused values.** `NaN` mean (or infinite mean at `sd = 0`) and `NaN`,
   negative, or infinite `sd` (or overflowing `sd²`) are invalid parameters, not
   a boundary of the distribution, and are refused in both scoring (`−∞`) and

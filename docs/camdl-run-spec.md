@@ -4799,7 +4799,14 @@ be drawn as `0` (gh#829). Pass `--design-from <fit.toml>` to simulate such a
 stream on the rows and design columns of a bound data file.
 
 The observation RNG is seeded independently of the process RNG, so adding
-`--obs` does not change the trajectory.
+`--obs` does not change the trajectory. Identical seeds guarantee bit-for-bit
+reproducibility under identical execution conditions; paired-seed simulations
+with differing parameters or trajectories do not generally guarantee
+observation-level RNG alignment, because callers share a stateful observation
+RNG across streams and times and several observation kernels consume a
+parameter- or state-dependent number of draws (including zero draws for
+degenerate parameters such as `normal` at `sd = 0`, `neg_binomial` at
+`mean <= 0`, and `binomial`/`beta_binomial` at `n = 0`).
 
 ---
 
@@ -8442,7 +8449,14 @@ stateful ChaCha8 PRNG, so two arms agree only while they consume draws in the
 same order. `enable`/`disable` scenarios are byte-identical up to the first
 state divergence; `set`/`scale` scenarios that perturb propensities from `t=0`
 are correlated but never identical. Any structural change that reorders draws
-also breaks the coupling.
+also breaks the coupling. Likewise on the observation side, identical seeds
+guarantee reproducibility under identical execution conditions, whereas
+paired-seed simulations with differing parameters or trajectories do not
+generally guarantee observation-level RNG alignment because observation draws
+share a stateful PRNG whose draw consumption depends on state and distribution
+parameters (e.g. zero draws at `normal(..., sd = 0)`, `neg_binomial` with
+`mean <= 0`, or `binomial`/`beta_binomial` with `n = 0`, and variable-draw
+rejection samplers).
 
 **Do not hand-difference the two arms for a headline number.** The model-level
 `contrasts { }` block does this correctly and is auto-emitted by
