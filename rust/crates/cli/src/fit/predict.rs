@@ -6520,24 +6520,7 @@ pub(crate) enum AfterTraining {
 /// before that stop is read from the record the second run returns (its
 /// computation before the stop is the same). A draw that stopped with no such
 /// zero before it fails as a loss of the particles.
-#[cfg(test)]
 fn pool_one_step_draws(
-    param_sets: &[Vec<f64>],
-    draws: &[PoolDraw],
-    stops: &[FilterStop],
-    base_seed: u64,
-    zero: ZeroLikelihood,
-    run_filter: impl FnMut(
-        usize,
-        &[f64],
-        u64,
-        Option<usize>,
-    ) -> Result<sim::inference::particle_filter::PFilterResult, sim::SimError>,
-) -> Result<PooledOneStep, String> {
-    pool_one_step_draws_with_flow_streams(param_sets, draws, stops, &[], base_seed, zero, run_filter)
-}
-
-fn pool_one_step_draws_with_flow_streams(
     param_sets: &[Vec<f64>],
     draws: &[PoolDraw],
     stops: &[FilterStop],
@@ -7019,7 +7002,7 @@ fn one_step_bands(
     let flow_streams: Vec<bool> = (0..obs_model.n_streams())
         .map(|si| obs_model.stream_uses_flow_projection(si))
         .collect();
-    let pool = pool_one_step_draws_with_flow_streams(&param_sets, &pooled_draws, &stops, &flow_streams, base_seed, zero, |d, params, seed, withheld| {
+    let pool = pool_one_step_draws(&param_sets, &pooled_draws, &stops, &flow_streams, base_seed, zero, |d, params, seed, withheld| {
         let result = match withheld {
             None => bootstrap_filter(&process, &obs_model, params, &smc_config, seed),
             Some(b) => {
@@ -8333,7 +8316,7 @@ mod tests {
     #[test]
     fn one_step_pool_fails_when_any_draw_collapses() {
         let param_sets = vec![vec![0.0]; 3];
-        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, REWEIGHT, |draw_idx, _params, _seed, _| {
+        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), &[], 42, REWEIGHT, |draw_idx, _params, _seed, _| {
             if draw_idx == 1 { Err(degenerate()) } else { Ok(fake_pf_result(10.0)) }
         })
         .expect_err("one collapsed draw of three must fail the prediction");
@@ -8349,7 +8332,7 @@ mod tests {
     #[test]
     fn one_step_pool_fails_when_a_draw_loses_every_particle() {
         let param_sets = vec![vec![0.0]; 3];
-        let err = pool_one_step_draws(&param_sets, &keyed(&[0, 0, 1]), &two_stops(), 42, FIXED, |draw_idx, _params, _seed, _| {
+        let err = pool_one_step_draws(&param_sets, &keyed(&[0, 0, 1]), &two_stops(), &[], 42, FIXED, |draw_idx, _params, _seed, _| {
             match draw_idx {
                 2 => Err(sim::SimError::PFDegenerate {
                     kind: PFDegenerateKind::AllParticlesDead,
@@ -8389,7 +8372,7 @@ mod tests {
     fn one_step_pool_fails_when_a_draw_gives_a_row_zero_likelihood() {
         let param_sets = vec![vec![0.0]; 3];
         for zero in [0, 1] {
-            let err = pool_one_step_draws(&param_sets, &keyed(&[0, 0, 1]), &two_stops(), 42, FIXED, |draw_idx, _params, _seed, _| {
+            let err = pool_one_step_draws(&param_sets, &keyed(&[0, 0, 1]), &two_stops(), &[], 42, FIXED, |draw_idx, _params, _seed, _| {
                 Ok(if draw_idx == 1 { zero_likelihood_at(zero) } else { fake_pf_result(10.0) })
             })
             .expect_err("a draw of zero likelihood must not be pooled");
@@ -8427,7 +8410,7 @@ mod tests {
         // Six draws, three per chain, two particles each.
         let param_sets = vec![vec![0.0]; 6];
         let chains = keyed(&[0, 0, 0, 1, 1, 1]);
-        let out = pool_one_step_draws(&param_sets, &chains, &two_stops(), 42, REWEIGHT, |_, _, _, _| Ok(fake_pf_result(10.0)))
+        let out = pool_one_step_draws(&param_sets, &chains, &two_stops(), &[], 42, REWEIGHT, |_, _, _, _| Ok(fake_pf_result(10.0)))
             .expect("nothing degenerates here");
 
         assert_eq!(out.bandable_chains(), vec![0, 1]);
@@ -8470,7 +8453,7 @@ mod tests {
             r
         };
         let param_sets = vec![vec![0.0]];
-        let out = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, REWEIGHT, |_, _, _, _| Ok(with_dead()))
+        let out = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), &[], 42, REWEIGHT, |_, _, _, _| Ok(with_dead()))
             .expect("one dead particle is no collapse");
         assert_eq!(out.cell(0, 0), vec![10.0, 11.0], "the dead particle's draw 1000 is no sample");
         assert_eq!(out.cell(0, 1), vec![10.0, 12.0, 11.0], "every particle is live at the second stop");
@@ -8486,7 +8469,7 @@ mod tests {
     #[test]
     fn the_one_step_pool_refuses_a_live_particles_draw_that_is_not_finite() {
         let param_sets = vec![vec![0.0]];
-        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, REWEIGHT, |_, _, _, _| {
+        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), &[], 42, REWEIGHT, |_, _, _, _| {
             let mut r = fake_pf_result(10.0);
             r.prequential.as_mut().unwrap().per_stream_samples[1][0] = vec![10.0, f64::NAN];
             Ok(r)
@@ -8502,7 +8485,7 @@ mod tests {
     #[test]
     fn the_one_step_pool_refuses_all_particles_undefined_at_scored_stop() {
         let param_sets = vec![vec![0.0]];
-        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, REWEIGHT, |_, _, _, _| {
+        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), &[], 42, REWEIGHT, |_, _, _, _| {
             let mut r = fake_pf_result(10.0);
             r.prequential.as_mut().unwrap().per_stream_samples[1][0] = vec![f64::NAN, f64::NAN];
             Ok(r)
@@ -8517,7 +8500,7 @@ mod tests {
         // for every draw — it must abort on first occurrence, naming the draw,
         // not be skipped 200 times.
         let param_sets = vec![vec![0.0]; 3];
-        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, REWEIGHT, |draw_idx, _params, _seed, _| {
+        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), &[], 42, REWEIGHT, |draw_idx, _params, _seed, _| {
             if draw_idx == 1 {
                 Err(sim::SimError::NumericalCollapse { kind: sim::CollapseKind::UnOpNan, t: 3.0 })
             } else {
@@ -8535,12 +8518,12 @@ mod tests {
         use std::cell::RefCell;
         let param_sets = vec![vec![0.0]; 3];
         let seeds_with_skip = RefCell::new(Vec::new());
-        let _ = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, FIXED, |draw_idx, _params, seed, _| {
+        let _ = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), &[], 42, FIXED, |draw_idx, _params, seed, _| {
             seeds_with_skip.borrow_mut().push((draw_idx, seed));
             if draw_idx == 0 { Err(degenerate()) } else { Ok(fake_pf_result(10.0)) }
         });
         let seeds_no_skip = RefCell::new(Vec::new());
-        let _ = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, FIXED, |draw_idx, _params, seed, _| {
+        let _ = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), &[], 42, FIXED, |draw_idx, _params, seed, _| {
             seeds_no_skip.borrow_mut().push((draw_idx, seed));
             Ok(fake_pf_result(10.0))
         });
@@ -8604,7 +8587,7 @@ mod tests {
     #[test]
     fn a_zero_likelihood_after_the_training_rows_keeps_the_row_and_drops_the_draw_after_it() {
         let param_sets = vec![vec![0.0]; 2];
-        let out = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), 42, REWEIGHT, |d, _, _, withheld| {
+        let out = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), &[], 42, REWEIGHT, |d, _, _, withheld| {
             assert_eq!(withheld, None, "a filter that returned its record is run once");
             Ok(four_stops(10.0 * (d + 1) as f64, (d == 1).then_some(2)))
         })
@@ -8626,7 +8609,7 @@ mod tests {
         let param_sets = vec![vec![0.0]; 3];
         let point = ZeroLikelihood { after_training: AfterTraining::FailPoint, ..FIXED };
         for rule in [REWEIGHT, FIXED, point] {
-            let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), 42, rule, |d, _, _, _| {
+            let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), &[], 42, rule, |d, _, _, _| {
                 Ok(four_stops(1.0, (d == 1).then_some(0)))
             })
             .unwrap_err();
@@ -8634,7 +8617,7 @@ mod tests {
             assert!(err.contains("at the stop at t = 7 (stream 'cases')") && err.contains("The row is a training row"), "{rule:?}: {err}");
         }
         let after = |rule| {
-            pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), 42, rule, |d, _, _, _| {
+            pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), &[], 42, rule, |d, _, _, _| {
                 Ok(four_stops(1.0, (d == 2).then_some(1)))
             })
             .unwrap_err()
@@ -8661,7 +8644,7 @@ mod tests {
             elapsed_s: 0.0,
         };
         let calls = std::cell::RefCell::new(Vec::new());
-        let out = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), 42, REWEIGHT, |d, _, seed, withheld| {
+        let out = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), &[], 42, REWEIGHT, |d, _, seed, withheld| {
             calls.borrow_mut().push((d, seed, withheld));
             match (d, withheld) {
                 (1, None) => Err(stopped()),
@@ -8673,12 +8656,12 @@ mod tests {
         let seed1 = crate::fit::forecast_driver::draw_seed(42, 1);
         assert_eq!(calls.borrow()[1..], [(1, seed1, None), (1, seed1, Some(3))], "the same draw at the same seed");
         assert_eq!(out.filters[1].zero_at(), Some(2));
-        let none_before = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), 42, REWEIGHT, |d, _, _, withheld| {
+        let none_before = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), &[], 42, REWEIGHT, |d, _, _, withheld| {
             if d == 1 && withheld.is_none() { Err(stopped()) } else { Ok(four_stops(1.0, None)) }
         })
         .unwrap_err();
         assert!(none_before.contains("1 of 2 posterior draws lost its particles"), "{none_before}");
-        let fixed = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), 42, FIXED, |d, _, _, withheld| {
+        let fixed = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), &[], 42, FIXED, |d, _, _, withheld| {
             assert_eq!(withheld, None, "fixed runs no draw again");
             if d == 1 { Err(stopped()) } else { Ok(four_stops(1.0, None)) }
         })
@@ -8692,7 +8675,7 @@ mod tests {
     #[test]
     fn a_draw_that_loses_every_particle_fails_under_reweighting() {
         let param_sets = vec![vec![0.0]; 2];
-        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), 42, REWEIGHT, |d, _, _, withheld| match (d, withheld) {
+        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), &[], 42, REWEIGHT, |d, _, _, withheld| match (d, withheld) {
             (0, _) => Err(sim::SimError::PFDegenerate { kind: PFDegenerateKind::AllParticlesDead, obs_window: 2, elapsed_s: 0.0 }),
             _ => Ok(four_stops(1.0, None)),
         })

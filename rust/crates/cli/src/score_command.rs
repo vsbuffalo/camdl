@@ -521,7 +521,7 @@ fn export(out: &crate::out::Out, stored: &store::Stored<crate::fit_store::Score>
 /// `-o DIR` for `camdl score --from-manifest PATH`: combined stacked TSV tables
 /// (prepending a `prediction` column to every TSV table so the output columns
 /// depend on the `--from-manifest` command form rather than on whether the
-/// manifest lists 1 or N predictions, `#1460`) plus a `scores.tsv` index.
+/// manifest lists 1 or N predictions) plus a `scores.tsv` index.
 fn export_manifest_scores(
     out: &crate::out::Out,
     scored: &[(store::Stored<crate::fit_store::Prediction>, store::Stored<crate::fit_store::Score>)],
@@ -592,7 +592,7 @@ fn export_manifest_scores(
     // `scores.tsv` index mirroring `origins.tsv` from `predict --origins`.
     let mut index = String::from("origin\torigin_date\tprediction_id\tscore_id\tfolder\n");
     for (pred, sc) in scored {
-        let (origin, origin_date) = prediction_origin_cells(pred);
+        let (origin, origin_date) = prediction_origin_cells(pred, is_targets).unwrap_or_else(|e| fail(e));
         let pred_id = pred.id().key().to_hex();
         let score_id = sc.id().key().to_hex();
         let folder = sc.folder().to_string_lossy();
@@ -608,25 +608,48 @@ fn export_manifest_scores(
     ));
 }
 
-/// Extract `(origin, origin_date)` from a stored prediction's `forecast.json`
-/// (or empty strings for non-forecast predictions).
-fn prediction_origin_cells(pred: &store::Stored<crate::fit_store::Prediction>) -> (String, String) {
-    let Some(name) = pred
+/// Extract `(origin, origin_date)` from a stored prediction's `forecast.json`.
+/// Non-forecast predictions have no `forecast.json` by design and return empty
+/// cells; forecast predictions require a valid `forecast.json` with a finite
+/// `origin.t` and error if it is missing or unparseable.
+fn prediction_origin_cells(
+    pred: &store::Stored<crate::fit_store::Prediction>,
+    is_forecast_prediction: bool,
+) -> Result<(String, String), String> {
+    if !is_forecast_prediction {
+        return Ok((String::new(), String::new()));
+    }
+    let name = pred
         .result_files()
         .into_iter()
         .find(|n| !n.contains('/') && n.starts_with("forecast") && n.ends_with(".json"))
-    else {
-        return (String::new(), String::new());
-    };
-    let Ok(bytes) = crate::camdl_store::read_stored(pred, name) else {
-        return (String::new(), String::new());
-    };
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return (String::new(), String::new());
-    };
-    let origin = val["origin"]["t"].as_f64().map(fmt_time).unwrap_or_default();
-    let origin_date = val["origin"]["date"].as_str().unwrap_or_default().to_string();
-    (origin, origin_date)
+        .ok_or_else(|| {
+            format!(
+                "forecast prediction {} stores no forecast.json",
+                pred.id().key().short12()
+            )
+        })?;
+    let bytes = crate::camdl_store::read_stored(pred, name)?;
+    parse_forecast_origin_json(&bytes)
+        .map_err(|e| format!("forecast prediction {} ({name}): {e}", pred.id().key().short12()))
+}
+
+fn parse_forecast_origin_json(bytes: &[u8]) -> Result<(String, String), String> {
+    let val = serde_json::from_slice::<serde_json::Value>(bytes)
+        .map_err(|e| format!("cannot parse forecast manifest as JSON: {e}"))?;
+    let origin_t = val
+        .get("origin")
+        .and_then(|o| o.get("t"))
+        .and_then(|t| t.as_f64())
+        .filter(|t| t.is_finite())
+        .ok_or_else(|| "forecast manifest holds no finite `origin.t`".to_string())?;
+    let origin_date = val
+        .get("origin")
+        .and_then(|o| o.get("date"))
+        .and_then(|d| d.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Ok((fmt_time(origin_t), origin_date))
 }
 
 /// What every row of a score is labelled with, read off the prediction.
@@ -1588,5 +1611,17 @@ mod tests {
         let mut no_extent = held;
         no_extent["training_rows"].as_object_mut().unwrap().remove("extent");
         assert!(partition_of(&bytes(&no_extent), tag).unwrap_err().contains("no `extent.t`"));
+    }
+
+    #[test]
+    fn forecast_origin_parser_rejects_corrupt_or_missing_origin() {
+        use super::parse_forecast_origin_json;
+        let ok = parse_forecast_origin_json(br#"{"origin":{"t":28.0,"date":"1950-01-29"}}"#).unwrap();
+        assert_eq!(ok, ("28".to_string(), "1950-01-29".to_string()));
+        let no_date = parse_forecast_origin_json(br#"{"origin":{"t":14.0}}"#).unwrap();
+        assert_eq!(no_date, ("14".to_string(), String::new()));
+        assert!(parse_forecast_origin_json(b"{ not json").unwrap_err().contains("JSON"));
+        assert!(parse_forecast_origin_json(br#"{"origin":{}}"#).unwrap_err().contains("origin.t"));
+        assert!(parse_forecast_origin_json(br#"{}"#).unwrap_err().contains("origin.t"));
     }
 }

@@ -222,7 +222,7 @@ impl Harness {
         let mut defect: Option<String> = None;
         let draws: Vec<PoolDraw> = chain_of_draw.iter().enumerate().map(|(m, &chain)| PoolDraw { chain, name: format!("draw {m} of the harness") }).collect();
         let stops = FilterStop::of(&plain);
-        let pooled = pool_one_step_draws(&param_sets, &draws, &stops, base_seed, zero, |d, params, seed, withheld| {
+        let pooled = pool_one_step_draws(&param_sets, &draws, &stops, &[], base_seed, zero, |d, params, seed, withheld| {
             let (result, with_probes) = match withheld {
                 None => (
                     bootstrap_filter(&process, &plain, params, &smc_config, seed),
