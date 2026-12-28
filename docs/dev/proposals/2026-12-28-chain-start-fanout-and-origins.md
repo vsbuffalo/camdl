@@ -1,6 +1,6 @@
 # Multi-Stage Chain Fan-Out (`from_fit`) and Start-Origin Tracking
 
-Status: Approved (incorporating D1–D4 and Revisions 1–8)
+Status: Implemented (incorporating D1–D4 and Revisions 1–8)
 
 ## Summary
 

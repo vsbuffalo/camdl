@@ -998,8 +998,9 @@ const MACOS_AARCH64: Pins = &[
 ];
 
 /// Linux (glibc), arm64 and x86-64 alike.
-/// NOTE: populated from macOS arm64 after keyed start draws; fill any glibc-divergent
-/// entries from a Linux run of `each_method_computes_what_it_computed_before_the_move`.
+/// NOTE: populated from macOS arm64 after FitRun contract v3 (origin/parent_chain lineage);
+/// fill any glibc-divergent entries from a Linux run of
+/// `each_method_computes_what_it_computed_before_the_move`.
 const LINUX: Pins = &[
     ("if2", &[
         ("chain_0/final_params.toml", "bf3cd13cbaee5469"),
