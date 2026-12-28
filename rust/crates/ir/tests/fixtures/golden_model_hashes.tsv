@@ -1,6 +1,6 @@
 # model_ir_hash of every compiled golden model.
 # Source: the committed *.ir.json files under ocaml/golden and tests/fixtures/*/ir (primary).
-# Recorded at commit: 385311f0a
+# Recorded at commit: 169a2d109
 # Regenerate: make update-golden-model-hashes
 file	model_ir_hash
 ocaml/golden/bimolecular.ir.json	c5f1ce12f64ddd80a236805d23350b2fe87fc9f17049ccc9e791d075124a2ef7
@@ -10,6 +10,7 @@ ocaml/golden/bspline_loglink.ir.json	b486361724012800cd616c55628e80bf22ec9a63729
 ocaml/golden/bspline_param_coefs.ir.json	776cbc764e4249ae17664aa7560dc7d3b2cb2ee63f723937ed6a760faa188380
 ocaml/golden/bspline_smooth.ir.json	86c4e8265b4371ee92b56f3e17dced4b84b5b7ac6fb7d537b07e352da5e62a66
 ocaml/golden/bspline_uniform.ir.json	a4cada888e578cea2b7ed751797eff4d40b72ed0fa480761d249f66f090da571
+ocaml/golden/death_fraction_flow_bindings.ir.json	371b126328342676d9cf49f6c87c6c5a0dc5f11e746ff1bf981c206954f516cb
 ocaml/golden/death_fraction_window.ir.json	7e3ece4ce99af2a41f0073e1c2ea01d70f4e9043b1a163027908723448f7ded6
 ocaml/golden/ebola_outcome_hyper.ir.json	0d15650bed78130ae7395552ea173a0e991ab793d0ec2829b771a7455b630029
 ocaml/golden/flu_data_forcing.ir.json	e5a875e226b169f5906d9dbbf5b5f7d01f0ef992b360d8a1f187c7bd12128563

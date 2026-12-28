@@ -728,6 +728,145 @@ fn flow_bindings_ode_det_grad_matches_finite_differences_form1_and_form2() {
     }
 }
 
+/// Unregularized `FlowRatio` ≡ `FlowBindings` Form 1 (with `projected`) ≡
+/// `FlowBindings` Form 2 (without `projected`): all three produce identical
+/// ODE log-likelihoods and gradients, matching central finite differences.
+#[test]
+fn flow_ratio_and_flow_bindings_unregularized_ode_det_grad_match_and_equal_fd() {
+    let dt = 1.0;
+    let obs_times: Vec<f64> = (1..=6).map(|w| (w * 7) as f64).collect();
+
+    let a = Expr::obs_flow_ref("a");
+    let b = Expr::obs_flow_ref("b");
+    let add = |l: Expr, r: Expr| Expr::bin_op(BinOp::Add, l, r);
+    let sub = |l: Expr, r: Expr| Expr::bin_op(BinOp::Sub, l, r);
+    let mul = |l: Expr, r: Expr| Expr::bin_op(BinOp::Mul, l, r);
+    let div = |l: Expr, r: Expr| Expr::bin_op(BinOp::Div, l, r);
+    let den = add(a.clone(), b.clone());
+    let den_sq = mul(den.clone(), den.clone());
+    let ratio = div(a.clone(), den.clone());
+    let dr_da = div(b.clone(), den_sq.clone());
+    let dr_db = div(sub(Expr::const_(0.0), a.clone()), den_sq);
+
+    let mk_model = |form: usize| -> Model {
+        let mut model = load_seir_base();
+        let (projection, proj_flow_grad, p_diff) = match form {
+            0 => (
+                Projection::FlowRatio {
+                    numerator: vec!["infection".into()],
+                    denominator: vec!["infection".into(), "recovery".into()],
+                },
+                FlowGradMap::default(),
+                Diffable {
+                    expr: projected(),
+                    grad: GradMap::new(),
+                    proj_grad: Some(DerivEntry::Grad(Expr::const_(1.0))),
+                    flow_grad: FlowGradMap::default(),
+                },
+            ),
+            1 => (
+                Projection::FlowBindings {
+                    bindings: vec![
+                        ObsFlowBinding { name: "a".into(), flows: vec!["infection".into()] },
+                        ObsFlowBinding { name: "b".into(), flows: vec!["recovery".into()] },
+                    ],
+                    projected: Some(ratio.clone()),
+                },
+                FlowGradMap(HashMap::from([
+                    ("a".into(), DerivEntry::Grad(dr_da.clone())),
+                    ("b".into(), DerivEntry::Grad(dr_db.clone())),
+                ])),
+                Diffable {
+                    expr: projected(),
+                    grad: GradMap::new(),
+                    proj_grad: Some(DerivEntry::Grad(Expr::const_(1.0))),
+                    flow_grad: FlowGradMap::default(),
+                },
+            ),
+            _ => (
+                Projection::FlowBindings {
+                    bindings: vec![
+                        ObsFlowBinding { name: "a".into(), flows: vec!["infection".into()] },
+                        ObsFlowBinding { name: "b".into(), flows: vec!["recovery".into()] },
+                    ],
+                    projected: None,
+                },
+                FlowGradMap::default(),
+                Diffable {
+                    expr: ratio.clone(),
+                    grad: GradMap::new(),
+                    proj_grad: None,
+                    flow_grad: FlowGradMap(HashMap::from([
+                        ("a".into(), DerivEntry::Grad(dr_da.clone())),
+                        ("b".into(), DerivEntry::Grad(dr_db.clone())),
+                    ])),
+                },
+            ),
+        };
+        model.observations = vec![IrObs {
+            name: "inf_share".into(),
+            source: "inf_share".into(),
+            columns: vec![
+                ObsColumn { name: "time".into(), role: ColumnRole::Time },
+                col("inf_share", ParamKind::Count),
+                col("n_tested", ParamKind::Count),
+            ],
+            scored: "inf_share".into(),
+            emit_schedule: Some(ObservationSchedule::AtTimes(vec![])),
+            stratum: vec![],
+            covers: Some(Covers::Until { offset: 0.0, span: 7.0 }),
+            projection,
+            projection_state_grad: Default::default(),
+            projection_flow_grad: proj_flow_grad,
+            likelihood: Likelihood::Binomial(BinomialLikelihood {
+                n: Expr::obs_column_ref("n_tested"),
+                p: p_diff,
+            }),
+        }];
+        model
+    };
+
+    let c0 = Arc::new(CompiledModel::new(mk_model(0)).unwrap());
+    let c1 = Arc::new(CompiledModel::new(mk_model(1)).unwrap());
+    let c2 = Arc::new(CompiledModel::new(mk_model(2)).unwrap());
+    let params = params_vec(&c0);
+    let est = vec![c0.param_index["beta"], c0.param_index["gamma"]];
+    let names = ["beta", "gamma"];
+
+    let k_obs = vec![75.0, 72.0, 68.0, 60.0, 48.0, 35.0];
+    let aux: Vec<Vec<(String, f64)>> =
+        obs_times.iter().map(|_| vec![("n_tested".into(), 100.0)]).collect();
+    let o0 = bind_one(c0.clone(), obs_times.clone(), k_obs.clone(), aux.clone());
+    let o1 = bind_one(c1.clone(), obs_times.clone(), k_obs.clone(), aux.clone());
+    let o2 = bind_one(c2.clone(), obs_times.clone(), k_obs, aux);
+
+    let (ll0, g0) = det_grad(&c0, &o0, &obs_times, dt, dt, &params, &est).unwrap();
+    let (ll1, g1) = det_grad(&c1, &o1, &obs_times, dt, dt, &params, &est).unwrap();
+    let (ll2, g2) = det_grad(&c2, &o2, &obs_times, dt, dt, &params, &est).unwrap();
+
+    assert!(ll0.is_finite());
+    assert!((ll0 - ll1).abs() < 1e-12, "FlowRatio vs Form 1 ll: {ll0} vs {ll1}");
+    assert!((ll0 - ll2).abs() < 1e-12, "FlowRatio vs Form 2 ll: {ll0} vs {ll2}");
+    for i in 0..est.len() {
+        assert!((g0[i] - g1[i]).abs() < 1e-10, "FlowRatio vs Form 1 grad[{}]: {} vs {}", names[i], g0[i], g1[i]);
+        assert!((g0[i] - g2[i]).abs() < 1e-10, "FlowRatio vs Form 2 grad[{}]: {} vs {}", names[i], g0[i], g2[i]);
+    }
+
+    let eps = 1e-6;
+    for (i, &midx) in est.iter().enumerate() {
+        let mut pp = params.clone();
+        let mut pm = params.clone();
+        pp[midx] += eps;
+        pm[midx] -= eps;
+        let (llp, _) = det_grad(&c0, &o0, &obs_times, dt, dt, &pp, &est).unwrap();
+        let (llm, _) = det_grad(&c0, &o0, &obs_times, dt, dt, &pm, &est).unwrap();
+        let fd = (llp - llm) / (2.0 * eps);
+        let rel = (g0[i] - fd).abs() / fd.abs().max(1e-8);
+        assert!(rel < 1e-5, "∂/∂{} = {} vs FD {} (rel {:.2e})", names[i], g0[i], fd, rel);
+        assert!(g0[i].abs() > 1e-2, "∂/∂{} must be nonzero, got {}", names[i], g0[i]);
+    }
+}
+
 /// ODE gradient capability refuses a FlowBindings likelihood argument that
 /// reads a compartment directly (e.g. `rate = rho * c * S / N0`), since
 /// `Diffable` carries no `∂arg/∂compartment` term; moving the compartment read

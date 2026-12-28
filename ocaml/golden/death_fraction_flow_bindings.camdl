@@ -1,0 +1,95 @@
+# Base: death_fraction_window — stream-local accumulated flow bindings
+# Adds: regularized beta-binomial community-death share streams written in both
+#   Form 1 (with `projected = ...`) and Form 2 (without `projected`, referencing
+#   the flow bindings directly in the likelihood)
+# Changes: adds `tau`, `p0`, and `conc` observation parameters alongside the
+#   same SIHRDcDf dynamics
+
+time_unit = 'days
+
+compartments { S, I, H, R, Dc, Df }
+
+let N = S + I + H + R
+
+parameters {
+  beta  : rate
+  gamma : rate
+  eta   : rate
+  delta : rate
+  mu_c  : rate
+  mu_f  : rate
+  tau   : count
+  p0    : probability
+  conc  : positive
+  N0    : count
+  I0    : count
+}
+
+transitions {
+  infection   : S --> I  @ beta * S * I / N
+  recover     : I --> R  @ gamma * I
+  hospitalise : I --> H  @ eta * I
+  discharge   : H --> R  @ delta * H
+  die_comm    : I --> Dc @ mu_c * I
+  die_fac     : H --> Df @ mu_f * H
+}
+
+observations {
+  # Form 1: regularized share via `projected`
+  comm_share_form1 {
+    columns       { time : time, comm_deaths : count, n_deaths : count }
+    covers        = closing_at(time, 7 'days)
+    let comm      = incidence(die_comm)
+    let fac       = incidence(die_fac)
+    projected     = (comm + tau * p0) / (comm + fac + tau)
+    emit_schedule = every 7 'days
+    comm_deaths   ~ beta_binomial(
+      n     = n_deaths,
+      alpha = projected * conc,
+      beta  = (1 - projected) * conc
+    )
+  }
+
+  # Form 2: omitted `projected`, bindings used directly in likelihood args
+  comm_share_form2 {
+    columns       { time : time, comm_deaths : count, n_deaths : count }
+    covers        = closing_at(time, 7 'days)
+    let comm      = incidence(die_comm)
+    let fac       = incidence(die_fac)
+    emit_schedule = every 7 'days
+    comm_deaths   ~ beta_binomial(
+      n     = n_deaths,
+      alpha = ((comm + tau * p0) / (comm + fac + tau)) * conc,
+      beta  = (1 - (comm + tau * p0) / (comm + fac + tau)) * conc
+    )
+  }
+}
+
+init {
+  S = N0 - I0
+  I = I0
+}
+
+simulate {
+  from = 0 'days
+  to   = 84 'days
+}
+
+scenarios {
+  baseline {
+    label = "regularized community-death share"
+    set = {
+      beta  = 0.5
+      gamma = 0.1
+      eta   = 0.15
+      delta = 0.1
+      mu_c  = 0.05
+      mu_f  = 0.1
+      tau   = 5.0
+      p0    = 0.35
+      conc  = 20.0
+      N0    = 100000
+      I0    = 10
+    }
+  }
+}
