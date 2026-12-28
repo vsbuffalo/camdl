@@ -79,8 +79,9 @@ its run id, its attributes and the path. The lookup rules are run spec §4.5. A
 step that reads a stored fit run or prediction takes the manifest in place of
 its handle: `camdl predict --from-manifest build/fit.json` predicts from the one
 fit run the manifest lists, `camdl score --from-manifest build/pred.json` scores
-the one prediction it lists, after the same check, and `simulate`, `profile` and
-`pfilter` take it in place of `--fit` (run spec §2.10).
+every prediction the manifest lists (one or many, such as a rolling-origin
+`predict --origins` manifest), after the same check, and `simulate`, `profile`
+and `pfilter` take it in place of `--fit` (run spec §2.10).
 
 **Browsing results as plain files.** `--link-root DIR`, else the environment
 variable `CAMDL_LINK_ROOT`, makes `simulate`, `fit run`, `pfilter`, `profile`,
@@ -543,14 +544,14 @@ an uninterrupted fit of the same length (both are valid posterior samples).
 **Where the chains begin.** `starts` is one key for one concept. A _spread_ rule
 gives each chain its own start — `from_prior`, `uniform_unconstrained`, `lhs`,
 `uniform`, `{ from_fit = "<handle>", top, jitter, distinct_origins }`,
-`{ from_posterior = "<handle>" }`, or `{ from_table = "<tsv>" }` — so
-the between-chain R̂ (or origin-level repeated discovery) can say whether
-independent starts found the same region. A _point_ rule puts every chain at
-one point — `single`, `{ from_mle = "<handle>" }`, `{ from_params = "<toml>" }`
-— and R̂ / independent multi-start agreement is then reported as not assessed
-rather than as a pass. Optional `[method] starts_seed` / `--starts-seed`
-decouples stochastic start draws from the fit seed. A handle is `@label`, a
-run-id prefix, or the run's folder; a `fit.toml` names no run and is refused.
+`{ from_posterior = "<handle>" }`, or `{ from_table = "<tsv>" }` — so the
+between-chain R̂ (or origin-level repeated discovery) can say whether independent
+starts found the same region. A _point_ rule puts every chain at one point —
+`single`, `{ from_mle = "<handle>" }`, `{ from_params = "<toml>" }` — and R̂ /
+independent multi-start agreement is then reported as not assessed rather than
+as a pass. Optional `[method] starts_seed` / `--starts-seed` decouples
+stochastic start draws from the fit seed. A handle is `@label`, a run-id prefix,
+or the run's folder; a `fit.toml` names no run and is refused.
 
 A `from_mle` or `from_posterior` source that did not converge is refused where
 it is consumed: starting from an unconverged fit launders its multi-modality
@@ -652,11 +653,12 @@ through `--data`, cut by `--origin` or `--holdout-after`.
 ### Score a prediction
 
 `camdl score` scores a stored prediction against the outcomes of the rows it
-predicted. It takes the prediction's handle (or `--from-manifest PATH`, reading
-the one prediction listed in a `camdl predict --manifest` output manifest) and
-one outcome file per stream source, and nothing else: the prediction's parameter
-source, requests, reach, particles and seed are in its identity. The score
-evaluates the stored prediction and assimilates no row.
+predicted. It takes a single prediction's handle, or `--from-manifest PATH`
+(scoring every prediction listed in a `camdl predict --manifest` output
+manifest, whether one or many as from `predict --origins`), and one outcome file
+per stream source, and nothing else: the prediction's parameter source,
+requests, reach, particles and seed are in its identity. The score evaluates the
+stored prediction and assimilates no row.
 
 ```bash
 camdl predict @sir --horizon "8 weeks" --label sir_fc
@@ -686,8 +688,17 @@ newest row with a value the filter had assimilated before predicting it),
 `joint_summary_rows.tsv`. A forecast score writes `scored_targets.tsv` (one row
 per target, with its `origin`, `periods_ahead` and `lead`),
 `summary_targets.tsv` (one row per stream, role and lead), `joint_targets.tsv`
-and `joint_summary_targets.tsv`. Both write `score.json`. Each scored row and
-joint row carries `log_score`, the joint density of the outcome and of no
+and `joint_summary_targets.tsv`. Both write `score.json`. Passing `-o DIR` with
+a single handle exports a plain copy of that score's stored files (the four TSVs
+and `score.json`). Passing `-o DIR` with `--from-manifest PATH` always writes
+the four stacked TSV tables with a leading `prediction` column (the prediction
+run id) plus a `scores.tsv` index (`origin`, `origin_date`, `prediction_id`,
+`score_id`, `folder`) — its columns depend on the `--from-manifest` command
+form, never on whether the manifest lists 1 or N predictions. Under
+`--from-manifest -o DIR`, `score.json` is not copied into `DIR`; each score's
+`score.json` stays in its stored folder listed in `scores.tsv`'s `folder` column
+(`<folder>/score.json`, or via `camdl path <score_id> score`). Each scored row
+and joint row carries `log_score`, the joint density of the outcome and of no
 computational failure of the row's particles, which summaries and
 `camdl compare` use, and `log_score_given_survival`, with the row's
 `surviving_mass` (1 when no particle's step failed) and its counts beside them;

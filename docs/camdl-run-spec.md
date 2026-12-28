@@ -2927,10 +2927,10 @@ stores; a command that reads a stored fit lists the fit's `model_source` and
 
 #### Reading a stored result from a manifest
 
-`--from-manifest PATH` makes a command that reads a stored fit run or prediction
-read the one `fit_run` (or, for `score`, the one `prediction`) the output
-manifest at PATH lists, by its run id, so a workflow step reads the result an
-earlier step's manifest names:
+`--from-manifest PATH` makes a command that reads a stored fit run read the one
+`fit_run` the output manifest at PATH lists, or makes `score` read every
+`prediction` (one or more, in manifest order) that PATH lists, by run id, so a
+workflow step reads the result(s) an earlier step's manifest names:
 
 ```bash
 camdl fit run fits/m4w_mh.toml --label m4w_mh --manifest build/fits/m4w_mh.json
@@ -2939,26 +2939,48 @@ camdl score --from-manifest build/predictions/m4w_mh.json --data cases=cases.tsv
 ```
 
 - `predict`: in place of the `RUN` handle (reads the one `fit_run`).
-- `score`: in place of the `PREDICTION` handle (reads the one `prediction`).
+- `score`: in place of the `PREDICTION` handle (scores every `prediction` listed
+  in the manifest, whether one or many as from `predict --origins`; `--label` is
+  refused when the manifest lists more than one prediction — use `--manifest`
+  instead).
 - `simulate`: in place of `--fit <run>`, as with `--draws posterior`.
 - `profile`: in place of `--fit`; the profile is of the run's fit problem.
 - `pfilter`: in place of `--fit` and a parameters file. The run's problem is
   read as `--fit <run>` reads it, and its `mle_params` is read as the first
   `--params` file, before any `--params` given.
 
-The command is the command given the run's run id in place of `--from-manifest`:
-it stores and reuses the same results under the same run ids, and the manifest's
-path enters no run id. The run is looked up in the run store the command reads
-(§2.1). Before the command reads the run, each result file the store records for
-it must be listed in the manifest with the SHA-256 and size `run.json` records;
-every file the command reads is then checked against that digest as it is read.
+Each scored or read run is the same stored result as when given its run id in
+place of `--from-manifest`: it stores and reuses the same results under the same
+run ids, and the manifest's path enters no run id. The run is looked up in the
+run store the command reads (§2.1). Before the command reads a run, each result
+file the store records for it must be listed in the manifest with the SHA-256
+and size `run.json` records; every file the command reads is then checked
+against that digest as it is read.
+
+**`score --from-manifest -o DIR` export layout.** Unlike single-handle
+`camdl score HANDLE -o DIR` (which copies the one score's stored files,
+including `score.json`, verbatim), `camdl score --from-manifest PATH -o DIR`
+writes the four stacked TSV tables (`scored_targets.tsv`, `summary_targets.tsv`,
+`joint_targets.tsv`, `joint_summary_targets.tsv` for forecast predictions; or
+`scored_rows.tsv`, `summary_rows.tsv`, `joint_rows.tsv`,
+`joint_summary_rows.tsv` for data-row predictions) with a leading `prediction`
+column (each prediction's full run id), plus a `scores.tsv` index (`origin`,
+`origin_date`, `prediction_id`, `score_id`, `folder`). The output columns depend
+strictly on the `--from-manifest` command form, not on how many predictions the
+manifest lists: a single-prediction manifest writes the exact same leading
+`prediction` column and `scores.tsv` index as a multi-origin manifest. Mixing
+forecast-target and data-row predictions in one manifest is refused on `-o DIR`.
+`score.json` is not exported into `DIR`; each score's stored `score.json` lives
+in the directory named by `scores.tsv`'s `folder` column (`<folder>/score.json`,
+or via `camdl path <score_id> score`).
 
 What is refused, each with exit 1 and before anything is stored:
 
 - a manifest of another schema or version, as `camdl path --manifest` refuses
   it, naming the version found and the version read;
-- a manifest that lists no `fit_run` (or `prediction`, for `score`), or several,
-  naming how many;
+- a manifest that lists no `fit_run` or several `fit_run`s (for `predict`,
+  `simulate`, `profile`, `pfilter`), or no `prediction` (for `score`), naming
+  how many;
 - a run the run store does not hold completed, naming its run id and the store;
 - a result file whose digest or size differs from the manifest's, naming the
   file and both digests, and a result file the manifest does not list;
