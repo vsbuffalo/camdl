@@ -1034,7 +1034,7 @@ starts = "single"
     assert_eq!(parse_starts_tsv(&s_tsv).1.len(), 1);
 }
 
-// ── 6. Parameter-keyed LHS (C3) ─────────────────────────────────────────────
+// ── 6. Parameter-keyed LHS ──────────────────────────────────────────────────
 
 #[test]
 fn design_lhs_and_starts_lhs_match_and_are_invariant_to_extra_estimated_param() {
@@ -1118,7 +1118,25 @@ starts     = "lhs"
     let (_, rows_three) = parse_starts_tsv(&starts_three_tsv);
     assert_eq!(rows_two.len(), 4);
     assert_eq!(rows_three.len(), 4);
-    for i in 0..4 {
+
+    // Known-answer bit pins for the parameter-keyed LHS sampler.
+    let expected: [(u64, u64); 4] = [
+        (0x3fbc3c3c607591b7, 0x3fea9adf4dbeda65),
+        (0x3ff1eb5b65eef921, 0x3fc2fd65cf64e853),
+        (0x3fcf3ab2a60f6aca, 0x3fe0dcdbf1c0c9c9),
+        (0x3fd636c4f34c89c5, 0x3fda7e1b0803b380),
+    ];
+    for (i, (beta_bits, rho_bits)) in expected.iter().enumerate() {
+        assert_eq!(
+            rows_two[i]["beta"].to_bits(),
+            *beta_bits,
+            "LHS row {i} `beta` drifted from known-answer pin"
+        );
+        assert_eq!(
+            rows_two[i]["rho"].to_bits(),
+            *rho_bits,
+            "LHS row {i} `rho` drifted from known-answer pin"
+        );
         assert_eq!(
             rows_two[i]["beta"].to_bits(),
             rows_three[i]["beta"].to_bits(),

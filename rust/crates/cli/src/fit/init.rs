@@ -351,7 +351,7 @@ mod tests {
         }
     }
 
-    /// C3: `build_lhs_chain_starts` is keyed by parameter name, so adding,
+    /// `build_lhs_chain_starts` is keyed by parameter name, so adding,
     /// removing, or reordering estimated parameters leaves every shared
     /// parameter's column bit-for-bit identical at the same `(n_chains, seed)`.
     #[test]
@@ -377,6 +377,25 @@ mod tests {
             assert_eq!(s_two[i]["rho"].to_bits(), s_three[i]["rho"].to_bits(), "row {i} rho shifted when adding alpha");
             assert_eq!(s_two[i]["beta"].to_bits(), s_reord[i]["beta"].to_bits(), "row {i} beta shifted on reorder");
             assert_eq!(s_two[i]["rho"].to_bits(), s_reord[i]["rho"].to_bits(), "row {i} rho shifted on reorder");
+        }
+    }
+
+    #[test]
+    fn lhs_known_answer_pins() {
+        let specs = vec![
+            ds("beta", 0.05, 1.5, StartScale::Log),
+            ds("rho", 0.1, 0.9, StartScale::Linear),
+        ];
+        let starts = build_lhs_chain_starts(&specs, 4, 7);
+        let expected: [(u64, u64); 4] = [
+            (0x3fbc3c3c607591b7, 0x3fea9adf4dbeda65),
+            (0x3ff1eb5b65eef921, 0x3fc2fd65cf64e853),
+            (0x3fcf3ab2a60f6aca, 0x3fe0dcdbf1c0c9c9),
+            (0x3fd636c4f34c89c5, 0x3fda7e1b0803b380),
+        ];
+        for (i, (beta_bits, rho_bits)) in expected.iter().enumerate() {
+            assert_eq!(starts[i]["beta"].to_bits(), *beta_bits, "LHS row {i} beta drifted");
+            assert_eq!(starts[i]["rho"].to_bits(), *rho_bits, "LHS row {i} rho drifted");
         }
     }
 

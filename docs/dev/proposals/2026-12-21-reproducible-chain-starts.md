@@ -54,7 +54,10 @@ Four pieces already in the codebase form the foundation for this proposal:
    (`rust/crates/cli/src/design.rs`) writes a parameter table
    (`point_id\t<params...>`) over resolved search `bounds` with no run-store
    writes for `camdl simulate --sweep-file` and `camdl pfilter --sweep-file`.
-   `camdl design lhs` is out of scope for this proposal and remains unchanged.
+   *(Amended in `eb451c2aa`: `build_lhs_chain_starts` was subsequently keyed by
+   parameter name, so both `starts = "lhs"` and `camdl design lhs` now share
+   the parameter-keyed sampler and produce different draws at the same seed
+   from `eb451c2aa` on.)*
 
 ### Remaining defects
 
@@ -140,8 +143,11 @@ This proposal covers three parts:
    every chain redrawn this way (see "Output TSV format and stderr summary").
 
    The invariants cover `uniform_unconstrained`, `uniform`, and `from_prior`.
-   `starts = "lhs"` is not covered: its sampler is left as it is (see "LHS is
-   out of scope" below).
+   *(Amended in `eb451c2aa`: `starts = "lhs"` and `camdl design lhs` were
+   subsequently keyed by parameter name via
+   `start_rng("lhs", seed, param_name, n_chains, 0, 0, 0)`, giving parameter-set,
+   order, range, and kind/domain invariance at a fixed chain count `n_chains`;
+   changing `n_chains` still changes the `n`-stratum partition.)*
 3. **Standalone start-table export (`camdl fit starts`).** A command that
    materializes a `fit.toml`'s start table to a TSV (or stdout) without writing
    to the run store or running a particle filter, sharing parameter resolution,
@@ -151,10 +157,10 @@ This proposal covers three parts:
    `camdl simulate --sweep-file`, `camdl pfilter --sweep-file`, and
    `starts = { from_table = ... }`.
 
-Out of scope: the Latin-hypercube sampler, under both `camdl design lhs` and
-`starts = "lhs"` (see "LHS is out of scope" below); reproducing any existing
-external Python start table bit for bit; and changing `from_posterior` or
-`from_mle` semantics.
+Out of scope: reproducing any existing external Python start table bit for bit;
+and changing `from_posterior` or `from_mle` semantics. (LHS was originally out
+of scope here and later brought into parameter-name keying in `eb451c2aa`; see
+item 4 below.)
 
 ---
 
@@ -470,26 +476,22 @@ Key behavioral details:
    parameter, so a chain that takes either retry is outside invariants 2a–2e
    (see "Requirements", part 2). The off-end redraw of item 2 is the only retry
    that moves one parameter alone.
-4. **LHS is out of scope.** The Latin-hypercube sampler
-   (`init::build_lhs_chain_starts`) keeps its one sequential stream, and
-   `camdl design lhs` and `starts = "lhs"` keep sharing it, so there is one LHS
-   implementation. Three consequences:
-   - `camdl design lhs` output is unchanged, and it keeps sampling the search
-     box with the kind-derived scale.
-   - `starts = "lhs"` honours the draw box and the resolved `start_scale`
-     (`build_lhs_chain_starts` takes `&[StartDrawSpec]`, and `design lhs` passes
-     search-box specs with the kind-derived scale, which reproduces today's
-     points bit for bit). It is not keyed: adding or removing an estimated
-     parameter still shifts the LHS starts of every parameter after it in name
-     order, so invariants 2a–2e are not claimed for it. Its off-end,
-     `check_params`, and filter retries stay on the existing derived-seed
-     whole-design path (`chain_starts.rs:191,668,708`).
-   - A factorial experiment that needs aligned starts across cells uses
-     `uniform_unconstrained`, `uniform`, or `from_prior`. `docs/fit-toml.md`
-     says so beside `lhs`.
-
-   Keying LHS, and whether `design lhs` should then share the keyed sampler, is
-   left to a later proposal.
+4. **LHS (amended in `eb451c2aa`).** Originally left on its single sequential
+   stream in this proposal, `init::build_lhs_chain_starts` (shared by both
+   `starts = "lhs"` and `camdl design lhs`) was subsequently updated in
+   `eb451c2aa` so each parameter draws its Fisher-Yates stratum permutation and
+   per-stratum jitters from `start_rng("lhs", seed, param_name, n_chains, 0, 0, 0)`.
+   Consequences:
+   - Adding, removing, or reordering estimated parameters leaves every shared
+     parameter's LHS column bit-for-bit identical at a fixed `(n_chains, seed)`.
+   - `camdl design lhs` and `starts = "lhs"` still share one implementation and
+     match bit-for-bit when drawing from `bounds`, and both produce different
+     values at the same seed from `eb451c2aa` on compared to earlier builds.
+   - Changing `chains` still changes the `n`-stratum partition by definition;
+     workflows that also need chain-count prefix invariance use
+     `uniform_unconstrained`, `uniform`, or `from_prior`.
+   - `lhs`'s off-end, `check_params`, and filter retries stay on the
+     derived-seed whole-design path (`chain_starts.rs`).
 5. **`camdl profile --fit` inherits keyed draws automatically.** `profile` draws
    its nuisance starts once through `runner::build_start_draw_specs` and
    `chain_starts::draw_chain_starts` (`profile.rs:1461-1555`), so it picks up
