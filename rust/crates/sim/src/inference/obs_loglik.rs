@@ -455,10 +455,10 @@ pub fn discretized_normal_logpmf(y: f64, mean: f64, variance: f64) -> f64 {
 /// 3. Excluding `σ = 0` does not stop an optimizer from shrinking the scale:
 ///    any arbitrarily small `σ > 0` already scores `0.0` whenever every count
 ///    lies within `0.5` of `μ`, and shrinking `σ` is not rewarded when the
-///    model misses because each miss costs `ln(tol)`. Excluding `σ = 0`
-///    therefore protected nothing and made the log-PMF discontinuous at its
-///    boundary (`σ = 1e-20` gave `ln(tol)` on a miss while `σ = 0` gave
-///    `−∞`).
+///    model misses because each miss costs `ln(tol)`. Keeping `σ = 0` in domain
+///    makes the log-PMF continuous at `σ = 0` except at half-integer means
+///    `μ = k + 0.5`, where the `σ → 0⁺` limit puts probability `1/2` on each of
+///    `k` and `k + 1` while the rounding rule at `σ = 0` picks one neighbour.
 /// 4. Invalid scales (`NaN`, negative, or infinite `sd`/`variance`) and `NaN`
 ///    (or non-finite at `variance = 0`) means remain strictly refused
 ///    (`NEG_INFINITY` here, `SampleUndefined` in sampling): those are

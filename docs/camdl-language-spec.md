@@ -4616,7 +4616,10 @@ non-negative integers (bounded in `[0, 1]`) rather than a continuous density,
   scale: any arbitrarily small `σ > 0` already scores `0` whenever every count
   is within `0.5` of `μ`, and shrinking `σ` is not rewarded when the model
   misses because each miss costs `ln(tol)` (about `−41.4` at `tol = 1e-18`).
-  Keeping `σ = 0` in domain makes the log-PMF continuous at its boundary.
+  Keeping `σ = 0` in domain makes the log-PMF continuous at `σ = 0` except at
+  half-integer means `μ = k + 0.5`, where the `σ → 0⁺` limit puts probability
+  `1/2` on each of `k` and `k + 1` while the rounding rule at `σ = 0` picks one
+  neighbour.
 - **Scoring and sampling at `sd = 0` (half-integer rule).** The point-mass
   target is `y* = max(0, round(μ))` (half away from zero, matching the
   positive-`sd` rounding rule). Scoring returns `0` when the rounded count
