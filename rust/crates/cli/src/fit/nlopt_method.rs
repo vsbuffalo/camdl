@@ -149,6 +149,7 @@ pub fn run_method(
         .instantiate_all(&run_config.layout, &super::layout::GridPoint::empty())?;
     let chain_slices: Vec<&[f64]> = chain_vecs.iter().map(|v| v.as_slice()).collect();
     let reparam_validation = run_config.parameter_plan.validate_starts(&chain_slices)?;
+    crate::fit::runner::record_chain_starts(out, files, &run_config, &drawn);
     let n_chains = effective_chains;
 
     let arc_config = Arc::new(run_config);

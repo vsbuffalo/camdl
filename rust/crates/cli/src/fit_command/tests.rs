@@ -948,6 +948,7 @@ const MACOS_AARCH64: Pins = &[
     ]),
     ("sbplx", &[
         ("chain_results.tsv", "4b2e504e5b997870"),
+        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
         ("fit_state.toml", "cf19381de4ef68fe"),
         ("mle_params.toml", "88d3fa2350bf48ad"),
@@ -955,6 +956,7 @@ const MACOS_AARCH64: Pins = &[
     ]),
     ("bobyqa", &[
         ("chain_results.tsv", "6fba3c3c0f0cd374"),
+        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
         ("fit_state.toml", "df0c7b8633499e02"),
         ("mle_params.toml", "45649b1c0ce0709c"),
@@ -962,6 +964,7 @@ const MACOS_AARCH64: Pins = &[
     ]),
     ("lbfgs", &[
         ("chain_results.tsv", "d550adc39598cc98"),
+        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
         ("fit_state.toml", "344caf194f72d5d3"),
         ("mle_params.toml", "45bc49669e2a80f5"),
@@ -1027,6 +1030,7 @@ const LINUX: Pins = &[
     ]),
     ("sbplx", &[
         ("chain_results.tsv", "4b2e504e5b997870"),
+        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
         ("fit_state.toml", "cf19381de4ef68fe"),
         ("mle_params.toml", "88d3fa2350bf48ad"),
@@ -1034,6 +1038,7 @@ const LINUX: Pins = &[
     ]),
     ("bobyqa", &[
         ("chain_results.tsv", "6fba3c3c0f0cd374"),
+        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
         ("fit_state.toml", "df0c7b8633499e02"),
         ("mle_params.toml", "45649b1c0ce0709c"),
@@ -1041,6 +1046,7 @@ const LINUX: Pins = &[
     ]),
     ("lbfgs", &[
         ("chain_results.tsv", "d550adc39598cc98"),
+        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
         ("fit_state.toml", "344caf194f72d5d3"),
         ("mle_params.toml", "45bc49669e2a80f5"),
@@ -1547,4 +1553,61 @@ fn start_scale_keeps_its_identity_class() {
     let (_, r_b_exp, _) = run_one(mk_fit(", start_scale = \"log\"", "uniform_unconstrained"));
     assert_eq!(r_b_imp.run_id, r_b_exp.run_id, "explicit kind-derived scale on bounds must match omitting it");
     assert_eq!(r_b_imp.files, r_b_exp.files, "explicit kind-derived scale on bounds must produce identical stored files");
+}
+
+/// C1: `nl-sbplx` (and the other `nl-*` optimizers) write `chain_starts.tsv`
+/// to the run store with the same columns and values as `camdl fit starts`
+/// for the same `fit.toml` and seed.
+#[test]
+fn nl_sbplx_writes_chain_starts_matching_fit_starts() {
+    let cwd = workdir();
+    let store = cwd.path().join("store");
+    let toml = format!(
+        "{}algorithm = \"nl-sbplx\"\nbackend = \"ode\"\nchains = 4\nstarts = \"uniform\"\n",
+        problem("sir.ir.json", 0.5)
+    );
+    std::fs::write(cwd.path().join("sbplx.toml"), toml).unwrap();
+
+    let run = camdl(cwd.path(), &store, &[
+        "fit".into(), "run".into(), "sbplx.toml".into(),
+        "--seed".into(), "17".into(), "--progress".into(), "none".into(),
+    ], &[]);
+    assert!(run.status.success(), "nl-sbplx fit failed:\n{}", String::from_utf8_lossy(&run.stderr));
+
+    let starts_out = camdl(cwd.path(), &store, &[
+        "fit".into(), "starts".into(), "sbplx.toml".into(),
+        "--seed".into(), "17".into(),
+    ], &[]);
+    assert!(starts_out.status.success(), "fit starts failed:\n{}", String::from_utf8_lossy(&starts_out.stderr));
+
+    let folder = run_folders(&store).into_iter().next().expect("stored fit run folder");
+    let cs_text = std::fs::read_to_string(folder.join("chain_starts.tsv"))
+        .expect("nl-sbplx must store chain_starts.tsv");
+
+    // Extract (chain_id, beta, gamma) from chain_starts.tsv (skipping `#` comment lines).
+    let mut cs_lines = cs_text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
+    let cs_hdr: Vec<&str> = cs_lines.next().expect("chain_starts header").split('\t').collect();
+    assert_eq!(cs_hdr, vec!["chain_id", "attempt", "status", "source", "beta", "gamma", "ess", "reason"]);
+    let cs_rows: Vec<(String, String, String)> = cs_lines
+        .map(|l| {
+            let cols: Vec<&str> = l.split('\t').collect();
+            assert_eq!(cols[2], "accepted");
+            (cols[0].to_string(), cols[4].to_string(), cols[5].to_string())
+        })
+        .collect();
+
+    // Extract (point_id, beta, gamma) from `camdl fit starts` stdout.
+    let fs_text = String::from_utf8(starts_out.stdout).unwrap();
+    let mut fs_lines = fs_text.lines().filter(|l| !l.trim().is_empty());
+    let fs_hdr: Vec<&str> = fs_lines.next().expect("fit starts header").split('\t').collect();
+    assert_eq!(fs_hdr, vec!["point_id", "beta", "gamma"]);
+    let fs_rows: Vec<(String, String, String)> = fs_lines
+        .map(|l| {
+            let cols: Vec<&str> = l.split('\t').collect();
+            (cols[0].to_string(), cols[1].to_string(), cols[2].to_string())
+        })
+        .collect();
+
+    assert_eq!(cs_rows.len(), 4);
+    assert_eq!(cs_rows, fs_rows, "nl-sbplx chain_starts.tsv must equal `camdl fit starts`");
 }

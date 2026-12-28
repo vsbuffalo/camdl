@@ -457,6 +457,7 @@ impl ResultFile for If2File {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NloptFile {
     ChainResults,
+    ChainStarts,
     MleParams,
     Diagnostics,
     FitState,
@@ -469,6 +470,7 @@ impl ResultFile for NloptFile {
     fn logical(&self) -> String {
         match self {
             NloptFile::ChainResults => "chain_results".into(),
+            NloptFile::ChainStarts => "chain_starts".into(),
             NloptFile::MleParams => "mle_params".into(),
             NloptFile::Diagnostics => "diagnostics".into(),
             NloptFile::FitState => "fit_state".into(),
@@ -478,6 +480,7 @@ impl ResultFile for NloptFile {
     fn stored(&self) -> String {
         match self {
             NloptFile::ChainResults => "chain_results.tsv".into(),
+            NloptFile::ChainStarts => "chain_starts.tsv".into(),
             NloptFile::MleParams => "mle_params.toml".into(),
             NloptFile::Diagnostics => "diagnostics.json".into(),
             NloptFile::FitState => "fit_state.toml".into(),
@@ -492,7 +495,7 @@ impl ResultFile for NloptFile {
     }
     fn format(&self) -> Format {
         match self {
-            NloptFile::ChainResults | NloptFile::OptTrace => Format::Tsv,
+            NloptFile::ChainResults | NloptFile::ChainStarts | NloptFile::OptTrace => Format::Tsv,
             NloptFile::MleParams | NloptFile::FitState => Format::Toml,
             NloptFile::Diagnostics => Format::Json,
         }
@@ -500,13 +503,18 @@ impl ResultFile for NloptFile {
     fn columns(&self) -> &'static [Column] {
         match self {
             NloptFile::ChainResults => &CHAIN_RESULTS,
+            NloptFile::ChainStarts => &CHAIN_STARTS,
             NloptFile::OptTrace => &OPT_TRACE,
             _ => &[],
         }
     }
+    fn commented(&self) -> bool {
+        matches!(self, NloptFile::ChainStarts)
+    }
     fn about(&self) -> &'static str {
         match self {
             NloptFile::ChainResults => "Each search's end: its log-likelihood, status, evaluations and estimate.",
+            NloptFile::ChainStarts => "Each chain's starting point, and every start a chain tried and was refused.",
             NloptFile::MleParams => "The point estimate, parameters at the top level and a `[provenance]` table; read by `--params`.",
             NloptFile::Diagnostics => "An array of findings, each with `kind`, `severity`, `message` and `method`.",
             NloptFile::FitState => "The run's state: its method, chains and verdict.",
@@ -1000,9 +1008,16 @@ impl MethodFiles for Nlopt {
     fn files(&self, _n_chains: u32) -> Vec<MethodFileRef<NloptFile>> {
         let mut v = common();
         v.extend(
-            [NloptFile::ChainResults, NloptFile::MleParams, NloptFile::Diagnostics, NloptFile::FitState, NloptFile::OptTrace]
-                .into_iter()
-                .map(MethodFileRef::Own),
+            [
+                NloptFile::ChainResults,
+                NloptFile::ChainStarts,
+                NloptFile::MleParams,
+                NloptFile::Diagnostics,
+                NloptFile::FitState,
+                NloptFile::OptTrace,
+            ]
+            .into_iter()
+            .map(MethodFileRef::Own),
         );
         v
     }

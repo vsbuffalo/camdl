@@ -109,7 +109,7 @@ pub(super) fn kinds() -> Vec<(&'static str, &'static str, Vec<Row>)> {
                 row(FitRunFile::Mcmc(McmcFile::ChainTrace(Sampler::Pgas, 0)), "pgas, each chain; a refused chain's holds no row"),
                 row(FitRunFile::Mcmc(McmcFile::ResumeState(0)), "mh, pmmh, pgas, each chain that ran"),
                 row(FitRunFile::Mcmc(McmcFile::SamplerSummary(Sampler::Mh)), "mh; pmmh and pgas as `pmmh_summary.json` and `pgas_summary.json`"),
-                row(FitRunFile::Mcmc(McmcFile::ChainStarts), "if2, mh, pmmh, pgas"),
+                row(FitRunFile::Mcmc(McmcFile::ChainStarts), every),
                 row(FitRunFile::Mcmc(McmcFile::Diagnostics), every),
                 row(FitRunFile::Mcmc(McmcFile::FitState), every),
                 row(FitRunFile::Pgas(PgasFile::Trajectories(0)), "pgas, each chain that ran to the end and saved paths (`n_trajectories` above zero, `trajectories.n_saved` above zero in the summary)"),
