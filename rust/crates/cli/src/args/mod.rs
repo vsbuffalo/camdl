@@ -2198,11 +2198,15 @@ pub struct ScoreArgs {
     #[input(identity)]
     pub prediction: Option<String>,
 
-    /// Score the one prediction listed in the output manifest at PATH, in
-    /// place of PREDICTION, as its run id names it (run spec §2.10). The
-    /// prediction is looked up in the run store `--store` names, and each of
-    /// its files must have the SHA-256 the manifest records. A manifest that
-    /// lists no prediction, or several, is refused.
+    /// Score every prediction listed in the output manifest at PATH (one or
+    /// more, including multi-origin manifests from `camdl predict --origins`),
+    /// in place of PREDICTION (run spec §2.10). Each prediction is looked up
+    /// in the run store `--store` names, and each of its files must have the
+    /// SHA-256 the manifest records. A manifest that lists no prediction is
+    /// refused; `--label` is refused when the manifest lists more than one
+    /// prediction. With `-o DIR`, `--from-manifest` always writes the combined
+    /// stacked TSV tables (with a leading `prediction` column) plus
+    /// `scores.tsv`, whether the manifest lists one prediction or many.
     #[arg(long, value_name = "PATH", conflicts_with = "prediction")]
     #[input(identity, vary = crate::input_fixtures::other_manifest)]
     pub from_manifest: Option<PathBuf>,

@@ -69,26 +69,45 @@ pub(crate) fn cmd_score(inv: crate::args::ScoreInvocation) {
     let link_root = crate::link_tree::link_root(link_root.as_deref());
     let bindings = crate::bindings::claim(&out, manifest.as_deref(), link_root, link_label.as_deref());
     let root_default = crate::camdl_store::root_of(&request);
-    let prediction = match &from_manifest {
-        Some(m) => m.prediction(&root_default).unwrap_or_else(|e| out.fail(format!("error: {e}"))),
-        None => prediction.unwrap_or_else(|| out.fail("error: a stored prediction or --from-manifest PATH is required")),
+    let is_from_manifest = from_manifest.is_some();
+    let predictions: Vec<String> = match &from_manifest {
+        Some(m) => m.predictions(&root_default).unwrap_or_else(|e| out.fail(format!("error: {e}"))),
+        None => vec![prediction.unwrap_or_else(|| out.fail("error: a stored prediction or --from-manifest PATH is required"))],
     };
+    if predictions.len() > 1 && link_label.is_some() {
+        out.fail(format!(
+            "error: --label names one stored score, and --from-manifest lists {} predictions; \
+             omit --label and use --manifest PATH to record all of them",
+            predictions.len()
+        ));
+    }
     // A prediction named by its folder is in the store holding the folder.
-    let root = crate::fit_store::store_holding(Path::new(&prediction)).unwrap_or(root_default);
+    let root = if is_from_manifest {
+        root_default
+    } else {
+        crate::fit_store::store_holding(Path::new(&predictions[0])).unwrap_or(root_default)
+    };
     crate::fit_store::set_reader_root(root.clone());
     let store = crate::camdl_store::open_existing(&root)
-        .unwrap_or_else(|| out.fail(format!("error: {prediction} names a stored prediction, and there is no run store at {}", root.display())));
+        .unwrap_or_else(|| out.fail(format!("error: {} names a stored prediction, and there is no run store at {}", predictions[0], root.display())));
     let info = store::RunInfo::new(&given, &execution, &request).unwrap_or_else(|e| out.fail(format!("error: {e}")));
-    match score(&out, &store, &prediction, &data, &held_out, &info, &request) {
-        Ok(stored) => {
-            let invocation = info.finish(&store).unwrap_or_else(|e| out.fail(format!("error: {e}")));
-            if let Some(dir) = &output {
-                export(&out, &stored, dir);
-            }
-            crate::bindings::write(&out, &bindings, &store, &invocation);
+    let mut scored: Vec<(store::Stored<crate::fit_store::Prediction>, store::Stored<crate::fit_store::Score>)> =
+        Vec::with_capacity(predictions.len());
+    for handle in &predictions {
+        match score(&out, &store, handle, &data, &held_out, &info, &request) {
+            Ok(pair) => scored.push(pair),
+            Err(e) => out.fail(format!("error: {e}")),
         }
-        Err(e) => out.fail(format!("error: {e}")),
     }
+    let invocation = info.finish(&store).unwrap_or_else(|e| out.fail(format!("error: {e}")));
+    if let Some(dir) = &output {
+        if is_from_manifest {
+            export_manifest_scores(&out, &scored, dir);
+        } else {
+            export(&out, &scored[0].1, dir);
+        }
+    }
+    crate::bindings::write(&out, &bindings, &store, &invocation);
 }
 
 /// The score of the prediction `handle` names against the outcome files
@@ -103,12 +122,13 @@ fn score(
     held_out: &[String],
     info: &store::RunInfo,
     request: &store::StoreRequest,
-) -> Result<store::Stored<crate::fit_store::Score>, String> {
+) -> Result<(store::Stored<crate::fit_store::Prediction>, store::Stored<crate::fit_store::Score>), String> {
     let parsed: store::Handle = handle.parse().map_err(|e: store::Error| e.to_string())?;
     let prediction: store::Stored<crate::fit_store::Prediction> =
         store.resolve(&store::RunRef::new(parsed)).map_err(|e| format!("{handle}: {e}"))?;
     let outcomes = Outcomes::Files { specs: data, held_out, skip_unbound: false, shown: &BTreeMap::new() };
-    score_prediction(out, store, &prediction, outcomes, info, request)
+    let stored = score_prediction(out, store, &prediction, outcomes, info, request)?;
+    Ok((prediction, stored))
 }
 
 /// Where a score's outcomes come from.
@@ -496,6 +516,117 @@ fn export(out: &crate::out::Out, stored: &store::Stored<crate::fit_store::Score>
         std::fs::write(&path, bytes).unwrap_or_else(|e| fail(format!("cannot write {}: {e}", path.display())));
     }
     out.say(format_args!("score: exported the score's files to {}", dir.display()));
+}
+
+/// `-o DIR` for `camdl score --from-manifest PATH`: combined stacked TSV tables
+/// (prepending a `prediction` column to every TSV table so the output columns
+/// depend on the `--from-manifest` command form rather than on whether the
+/// manifest lists 1 or N predictions, `#1460`) plus a `scores.tsv` index.
+fn export_manifest_scores(
+    out: &crate::out::Out,
+    scored: &[(store::Stored<crate::fit_store::Prediction>, store::Stored<crate::fit_store::Score>)],
+    dir: &Path,
+) {
+    let fail = |e: String| -> ! { out.fail(format!("error: -o {}: {e}", dir.display())) };
+    std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(format!("cannot create {}: {e}", dir.display())));
+    let first_files = scored[0].1.result_files();
+    let is_targets = first_files.contains(&"scored_targets.tsv");
+    let tsv_names: [&str; 4] = if is_targets {
+        ["scored_targets.tsv", "summary_targets.tsv", "joint_targets.tsv", "joint_summary_targets.tsv"]
+    } else {
+        ["scored_rows.tsv", "summary_rows.tsv", "joint_rows.tsv", "joint_summary_rows.tsv"]
+    };
+    for (_, sc) in scored.iter().skip(1) {
+        let sc_is_targets = sc.result_files().contains(&"scored_targets.tsv");
+        if sc_is_targets != is_targets {
+            fail(
+                "the manifest mixes forecast-target predictions and data-row predictions, \
+                 which have different table layouts; score each kind separately"
+                    .to_string(),
+            );
+        }
+    }
+
+    for &name in &tsv_names {
+        let mut combined = String::new();
+        let mut expected_header: Option<String> = None;
+        for (pred, sc) in scored {
+            let pred_hex = pred.id().key().to_hex();
+            let bytes = crate::camdl_store::read_stored(sc, name).unwrap_or_else(|e| fail(e));
+            let text = std::str::from_utf8(&bytes)
+                .unwrap_or_else(|e| fail(format!("{name} is not UTF-8: {e}")));
+            let mut lines = text.lines();
+            let Some(hdr) = lines.next() else {
+                fail(format!("{name} has no header line"));
+            };
+            match &expected_header {
+                None => {
+                    expected_header = Some(hdr.to_string());
+                    combined.push_str("prediction\t");
+                    combined.push_str(hdr);
+                    combined.push('\n');
+                }
+                Some(prev) if prev != hdr => {
+                    fail(format!(
+                        "{name} has inconsistent headers across predictions in the manifest: \
+                         `{prev}` vs `{hdr}`"
+                    ));
+                }
+                Some(_) => {}
+            }
+            for line in lines {
+                if line.is_empty() {
+                    continue;
+                }
+                combined.push_str(&pred_hex);
+                combined.push('\t');
+                combined.push_str(line);
+                combined.push('\n');
+            }
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, combined)
+            .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", path.display())));
+    }
+
+    // `scores.tsv` index mirroring `origins.tsv` from `predict --origins`.
+    let mut index = String::from("origin\torigin_date\tprediction_id\tscore_id\tfolder\n");
+    for (pred, sc) in scored {
+        let (origin, origin_date) = prediction_origin_cells(pred);
+        let pred_id = pred.id().key().to_hex();
+        let score_id = sc.id().key().to_hex();
+        let folder = sc.folder().to_string_lossy();
+        index.push_str(&format!("{origin}\t{origin_date}\t{pred_id}\t{score_id}\t{folder}\n"));
+    }
+    let index_path = dir.join("scores.tsv");
+    std::fs::write(&index_path, index)
+        .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", index_path.display())));
+    out.say(format_args!(
+        "score: exported {} combined score(s) and scores.tsv to {}",
+        scored.len(),
+        dir.display()
+    ));
+}
+
+/// Extract `(origin, origin_date)` from a stored prediction's `forecast.json`
+/// (or empty strings for non-forecast predictions).
+fn prediction_origin_cells(pred: &store::Stored<crate::fit_store::Prediction>) -> (String, String) {
+    let Some(name) = pred
+        .result_files()
+        .into_iter()
+        .find(|n| !n.contains('/') && n.starts_with("forecast") && n.ends_with(".json"))
+    else {
+        return (String::new(), String::new());
+    };
+    let Ok(bytes) = crate::camdl_store::read_stored(pred, name) else {
+        return (String::new(), String::new());
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return (String::new(), String::new());
+    };
+    let origin = val["origin"]["t"].as_f64().map(fmt_time).unwrap_or_default();
+    let origin_date = val["origin"]["date"].as_str().unwrap_or_default().to_string();
+    (origin, origin_date)
 }
 
 /// What every row of a score is labelled with, read off the prediction.

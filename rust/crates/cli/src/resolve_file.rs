@@ -943,8 +943,66 @@ impl FromManifest {
 
     /// The run id of the one prediction the manifest lists, checked against
     /// the run store at `root` under the same rules as [`Self::fit_run`].
+    #[allow(dead_code)]
     pub(crate) fn prediction(&self, root: &Path) -> Result<String, String> {
         self.one_of_kind(root, <crate::fit_store::Prediction as store::Artifact>::KIND)
+    }
+
+    /// Every prediction run id listed in the manifest (1 or more, in manifest
+    /// order), checked against the run store at `root` under the same file-set
+    /// and SHA-256 integrity rules as [`Self::fit_run`]. Used by
+    /// `camdl score --from-manifest` so multi-origin manifests from
+    /// `camdl predict --origins` score in one invocation (#1460).
+    pub(crate) fn predictions(&self, root: &Path) -> Result<Vec<String>, String> {
+        self.all_of_kind(root, <crate::fit_store::Prediction as store::Artifact>::KIND)
+    }
+
+    fn all_of_kind(&self, root: &Path, kind: &str) -> Result<Vec<String>, String> {
+        let shown = self.path.display();
+        let manifest = self.manifest.as_ref().map_err(String::clone)?;
+        let runs: Vec<&crate::output_manifest::ManifestEntry> =
+            manifest.results.iter().filter(|e| e.kind == kind).collect();
+        if runs.is_empty() {
+            let listed: Vec<String> = manifest
+                .results
+                .iter()
+                .map(|e| format!("{} {}", e.kind, e.run_id.short12()))
+                .collect();
+            return Err(format!(
+                "--from-manifest {shown} lists no {kind} result, where one is needed; its results are {}",
+                if listed.is_empty() { "none".to_string() } else { listed.join(", ") }
+            ));
+        }
+        let store = crate::camdl_store::open_existing(root).ok_or_else(|| {
+            format!(
+                "--from-manifest {shown}: there is no run store at {}, where the manifest's {kind} {} is looked up; pass --store or set CAMDL_STORE",
+                root.display(),
+                runs[0].run_id.short12()
+            )
+        })?;
+        let source = Source::Manifest { manifest, path: &self.path };
+        let mut out = Vec::with_capacity(runs.len());
+        for entry in runs {
+            let narrow = Narrow { kind: Some(kind.to_string()), run: Some(entry.run_id.to_hex()) };
+            let files = every_file(&store, &source, &narrow).map_err(|e| format!("--from-manifest {e}"))?;
+            let Some(first) = files.first() else {
+                return Err(format!(
+                    "--from-manifest {shown}: the {kind} {} lists no file",
+                    entry.run_id.short12()
+                ));
+            };
+            // `every_file` checks each file the manifest lists; a result file the
+            // store holds and the manifest does not list is unchecked, and refused.
+            let listed: BTreeSet<&str> = entry.files.values().map(|f| f.file.as_str()).collect();
+            if let Some(unlisted) = first.located.result_files().keys().find(|s| !listed.contains(*s)) {
+                return Err(format!(
+                    "--from-manifest {shown} does not describe the stored file `{unlisted}` of the {}: the store holds it and the manifest does not list it; run the command that wrote the manifest again",
+                    shown_result(&store, &first.located)
+                ));
+            }
+            out.push(entry.run_id.to_hex());
+        }
+        Ok(out)
     }
 
     fn one_of_kind(&self, root: &Path, kind: &str) -> Result<String, String> {

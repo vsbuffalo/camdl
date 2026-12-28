@@ -552,3 +552,168 @@ starts = "single"
         }
     }
 }
+
+/// gh#1460: `camdl score --from-manifest` scores every prediction in a
+/// multi-origin `--origins` manifest in one invocation, writes a single score
+/// manifest, and under `-o DIR` writes combined stacked TSVs (with a leading
+/// `prediction` column) plus `scores.tsv`. Output columns depend on the
+/// `--from-manifest` command form, NOT on how many predictions are listed:
+/// an N = 1 `--origins` manifest writes the exact same columns as N = 3.
+#[test]
+fn score_from_manifest_supports_multi_origin_and_single_origin_origins_manifests() {
+    let (tmp, ir, params, data) = setup_fixture("score_multi_manifest");
+    let store = tmp.0.join("store");
+    let data_arg = format!("daily_cases={}", data.display());
+
+    // 1. Multi-origin (N = 3) rolling predict + score --from-manifest -o + --manifest.
+    let pred_m3 = tmp.0.join("pred_m3.json");
+    let out = run_camdl(&[
+        "predict",
+        ir.to_str().unwrap(),
+        "--params",
+        params.to_str().unwrap(),
+        "--data",
+        &data_arg,
+        "--origins",
+        "21,28,35",
+        "--horizon",
+        "7 days",
+        "--particles",
+        "24",
+        "--seed",
+        "19",
+        "--store",
+        store.to_str().unwrap(),
+        "--manifest",
+        pred_m3.to_str().unwrap(),
+    ]);
+    assert_ok(&out, "predict --origins 21,28,35 --manifest");
+
+    // `--label` with multi-origin `--from-manifest` must be refused.
+    let bad_label = run_camdl(&[
+        "score",
+        "--from-manifest",
+        pred_m3.to_str().unwrap(),
+        "--data",
+        &data_arg,
+        "--label",
+        "nope",
+        "--store",
+        store.to_str().unwrap(),
+    ]);
+    assert!(
+        !bad_label.status.success(),
+        "score --from-manifest with N>1 and --label must fail"
+    );
+
+    let score_m3 = tmp.0.join("score_m3.json");
+    let out_dir3 = tmp.0.join("scored_3");
+    let sc3 = run_camdl(&[
+        "score",
+        "--from-manifest",
+        pred_m3.to_str().unwrap(),
+        "--data",
+        &data_arg,
+        "--store",
+        store.to_str().unwrap(),
+        "--manifest",
+        score_m3.to_str().unwrap(),
+        "-o",
+        out_dir3.to_str().unwrap(),
+    ]);
+    assert_ok(&sc3, "score --from-manifest (N=3)");
+
+    // Score manifest lists 3 score results.
+    let sm3: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&score_m3).unwrap()).unwrap();
+    let score_entries: Vec<&serde_json::Value> = sm3["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["kind"] == "score")
+        .collect();
+    assert_eq!(score_entries.len(), 3, "score manifest must list 3 score entries");
+
+    // Combined TSVs and scores.tsv index exist and contain all 3 origins.
+    let st3 = std::fs::read_to_string(out_dir3.join("scored_targets.tsv")).unwrap();
+    let hdr3: Vec<&str> = st3.lines().next().unwrap().split('\t').collect();
+    assert_eq!(hdr3[0], "prediction", "leading column must be `prediction`: {hdr3:?}");
+    let orig_col = hdr3.iter().position(|&c| c == "origin").expect("origin column");
+    let origins_seen: std::collections::BTreeSet<&str> = st3
+        .lines()
+        .skip(1)
+        .map(|l| l.split('\t').nth(orig_col).unwrap())
+        .collect();
+    assert_eq!(
+        origins_seen,
+        std::collections::BTreeSet::from(["21", "28", "35"]),
+        "stacked scored_targets.tsv must contain all 3 origins"
+    );
+    assert_eq!(st3.lines().count(), 1 + 3 * 7, "header + 3 origins x 7 daily targets");
+
+    let idx3 = std::fs::read_to_string(out_dir3.join("scores.tsv")).unwrap();
+    assert_eq!(
+        idx3.lines().next().unwrap(),
+        "origin\torigin_date\tprediction_id\tscore_id\tfolder"
+    );
+    assert_eq!(idx3.lines().count(), 4, "scores.tsv header + 3 origins");
+
+    // 2. Single-origin (N = 1) `--origins 21` manifest must produce IDENTICAL
+    //    column headers across every exported table (including `prediction`).
+    let pred_m1 = tmp.0.join("pred_m1.json");
+    let out1 = run_camdl(&[
+        "predict",
+        ir.to_str().unwrap(),
+        "--params",
+        params.to_str().unwrap(),
+        "--data",
+        &data_arg,
+        "--origins",
+        "21",
+        "--horizon",
+        "7 days",
+        "--particles",
+        "24",
+        "--seed",
+        "19",
+        "--store",
+        store.to_str().unwrap(),
+        "--manifest",
+        pred_m1.to_str().unwrap(),
+    ]);
+    assert_ok(&out1, "predict --origins 21 --manifest");
+
+    let out_dir1 = tmp.0.join("scored_1");
+    let sc1 = run_camdl(&[
+        "score",
+        "--from-manifest",
+        pred_m1.to_str().unwrap(),
+        "--data",
+        &data_arg,
+        "--store",
+        store.to_str().unwrap(),
+        "-o",
+        out_dir1.to_str().unwrap(),
+    ]);
+    assert_ok(&sc1, "score --from-manifest (N=1 from --origins)");
+
+    for table in [
+        "scored_targets.tsv",
+        "summary_targets.tsv",
+        "joint_targets.tsv",
+        "joint_summary_targets.tsv",
+        "scores.tsv",
+    ] {
+        let t1 = std::fs::read_to_string(out_dir1.join(table))
+            .unwrap_or_else(|e| panic!("missing {table} in N=1 export: {e}"));
+        let t3 = std::fs::read_to_string(out_dir3.join(table))
+            .unwrap_or_else(|e| panic!("missing {table} in N=3 export: {e}"));
+        assert_eq!(
+            t1.lines().next().unwrap(),
+            t3.lines().next().unwrap(),
+            "{table}: N=1 from --origins manifest must have identical columns to N=3"
+        );
+    }
+    let st1 = std::fs::read_to_string(out_dir1.join("scored_targets.tsv")).unwrap();
+    assert_eq!(st1.lines().count(), 1 + 7, "N=1 header + 7 daily targets");
+}
