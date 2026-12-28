@@ -427,6 +427,8 @@ mod tests {
     fn start_map(pairs: &[(&str, f64)]) -> ChainStart {
         ChainStart {
             chain_id: 0,
+            origin: "0".to_string(),
+            parent_chain: None,
             values: pairs.iter().map(|&(k, v)| (k.to_string(), v)).collect(),
             source: InitSource::WrittenStart,
         }

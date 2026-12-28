@@ -566,12 +566,7 @@ initial points from — without walling the search or truncating a prior — use
 `bounds` cut off more than 5% of a fixed prior's mass, `fit run` warns at
 startup with the tail shares below and above.
 
-**Use `from_table` for analyst-chosen start tables, not `from_posterior`.** To
-start chain `i` at row `i` of a TSV (e.g., an LHS or hand-built design for IF2),
-write `starts = { from_table = "starts.tsv" }`. It assigns row `i` to chain `i`
-without shuffling or silently replacing a failed row, requires at least as many
-rows as chains, and keys the run by the file's bytes. Reserve
-`starts = { from_posterior = ... }` for starting from a stored fit's posterior.
+**Use `from_fit` for multi-stage optimizer/IF2 refinement, `from_table` for analyst-chosen tables, and `from_posterior` for posterior starts.** To fan out the top-`k` endpoints of an upstream optimizer or IF2 fit while preserving stage-1 `origin` lineage across stages, write `starts = { from_fit = "@scout", top = 8, jitter = 0.05, distinct_origins = true }` (with optional `[method] starts_seed` / `--starts-seed` to keep starts fixed across inference seeds). To start chain `i` at row `i` of a TSV (e.g., an LHS or hand-built design for IF2), write `starts = { from_table = "starts.tsv" }` — it assigns row `i` to chain `i` without shuffling or silently replacing a failed row, requires at least as many rows as chains, and keys the run by the file's bytes. Reserve `starts = { from_posterior = ... }` for starting from a stored fit's posterior.
 
 **Reach for `camdl fit summary`, not eyeballed traces.** The summary already
 extracts R̂, ESS, the MLE table, and any fired diagnostics. Eyeballing trace TSVs

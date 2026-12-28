@@ -165,7 +165,20 @@ fn every_search_is_traced_up_to_the_result_it_reports() {
     let (results_header, results) = read_tsv(&leaf.join("chain_results.tsv"));
     let (trace_header, trace) = read_tsv(&leaf.join("opt_trace.tsv"));
     assert_eq!(trace_header[..4], ["chain", "eval", "loglik", "best_loglik"]);
-    assert_eq!(trace_header[4..], results_header[4..], "the parameter columns are chain_results.tsv's");
+    let res_col = |name: &str| {
+        results_header
+            .iter()
+            .position(|h| h == name)
+            .unwrap_or_else(|| panic!("no `{name}` column in chain_results.tsv: {results_header:?}"))
+    };
+    let res_ll = res_col("loglik");
+    let res_evals = res_col("n_evals");
+    let res_first_param = res_evals + 1;
+    assert_eq!(
+        trace_header[4..],
+        results_header[res_first_param..],
+        "the parameter columns are chain_results.tsv's"
+    );
     assert_eq!(results.len(), 3);
 
     let mut by_chain: BTreeMap<String, Vec<&Vec<String>>> = BTreeMap::new();
@@ -189,9 +202,9 @@ fn every_search_is_traced_up_to_the_result_it_reports() {
             best = b;
         }
         let last = rows.last().unwrap();
-        assert_eq!(last[1], result[3], "chain {}: the last row is at n_evals", result[0]);
-        assert_eq!(format!("{best:.6}"), result[1], "chain {}: the last best is the chain's loglik", result[0]);
-        for (col, want) in last[4..].iter().zip(&result[4..]) {
+        assert_eq!(last[1], result[res_evals], "chain {}: the last row is at n_evals", result[0]);
+        assert_eq!(format!("{best:.6}"), result[res_ll], "chain {}: the last best is the chain's loglik", result[0]);
+        for (col, want) in last[4..].iter().zip(&result[res_first_param..]) {
             let v: f64 = col.parse().unwrap();
             assert_eq!(&format!("{v:.10}"), want, "chain {}: the best point is the chain's", result[0]);
         }
@@ -204,9 +217,9 @@ fn every_search_is_traced_up_to_the_result_it_reports() {
     assert_eq!(searches.len(), 3);
     for (s, result) in searches.iter().zip(&results) {
         assert_eq!(s["chain"].to_string(), result[0]);
-        assert_eq!(s["evals"].to_string(), result[3], "the heartbeat's count is the search's");
+        assert_eq!(s["evals"].to_string(), result[res_evals], "the heartbeat's count is the search's");
         let b = s["best_loglik"].as_f64().expect("a finite best");
-        assert_eq!(format!("{b:.6}"), result[1]);
+        assert_eq!(format!("{b:.6}"), result[res_ll]);
     }
 
     let record = fit_store_support::json(&leaf.join("run.json"));

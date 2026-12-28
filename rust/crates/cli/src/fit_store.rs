@@ -340,10 +340,32 @@ impl StartSource {
         model: &ir::Model,
         input: StartInput,
     ) -> Result<StartSource, String> {
+        Self::of_with_seed(method, estimate, model, input, None)
+    }
+
+    /// Same as [`Self::of`], folding `method.starts_seed` into the start
+    /// identity when it is set and differs from the run's inference `run_seed`
+    /// (and the starts rule draws from a starts RNG). When `starts_seed` is
+    /// omitted or equals `run_seed`, the returned [`StartSource`] is
+    /// bit-for-bit identical to [`Self::of`].
+    pub fn of_with_seed(
+        method: &Method,
+        estimate: &IndexMap<String, EstimateSpecV2>,
+        model: &ir::Model,
+        input: StartInput,
+        run_seed: Option<u64>,
+    ) -> Result<StartSource, String> {
         use crate::fit::starts::{ChainStarts, Spread};
         crate::canonical_json::ensure_finite(method)?;
         let starts_rule = method.starts()?;
-        let rule = starts_rule.identity_value();
+        let base_rule_val = starts_rule.identity_value();
+        let distinct_starts_seed = method
+            .starts_seed
+            .filter(|&s| starts_rule.uses_starts_seed() && Some(s) != run_seed);
+        let rule = match distinct_starts_seed {
+            None => base_rule_val,
+            Some(s) => serde_json::json!({ "rule": base_rule_val, "starts_seed": s }),
+        };
         crate::fit::runner::validate_start_boxes(estimate, model)?;
 
         let mut written = BTreeMap::new();
@@ -372,9 +394,9 @@ impl StartSource {
                         || prior.is_hierarchical()
                 }
                 ChainStarts::Point(_)
-                | ChainStarts::Spread(Spread::FromTable { .. } | Spread::FromPosterior { .. }) => {
-                    false
-                }
+                | ChainStarts::Spread(
+                    Spread::FromTable { .. } | Spread::FromPosterior { .. } | Spread::FromFit { .. },
+                ) => false,
             };
             if draws_from_box {
                 if let Some(ir_param) = model.parameters.iter().find(|p| p.name == *name) {

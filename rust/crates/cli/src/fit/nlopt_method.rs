@@ -80,7 +80,7 @@ pub fn run_method(
     // produce a valid config without affecting the run. `dt` is read from
     // `model.simulation.dt` inside `compute_ode_loglik`; if2_config.dt is
     // a fallback only.
-    let run_config = FitRunConfig::build_with_reparams(
+    let mut run_config = FitRunConfig::build_with_reparams(
         fit,
         Some(&method.algorithm),
         &super::steps::ResolvedSteps::None,
@@ -93,6 +93,7 @@ pub fn run_method(
         /* cooling_target_iters */ 1,
         seed,
     )?;
+    run_config.starts_seed = method.starts_seed.unwrap_or(seed);
     if !method.reparameterizations.is_empty() {
         out.say(format_args!(
             "  reparameterizations: [{}] (active: [{}])",
@@ -140,8 +141,11 @@ pub fn run_method(
         ));
     }
     let drawn = crate::fit::runner::draw_chain_starts_for(
-        &run_config, &fit.estimate, starts, effective_chains, seed,
+        &run_config, &fit.estimate, starts, effective_chains, run_config.starts_seed,
     )?;
+    for note in super::chain_starts::from_fit_selection_notes(&drawn) {
+        out.say(format_args!("  {} {}", crate::out::paint::note_tag(), note));
+    }
     for note in super::chain_starts::check_params_redraw_notes(&drawn, "chain") {
         out.say(format_args!("  {} {}", crate::out::paint::note_tag(), note));
     }
@@ -202,7 +206,18 @@ pub fn run_method(
             // A failed append costs the live view one row, not the run: the
             // outcome is still returned, and the final rewrite below writes
             // every row (or fails the method if the directory is unwritable).
-            if let Err(e) = live_results.append(chain_idx, &outcome) {
+            let (origin, parent_chain) = drawn
+                .starts
+                .get(chain_idx)
+                .map(|cs| {
+                    (
+                        cs.origin.as_str(),
+                        cs.parent_chain.map(|p| p.to_string()).unwrap_or_default(),
+                    )
+                })
+                .unwrap_or(("", String::new()));
+            let origin_val = if origin.is_empty() { chain_idx.to_string() } else { origin.to_string() };
+            if let Err(e) = live_results.append(chain_idx, &origin_val, &parent_chain, &outcome) {
                 out.say(format_args!(
                     "{} chain {}: could not append to {}: {e}",
                     crate::out::paint::warning_tag(),
@@ -234,7 +249,9 @@ pub fn run_method(
     // over the completion-ordered file the chains appended to. Written before
     // the refusal below, so a refused method still records what each chain
     // reached.
-    write_per_chain_files(files, &chain_outcomes, &est_names)?;
+    let chain_origins = drawn.origins();
+    let chain_parent_chains = drawn.parent_chains();
+    write_per_chain_files(files, &chain_outcomes, &est_names, &chain_origins, &chain_parent_chains)?;
 
     // A chain that failed (the gradient could not be taken, or the cell was
     // mis-configured) reports `-inf` without having scored anything, so when
@@ -332,6 +349,22 @@ pub fn run_method(
     // An optimizer perturbs nothing, so it has no initial-state timing.
     let initial_state_params: Vec<String> = arc_config.steps.initial_state_params();
 
+    let (from_fit_source_logliks, from_fit_source_ses) = match &drawn.from_fit_info {
+        Some(info) => (info.selected_logliks.clone(), info.selected_ses.clone()),
+        None => (Vec::new(), Vec::new()),
+    };
+    // Distinct origins among converged chains: independent multi-start
+    // agreement is not assessable if ancestry is `PointShared` or fewer than 2
+    // distinct origins converged (D4(a) + Revision #2).
+    let distinct_converged_origins: std::collections::HashSet<&str> = chain_outcomes
+        .iter()
+        .filter(|(_, c)| matches!(c.status, OptStatus::Converged(_)))
+        .filter_map(|(cid, _)| chain_origins.get(*cid).map(String::as_str))
+        .collect();
+    let single_origin_or_point = n_chains >= 2
+        && (drawn.ancestry == super::starts::StartAncestry::PointShared
+            || distinct_converged_origins.len() < 2);
+
     let fit_state = FitState {
         method: method_name.to_string(),
         seed,
@@ -361,6 +394,12 @@ pub fn run_method(
         resolved_loglik_eval: None,
         chain_init_source: Some(drawn.rule.spelled()),
         chain_starts_kind: Some(drawn.rule.kind()),
+        chain_origins,
+        chain_parent_chains,
+        root_fit_id: drawn.root_fit_id.clone(),
+        starts_ancestry: Some(drawn.ancestry),
+        from_fit_source_logliks,
+        from_fit_source_ses,
         // The ODE dt-check at θ̂ (above). A skipped check writes no block,
         // as on the IF2 path.
         dt_check: if matches!(dt_check_result.verdict, dt_check::DtCheckVerdict::Skipped) {
@@ -379,6 +418,7 @@ pub fn run_method(
             chain_agreement_failed: convergence.chain_agreement_failed,
             delta_loglik: convergence.delta_loglik,
             decibans_failed: convergence.decibans_failed,
+            single_origin_or_point,
         }),
         chain_loglik_agreement: None,
     };
@@ -980,7 +1020,7 @@ const CHAIN_RESULTS_FILE: &str = "chain_results.tsv";
 
 /// `chain_results.tsv`'s header line, newline included.
 fn chain_results_header(est_names: &[String]) -> String {
-    let mut line = String::from("chain\tloglik\tstatus\tn_evals");
+    let mut line = String::from("chain\torigin\tparent_chain\tloglik\tstatus\tn_evals");
     for name in est_names {
         line.push('\t');
         line.push_str(name);
@@ -992,11 +1032,13 @@ fn chain_results_header(est_names: &[String]) -> String {
 /// One chain's `chain_results.tsv` row, newline included. The live append and
 /// the final rewrite both format through this, so a row reads the same in
 /// either.
-fn chain_results_row(chain_idx: usize, c: &ChainOutcome) -> String {
+fn chain_results_row(chain_idx: usize, origin: &str, parent_chain: &str, c: &ChainOutcome) -> String {
     use std::fmt::Write;
     let mut line = format!(
-        "{}\t{:.6}\t{}\t{}",
+        "{}\t{}\t{}\t{:.6}\t{}\t{}",
         ChainIndex(chain_idx),
+        origin,
+        parent_chain,
         c.loglik,
         c.status.as_str(),
         c.n_evals,
@@ -1032,8 +1074,8 @@ impl ChainResultsFile {
         Ok(ChainResultsFile { path: files.folder().join(CHAIN_RESULTS_FILE), file })
     }
 
-    fn append(&self, chain_idx: usize, c: &ChainOutcome) -> Result<(), String> {
-        self.file.write_all(chain_results_row(chain_idx, c).as_bytes())
+    fn append(&self, chain_idx: usize, origin: &str, parent_chain: &str, c: &ChainOutcome) -> Result<(), String> {
+        self.file.write_all(chain_results_row(chain_idx, origin, parent_chain, c).as_bytes())
     }
 }
 
@@ -1045,10 +1087,22 @@ fn write_per_chain_files(
     files: &dyn super::output::RunWriter,
     chain_outcomes: &[(usize, ChainOutcome)],
     est_names: &[String],
+    chain_origins: &[String],
+    chain_parent_chains: &[String],
 ) -> Result<(), String> {
     let mut text = chain_results_header(est_names);
     for (chain_idx, c) in chain_outcomes {
-        text.push_str(&chain_results_row(*chain_idx, c));
+        let origin = chain_origins
+            .get(*chain_idx)
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| chain_idx.to_string());
+        let parent = chain_parent_chains
+            .get(*chain_idx)
+            .map(String::as_str)
+            .unwrap_or("");
+        text.push_str(&chain_results_row(*chain_idx, &origin, parent, c));
     }
     files.put(CHAIN_RESULTS_FILE, text.as_bytes())
 }
@@ -1819,11 +1873,11 @@ mod tests {
     /// verbatim so the shared row formatter is checked against it, not
     /// against itself.
     fn chain_results_as_written_once(chains: &[(usize, ChainOutcome)], est: &[String]) -> String {
-        let mut s = String::from("chain\tloglik\tstatus\tn_evals");
+        let mut s = String::from("chain\torigin\tparent_chain\tloglik\tstatus\tn_evals");
         for n in est { s.push_str(&format!("\t{n}")); }
         s.push('\n');
         for (i, c) in chains {
-            s.push_str(&format!("{}\t{:.6}\t{}\t{}", ChainIndex(*i), c.loglik, c.status.as_str(), c.n_evals));
+            s.push_str(&format!("{}\t{}\t\t{:.6}\t{}\t{}", ChainIndex(*i), i, c.loglik, c.status.as_str(), c.n_evals));
             for v in &c.params { s.push_str(&format!("\t{v:.10}")); }
             s.push('\n');
         }
@@ -1851,8 +1905,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), chain_results_header(&est),
             "the header is on disk before any chain finishes");
 
-        live.append(2, &chains[2].1).unwrap();
-        live.append(0, &chains[0].1).unwrap();
+        live.append(2, "2", "", &chains[2].1).unwrap();
+        live.append(0, "0", "", &chains[0].1).unwrap();
         // Read while the writer is still open, as a viewer would.
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
@@ -1874,10 +1928,10 @@ mod tests {
         let chains = three_chains();
         let live = ChainResultsFile::create(&crate::fit::output::DirWriter::new(dir.path()), &est).unwrap();
         for i in [1, 2, 0] {
-            live.append(i, &chains[i].1).unwrap();
+            live.append(i, &i.to_string(), "", &chains[i].1).unwrap();
         }
         drop(live);
-        write_per_chain_files(&crate::fit::output::DirWriter::new(dir.path()), &chains, &est).unwrap();
+        write_per_chain_files(&crate::fit::output::DirWriter::new(dir.path()), &chains, &est, &[], &[]).unwrap();
         let text = std::fs::read_to_string(dir.path().join(CHAIN_RESULTS_FILE)).unwrap();
         assert_eq!(text, chain_results_as_written_once(&chains, &est));
         let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap()
@@ -1901,7 +1955,7 @@ mod tests {
                 s.spawn(move || {
                     let c = outcome(-(i as f64), vec![i as f64 / 7.0; est.len()],
                         OptStatus::Converged(SuccessState::FtolReached));
-                    live.append(i, &c).unwrap();
+                    live.append(i, &i.to_string(), "", &c).unwrap();
                 });
             }
         });
@@ -1909,7 +1963,7 @@ mod tests {
         let rows: Vec<&str> = text.lines().skip(1).collect();
         assert_eq!(rows.len(), N);
         let mut seen: Vec<usize> = rows.iter().map(|r| {
-            assert_eq!(r.split('\t').count(), 4 + est.len(), "malformed row {r:?}");
+            assert_eq!(r.split('\t').count(), 6 + est.len(), "malformed row {r:?}");
             r.split('\t').next().unwrap().parse().unwrap()
         }).collect();
         seen.sort_unstable();

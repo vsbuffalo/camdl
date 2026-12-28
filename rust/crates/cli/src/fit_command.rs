@@ -64,7 +64,7 @@ pub(crate) fn cmd_fit_run(inv: crate::args::FitRunInvocation) {
     let (config, problem, run, method) = declared.into_parts();
     let (forcing_extrapolation, emit_every, dt, sweep) = problem.into_parts();
     let (allow_forcing_extrapolation,) = forcing_extrapolation.into_parts();
-    let (seed, starts, starts_chains, resume) = run.into_parts();
+    let (seed, starts_seed, starts, starts_chains, starts_top, starts_jitter, starts_distinct_origins, resume) = run.into_parts();
     let (
         decibans_thresh,
         no_dt_check,
@@ -99,7 +99,16 @@ pub(crate) fn cmd_fit_run(inv: crate::args::FitRunInvocation) {
             dt,
             sweep,
         },
-        run: crate::args::FitRunFlags { seed, starts, starts_chains, resume },
+        run: crate::args::FitRunFlags {
+            seed,
+            starts_seed,
+            starts,
+            starts_chains,
+            starts_top,
+            starts_jitter,
+            starts_distinct_origins,
+            resume,
+        },
         method: crate::args::FitMethodFlags {
             decibans_thresh,
             no_dt_check,
@@ -456,8 +465,16 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
         }
     }
     let start_input = resolved_starts.source.as_ref().map(|s| s.input.clone()).unwrap_or(StartInput::None);
-    let starts_identity = StartSource::of(&method, &config.problem.estimate, &model, start_input)
+    // Validate start boxes/scales once before building per-seed identities.
+    let starts_identity_base = StartSource::of(&method, &config.problem.estimate, &model, start_input.clone())
         .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+    if method.starts_seed.is_some() && !starts_rule.uses_starts_seed() {
+        out.say(format_args!(
+            "{} starts_seed is unused under `starts = {}`, which does not draw from a starts RNG.",
+            crate::out::paint::note_tag(),
+            starts_rule.tag(),
+        ));
+    }
     // Every active variable's step for this method, once: from the
     // method's table, selected reparameterizations, and each parameter's domain,
     // which no sweep point or dataset changes. The run is keyed by it and runs with it.
@@ -482,7 +499,7 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
             Err(e) => out.fail(format!("error: {fit_path}: {e}")),
         }
     }
-    let starts_ext: Option<String> = match &starts_identity.input {
+    let starts_ext: Option<String> = match &starts_identity_base.input {
         StartInput::File { file } => Some(file.ext.clone()),
         _ => None,
     };
@@ -638,12 +655,20 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
     let mut planned: Vec<PlannedRun> = Vec::new();
     for (posed_i, p) in posed.iter().enumerate() {
         for &seed in &fit_seeds {
+            let starts_for_seed = StartSource::of_with_seed(
+                &method,
+                &config.problem.estimate,
+                &model,
+                start_input.clone(),
+                Some(seed),
+            )
+            .unwrap_or_else(|e| out.fail(format!("error: {e}")));
             let chain = ChainIdentity {
                 problem: p.stored_problem.dep_all(),
                 method: method_identity.clone(),
                 jacobian_model: jacobian_model.clone(),
                 seed: ProcessSeed { seed },
-                starts: starts_identity.clone(),
+                starts: starts_for_seed,
             };
             // A resume: the base's chain identity must be this run's, and its
             // length shorter than this run's.
@@ -1280,7 +1305,8 @@ pub fn cmd_fit_starts(a: &crate::args::FitStartsArgs, compile: crate::util::Comp
     }
 
     // Resolve starts rule: `--starts` overrides `[method].starts`, then
-    // `--starts-chains` qualifies it, else default through `default_starts`.
+    // `--starts-chains` / `--starts-top` / `--starts-jitter` /
+    // `--starts-distinct-origins` qualify it, else default through `default_starts`.
     let mut explicit_rule = a
         .starts
         .clone()
@@ -1291,6 +1317,18 @@ pub fn cmd_fit_starts(a: &crate::args::FitStartsArgs, compile: crate::util::Comp
                 .unwrap_or_else(|e| out.fail(format!("error: {e}"))),
         );
     }
+    explicit_rule = crate::fit::starts::apply_from_fit_options(
+        explicit_rule,
+        a.starts_top,
+        a.starts_jitter,
+        a.starts_distinct_origins,
+        "fit starts",
+    )
+    .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+    let starts_seed: u64 = a
+        .starts_seed
+        .or_else(|| config.inference.method.as_ref().and_then(|m| m.starts_seed))
+        .unwrap_or(seed);
     let starts_resolution = match explicit_rule {
         Some(rule) => config_v2::StartsResolution::Declared(rule),
         None => {
@@ -1364,14 +1402,21 @@ pub fn cmd_fit_starts(a: &crate::args::FitStartsArgs, compile: crate::util::Comp
         &config.problem.estimate,
         &resolved_starts,
         effective_rows,
-        seed,
+        starts_seed,
     )
     .unwrap_or_else(|e| out.fail(format!("error: {e}")));
 
     // Emit stderr metadata summary (never stdout).
     out.say(format_args!("starts: {}", starts_resolution.describe()));
-    out.say(format_args!("seed: {seed} · rows: {}", drawn.starts.len()));
+    if starts_seed != seed {
+        out.say(format_args!("seed: {seed} · starts_seed: {starts_seed} · rows: {}", drawn.starts.len()));
+    } else {
+        out.say(format_args!("seed: {seed} · rows: {}", drawn.starts.len()));
+    }
     if let Some(note) = point_collapse_note {
+        out.say(format_args!("{} {note}", crate::out::paint::note_tag()));
+    }
+    for note in crate::fit::chain_starts::from_fit_selection_notes(&drawn) {
         out.say(format_args!("{} {note}", crate::out::paint::note_tag()));
     }
     let unused_starts =
@@ -1459,6 +1504,7 @@ pub fn cmd_fit_starts(a: &crate::args::FitStartsArgs, compile: crate::util::Comp
             ChainStarts::Point(Point::FromParams { .. }) => "params".to_string(),
             ChainStarts::Spread(Spread::FromTable { .. }) => "table".to_string(),
             ChainStarts::Spread(Spread::FromPosterior { .. }) => "posterior".to_string(),
+            ChainStarts::Spread(Spread::FromFit { .. }) => "from_fit".to_string(),
             ChainStarts::Spread(Spread::FromPrior) if has_sampleable_prior => {
                 let (lo, hi) = spec.bounds();
                 format!("prior (truncated to [{}, {}])", show_end(lo), show_end(hi))
@@ -1486,8 +1532,12 @@ pub fn cmd_fit_starts(a: &crate::args::FitStartsArgs, compile: crate::util::Comp
         out.say(format_args!("  {:16} {detail}", spec.name));
     }
 
-    // Format TSV: `point_id\t<sorted params...>`, no `#` comments, Ryu round-trip.
+    // Format TSV: `point_id\t[origin\tparent_chain\t]<sorted params...>`, no `#` comments, Ryu round-trip.
+    let include_lineage = matches!(starts_rule, ChainStarts::Spread(Spread::FromFit { .. }));
     let mut tsv = String::from(crate::sweep::POINT_ID_COLUMN);
+    if include_lineage {
+        tsv.push_str("\torigin\tparent_chain");
+    }
     for spec in prepared.layout.estimated() {
         tsv.push('\t');
         tsv.push_str(&spec.name);
@@ -1495,6 +1545,14 @@ pub fn cmd_fit_starts(a: &crate::args::FitStartsArgs, compile: crate::util::Comp
     tsv.push('\n');
     for (point_id, cs) in drawn.starts.iter().enumerate() {
         tsv.push_str(&point_id.to_string());
+        if include_lineage {
+            tsv.push('\t');
+            tsv.push_str(&cs.origin);
+            tsv.push('\t');
+            if let Some(parent) = cs.parent_chain {
+                tsv.push_str(&parent.to_string());
+            }
+        }
         for spec in prepared.layout.estimated() {
             tsv.push('\t');
             tsv.push_str(&cs.values[&spec.name].to_string());

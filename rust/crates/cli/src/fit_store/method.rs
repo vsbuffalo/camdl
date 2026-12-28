@@ -293,7 +293,7 @@ impl MethodIdentity {
         model_maps: &[ir::reparam::Reparameterization],
     ) -> Result<(MethodIdentity, u64), String> {
         use config_v2::Algorithm as A;
-        let Method { algorithm, starts: _, reparameterizations } = method;
+        let Method { algorithm, starts: _, starts_seed: _, reparameterizations } = method;
         let reparams = ReparameterizationIdentity::of_selected(reparameterizations, model_maps)?;
         Ok(match algorithm {
             A::IF2 {

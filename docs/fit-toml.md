@@ -582,11 +582,14 @@ starts = "uniform_unconstrained"
 starts = "lhs"
 starts = "uniform"
 starts = "single" # every chain at the written `[estimate].start` values
+starts = { from_fit = "@scout", top = 8, jitter = 0.05 } # fan out top-k endpoints of an optimizer/IF2 fit
+starts = { from_fit = "@scout", top = 8, jitter = 0.05, distinct_origins = true } # best per origin before top-k
 starts = { from_posterior = "@base" } # one row of @base's posterior per chain
 starts = { from_posterior = "@base", chains = [0, 1, 3] } # rows of those chains only
 starts = { from_table = "starts.tsv" } # row i of starts.tsv for chain i (no shuffle, no redraw)
 starts = { from_mle = "@mle" } # every chain at @mle's point estimate
 starts = { from_params = "theta.toml" } # every chain at the values in the file
+# starts_seed = 101 # optional seed for stochastic start generation (defaults to fit `seed`)
 ```
 
 The rules fall into two kinds, and the kind is what R̂ needs to know.
@@ -600,8 +603,50 @@ whether the chains found the same posterior:
 | `uniform_unconstrained`           | Stan-style boundary-avoiding draws on the unconstrained scale over `starts` (else `bounds`); `[estimate].start` unused                                      |
 | `lhs`                             | Latin-hypercube stratified over `starts` (else `bounds`); `[estimate].start` unused                                                                         |
 | `uniform`                         | per-chain uniform draw within `starts` (else `bounds`) for every chain, chain 0 included; `[estimate].start` unused                                         |
+| `{ from_fit = "<handle>" }`       | top-`k` chain endpoints of a stored optimizer/IF2 fit fanned out across chains (`top`, `jitter`, `distinct_origins`); preserves stage-1 `origin` lineage    |
 | `{ from_posterior = "<handle>" }` | a distinct row of a stored fit's posterior per chain (or of a draws TSV named directly); a source that lacks a column for an estimated parameter is refused |
 | `{ from_table = "<tsv>" }`        | analyst-supplied start-points TSV: chain `i` starts at row `i` (0-based, no shuffle and no redraw); fewer rows than chains or a missing column is refused   |
+
+`from_fit` fans the best finite chain endpoints of an upstream optimizer or IF2
+fit (`if2`, `nl-sbplx`, `nl-bobyqa`, `nl-lbfgs`; sampler sources are refused)
+out across this fit's chains. Optional keys in the inline table (or CLI flags
+`--starts-top`, `--starts-jitter`, `--starts-distinct-origins`) control
+selection and jitter:
+
+- `distinct_origins = false` (default): rank all eligible source chains by
+  final log-likelihood (breaking ties deterministically by `chain_id`). Set
+  `distinct_origins = true` to retain only the best eligible endpoint per
+  stage-1 `origin` before applying `top`, preventing one origin from crowding
+  out independent lineages across refinement stages.
+- `top = K` (optional; default: all eligible endpoints): effective parent count
+  is `k = min(requested_top_or_all, eligible_count, n_chains)`. Chains
+  `0..k-1` receive exact bit-equal copies of the selected endpoints; chains
+  `k..n_chains-1` cycle through parents `i mod k` and add Gaussian jitter
+  (`jitter`, default `0.0`, i.e., exact copies when omitted) on each
+  parameter's canonical transformed scale (reusing `Transform::forward`/`inverse`),
+  clipped strictly inside bounds. When `n_chains <= top`, every chain gets an
+  exact copy and no jittered offspring are produced.
+- **Bounds check:** an exact copied endpoint outside this fit's resolved bounds
+  is refused with an error naming the parameter, source chain, value, and
+  bounds — exact copies are never silently clipped.
+- **Source convergence:** unlike `from_mle` and `from_posterior`, `from_fit`
+  uses structural validation only (since stage-1 scout searches are expected to
+  be unconverged) and prints a concise note reporting source convergence status
+  and eligible/dropped chains.
+- **Ancestry and repeated-discovery agreement:** each chain records its stage-1
+  `origin` (a plain 0-based integer string), its immediate `parent_chain`, and
+  the root stage-1 `root_fit_id`. Chained `from_fit` stages pass `origin` and
+  `root_fit_id` through unchanged while updating `parent_chain`. Point-start
+  sources (`single`, `from_mle`, `from_params`) carry `point_shared` ancestry
+  through `from_fit` so fanning out a single-point fit cannot manufacture
+  independent multi-start evidence. `fit summary` and convergence checks report
+  both origin-level (grouped by `origin` using each origin's best finite
+  endpoint) and chain-level repeated-discovery agreement; a single-origin or
+  point-start fan-out cannot establish independent multi-start agreement.
+- **IF2 selection bias:** when the source is an `if2` fit, ranking chains by
+  noisy particle-filter log-likelihood estimates introduces positive selection
+  bias (winner's curse). `fit_state.toml` retains the selected source
+  log-likelihoods and their Monte Carlo SEs alongside the start lineage.
 
 `from_posterior` assigns rows without replacement, in an order set by the seed,
 so no two chains start from the same row while the source has at least as many
@@ -676,15 +721,27 @@ Under `pmmh` and `mh`, the pre-run likelihood check evaluates at the start chain
 rule is a different run, and a sourced rule folds the source file's content into
 the run's dependencies, so a regenerated upstream re-keys the fits that started
 from it. `fit run --starts <spec>` overrides the file with the same spellings
-(`--starts from_prior`, `--starts from_mle=@mle`).
+(`--starts from_prior`, `--starts from_mle=@mle`, `--starts from_fit=@scout`).
 
-Every multi-chain sampler (`if2`, `pgas`, `pmmh`, `mh`) writes a
-`chain_starts.tsv` recording where every chain actually began, before any
-perturbation, and names the rule that supplied those values. That file, not the
-config, is the authority on what a run did — a fit started with `from_mle`
-records `from_mle` on every row, because every chain starts at the upstream
-fit's single point. The optimizer-only methods (`nl-sbplx`, `nl-bobyqa`) write
-none.
+**Separating start draws from the inference seed (`starts_seed`).** Optional
+`[method] starts_seed = N` (or CLI `--starts-seed N`) sets the RNG seed used
+for stochastic start generation (`uniform`, `uniform_unconstrained`, `lhs`,
+`from_prior`, `from_fit` jitter, and `from_posterior` row shuffling), defaulting
+to the fit's `seed` when omitted. Omitting `starts_seed` or setting it equal to
+`seed` preserves existing run identities and behavior bit-for-bit. When a
+stochastic fit runs with a fixed `starts_seed` and different inference `seed`s,
+its initial candidate starts match across runs; note, however, that if a
+stochastic preflight filter refuses a candidate start under one inference seed
+and triggers a redraw, the finally accepted start for that chain can still
+differ.
+
+Every method (`if2`, `pgas`, `pmmh`, `mh`, `nl-sbplx`, `nl-bobyqa`, `nl-lbfgs`)
+writes a `chain_starts.tsv` recording where every chain actually began, before
+any perturbation, including its `origin` and `parent_chain` columns and the
+rule that supplied those values. That file, not the config, is the authority on
+what a run did — a fit started with `from_mle` records `from_mle` on every row
+with `origin = 0` and `ancestry = point_shared`, because every chain starts at
+the upstream fit's single point.
 
 A spread rule is a lottery over one draw, so a start the filter cannot score is
 one unlucky draw rather than a verdict on the chain: it is redrawn under the

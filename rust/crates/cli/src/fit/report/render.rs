@@ -404,6 +404,77 @@ fn pgas_acceptance_table(r: &crate::fit::method_result::PgasRun) -> Vec<Line> {
     out
 }
 
+/// Render origin-level and chain-level repeated-discovery lines for a
+/// multi-chain IF2 or NLopt fit (D4(a)), avoiding claims of established global
+/// optimality and withholding independent-start claims for single-origin,
+/// point-start, or external-table ancestry.
+fn origin_agreement_lines(
+    indent: &str,
+    summary: &crate::fit::state::OriginAgreementSummary,
+    root_fit_id: Option<&str>,
+) -> Vec<Line> {
+    use crate::fit::starts::StartAncestry;
+    let mut lines = Vec::new();
+    let line = match summary.ancestry {
+        StartAncestry::PointShared => Line(vec![
+            Span::plain(format!("{indent}origins:         ")),
+            Span::styled(
+                format!(
+                    "1 shared point-start ancestry ({}/{} chains within {:.1} LL of best; \
+                     independent multi-start agreement not assessable)",
+                    summary.chains_within_tol, summary.finite_chains, summary.tol_nats,
+                ),
+                Style::Warn,
+            ),
+        ]),
+        StartAncestry::UnknownExternal => Line(vec![
+            Span::plain(format!("{indent}origins:         ")),
+            Span::plain(format!(
+                "{}/{} external-table origins within {:.1} LL of best ({}/{} chains; \
+                 independence of external table rows unverified)",
+                summary.origins_within_tol,
+                summary.distinct_origins,
+                summary.tol_nats,
+                summary.chains_within_tol,
+                summary.finite_chains,
+            )),
+        ]),
+        StartAncestry::Independent if summary.distinct_origins < 2 => Line(vec![
+            Span::plain(format!("{indent}origins:         ")),
+            Span::styled(
+                format!(
+                    "1 distinct origin ({}/{} chains within {:.1} LL of best; \
+                     single-origin fan-out cannot establish independent multi-start agreement)",
+                    summary.chains_within_tol, summary.finite_chains, summary.tol_nats,
+                ),
+                Style::Warn,
+            ),
+        ]),
+        StartAncestry::Independent => Line(vec![
+            Span::plain(format!("{indent}origins:         ")),
+            Span::plain(format!(
+                "{}/{} distinct origins within {:.1} LL of best ({}/{} chains; \
+                 evidence of repeated discovery)",
+                summary.origins_within_tol,
+                summary.distinct_origins,
+                summary.tol_nats,
+                summary.chains_within_tol,
+                summary.finite_chains,
+            )),
+        ]),
+    };
+    lines.push(line);
+    if let Some(root) = root_fit_id {
+        let short = &root[..root.len().min(12)];
+        lines.push(indented(
+            indent,
+            format!("root fit:        {short} (qualifies stage-1 origin ids)"),
+            Style::Dim,
+        ));
+    }
+    lines
+}
+
 /// An NLopt method's block: a point estimate with no IF2 gate, so a compact
 /// headline and the θ̂ table from the typed result.
 fn nlopt_block(version_lead: bool, report: &MethodReport, r: &NloptRun) -> Vec<Line> {
@@ -415,11 +486,25 @@ fn nlopt_block(version_lead: bool, report: &MethodReport, r: &NloptRun) -> Vec<L
         r.n_converged, r.n_chains
     )));
     match r.chain_agreement() {
+        Some(range) if r.optimizer_convergence.as_ref().is_some_and(|v| v.single_origin_or_point) => {
+            out.push(Line(vec![
+                Span::plain(format!("    chain-agreement: max rel range = {:.2}% bound  ", range * 100.0)),
+                Span::styled(
+                    "(independent multi-start agreement not assessable: single origin or point-start ancestry)",
+                    Style::Warn,
+                ),
+            ]));
+        }
         Some(range) => out.push(plain(format!(
             "    chain-agreement: max rel range = {:.2}% bound", range * 100.0))),
         None if r.n_chains > 1 => out.push(plain(
             "    chain-agreement: not computed (fewer than two converged chains)")),
         None => {}
+    }
+    if r.n_chains > 1 || r.root_fit_id.is_some() {
+        if let Some(summary) = r.origin_agreement() {
+            out.extend(origin_agreement_lines("    ", &summary, r.root_fit_id.as_deref()));
+        }
     }
     out.push(plain(format!("    θ̂ ({} estimated params):", r.theta_hat.len())));
     let w = name_col_width(r.theta_hat.keys().map(String::as_str), 14);
@@ -840,6 +925,11 @@ pub(crate) fn if2_gate_section(state: &If2Record) -> Vec<Line> {
     }
     let overall = if assessed.is_not_assessed() {
         Span::styled("— NOT ASSESSED (one chain: nothing to compare between chains)", Style::Warn)
+    } else if assessed.is_incomplete() && assessed.lacks_independent_origins {
+        Span::styled(
+            "— NOT ASSESSED (single origin or shared point-start ancestry: independent multi-start agreement not assessable)",
+            Style::Warn,
+        )
     } else if let (true, Some(lost)) = (assessed.is_incomplete(), assessed.lost_chains) {
         Span::styled(format!(
             "— INCOMPLETE ({} of {} chains lost mid-run; not a pass)",
@@ -852,6 +942,11 @@ pub(crate) fn if2_gate_section(state: &If2Record) -> Vec<Line> {
         Span::styled("✗ FAIL", Style::Err)
     };
     out.push(Line(vec![Span::plain("    overall:         "), overall]));
+    if state.n_chains >= 2 || state.root_fit_id.is_some() {
+        if let Some(summary) = state.origin_agreement() {
+            out.extend(origin_agreement_lines("    ", &summary, state.root_fit_id.as_deref()));
+        }
+    }
     if !resolved {
         out.push(indented("    ",
             "(thresholds unknown — fit_state.toml predates Phase 3; \
@@ -933,12 +1028,40 @@ pub(crate) fn if2_chain_eval_table(state: &If2Record) -> Vec<Line> {
         out.push(Line::default());
         return out;
     }
-    out.push(plain(format!("    {:6} {:>12}   {:>6}", "chain", "loglik", "± se")));
+    let has_origins = state.chain_origins.len() == n;
+    let has_parents = state.chain_parent_chains.len() == n
+        && state.chain_parent_chains.iter().any(|p| !p.is_empty());
+    if has_origins && has_parents {
+        out.push(plain(format!("    {:6} {:>6} {:>6} {:>12}   {:>6}", "chain", "origin", "parent", "loglik", "± se")));
+    } else if has_origins {
+        out.push(plain(format!("    {:6} {:>6} {:>12}   {:>6}", "chain", "origin", "loglik", "± se")));
+    } else {
+        out.push(plain(format!("    {:6} {:>12}   {:>6}", "chain", "loglik", "± se")));
+    }
     for i in 0..n {
         let ll = state.chain_eval_logliks[i];
         let se = state.chain_eval_ses.get(i).copied().unwrap_or(f64::NAN);
-        let mut row = vec![Span::plain(format!("    {:6} {:>12.2}   ± {:>4.2}",
-            state.chain_eval_ids[i], ll, se))];
+        let prefix = if has_origins && has_parents {
+            format!(
+                "    {:6} {:>6} {:>6} {:>12.2}   ± {:>4.2}",
+                state.chain_eval_ids[i],
+                state.chain_origins[i],
+                state.chain_parent_chains[i],
+                ll,
+                se,
+            )
+        } else if has_origins {
+            format!(
+                "    {:6} {:>6} {:>12.2}   ± {:>4.2}",
+                state.chain_eval_ids[i],
+                state.chain_origins[i],
+                ll,
+                se,
+            )
+        } else {
+            format!("    {:6} {:>12.2}   ± {:>4.2}", state.chain_eval_ids[i], ll, se)
+        };
+        let mut row = vec![Span::plain(prefix)];
         // The chain whose θ̂ is reported as the MLE (cross-chain argmax of the
         // re-scored loglik): "selected", describing the operation.
         if Some(i) == best_idx {

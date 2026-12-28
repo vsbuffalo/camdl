@@ -1829,6 +1829,12 @@ mod tests {
             resolved_loglik_eval: Some(LoglikEvalConfig::default()),
             chain_init_source: Some("lhs".into()),
             chain_starts_kind: Some(crate::fit::starts::ChainStartsKind::Spread),
+            chain_origins: Vec::new(),
+            chain_parent_chains: Vec::new(),
+            root_fit_id: None,
+            starts_ancestry: None,
+            from_fit_source_logliks: Vec::new(),
+            from_fit_source_ses: Vec::new(),
             dt_check: None,
             pf_noise: None,
             optimizer_convergence: None,
@@ -4121,6 +4127,11 @@ mod tests {
                 best_loglik: -10.0, best_chain: ChainIndex(0), theta_hat: BTreeMap::new(),
                 algorithm: algorithm.into(), n_converged: 1, max_rel_range: 0.0, n_chains: 1,
                 optimizer_convergence: None,
+                chain_logliks: Vec::new(),
+                chain_origins: Vec::new(),
+                chain_parent_chains: Vec::new(),
+                root_fit_id: None,
+                starts_ancestry: None,
             });
             assert_eq!(tag(&r), algorithm);
             assert_eq!(r.method_name(), algorithm);

@@ -42,11 +42,13 @@ const PGAS_TRACE: [Column; 4] = [
     Column::Named("log_posterior"),
     Column::Each("the sampler's per-sweep diagnostics, then each estimated parameter"),
 ];
-const CHAIN_STARTS: [Column; 7] = [
+const CHAIN_STARTS: [Column; 9] = [
     Column::Named("chain_id"),
     Column::Named("attempt"),
     Column::Named("status"),
     Column::Named("source"),
+    Column::Named("origin"),
+    Column::Named("parent_chain"),
     ESTIMATED,
     Column::Named("ess"),
     Column::Named("reason"),
@@ -73,8 +75,10 @@ const FILTER_ESS: [Column; 6] = [
 ];
 const PARAMETER_TRACES: [Column; 4] =
     [Column::Named("iteration"), Column::Named("loglik"), Column::Named("if2_perturbed_loglik"), ESTIMATED];
-const CHAIN_EVALUATIONS: [Column; 11] = [
+const CHAIN_EVALUATIONS: [Column; 13] = [
     Column::Named("chain"),
+    Column::Named("origin"),
+    Column::Named("parent_chain"),
     Column::Named("loglik"),
     Column::Named("se"),
     Column::Named("replicate_ess"),
@@ -88,8 +92,15 @@ const CHAIN_EVALUATIONS: [Column; 11] = [
 ];
 const ITERATION_DIAGNOSTICS: [Column; 4] =
     [Column::Named("chain"), Column::Named("iteration"), Column::Named("loglik"), Column::Named("if2_perturbed_loglik")];
-const CHAIN_RESULTS: [Column; 5] =
-    [Column::Named("chain"), Column::Named("loglik"), Column::Named("status"), Column::Named("n_evals"), ESTIMATED];
+const CHAIN_RESULTS: [Column; 7] = [
+    Column::Named("chain"),
+    Column::Named("origin"),
+    Column::Named("parent_chain"),
+    Column::Named("loglik"),
+    Column::Named("status"),
+    Column::Named("n_evals"),
+    ESTIMATED,
+];
 const OPT_TRACE: [Column; 5] =
     [Column::Named("chain"), Column::Named("eval"), Column::Named("loglik"), Column::Named("best_loglik"), ESTIMATED];
 
@@ -626,7 +637,7 @@ impl ResultFile for FitRunFile {
 
 impl super::Files for FitRun {
     type File = FitRunFile;
-    const CONTRACT: u16 = 2;
+    const CONTRACT: u16 = 3;
 }
 
 impl super::ParseFile for FitRunFile {

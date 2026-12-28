@@ -30,7 +30,50 @@ use sim::rng::StatefulRng;
 use crate::util::derive_chain_seed;
 
 use super::layout::{ChainVector, EstimatedSpec, GridPoint, ParameterLayout};
-use super::starts::{ChainStarts, Point, Spread};
+use super::starts::{ChainStarts, Point, Spread, StartAncestry};
+
+/// Provenance carried from a `from_fit` source run into the new run's starts.
+#[derive(Debug, Clone)]
+pub struct FromFitSourceMeta {
+    /// Handle as written by the user (`@scout`, run-id prefix, etc.).
+    pub handle: String,
+    /// Root stage-1 fit's `run_id` hex string (propagated from source's
+    /// `fit_state.toml` `root_fit_id`, or immediate source `run_id` when source
+    /// is stage 1).
+    pub root_fit_id: String,
+    /// Effective start-independence ancestry inherited from the source fit.
+    pub ancestry: StartAncestry,
+    /// Source method name (`"if2"`, `"nl-sbplx"`, `"nl-bobyqa"`, `"nl-lbfgs"`).
+    pub source_method: String,
+    /// Concise informational summary of the source fit's stored convergence
+    /// verdict (D3(a): `from_fit` validates structurally only).
+    pub source_convergence_summary: String,
+}
+
+/// Summary of `from_fit` candidate ranking and selection for startup notes and
+/// `fit_state.toml` provenance (Revisions #4 & #7).
+#[derive(Debug, Clone)]
+pub struct FromFitSelectionInfo {
+    pub handle: String,
+    pub source_method: String,
+    pub source_convergence_summary: String,
+    pub total_rows: usize,
+    pub dropped_non_finite: usize,
+    pub eligible_before_dedup: usize,
+    pub eligible_after_dedup: usize,
+    pub distinct_origins: bool,
+    pub requested_top: Option<usize>,
+    pub effective_k: usize,
+    pub n_chains: usize,
+    pub n_exact: usize,
+    pub n_jittered: usize,
+    pub jitter_sd: f64,
+    /// Selected candidates' log-likelihoods in ranked `0..effective_k` order.
+    pub selected_logliks: Vec<f64>,
+    /// Selected candidates' clean-eval standard errors (IF2 sources only; empty
+    /// for deterministic `nl-*` sources).
+    pub selected_ses: Vec<f64>,
+}
 
 /// Per-chain provenance tag. Stored on each [`ChainStart`] and rendered
 /// into `run.json`'s `init_provenance.chains[i][param].source` by the
@@ -58,6 +101,13 @@ pub enum InitSource {
     PriorDraw { seed: u64 },
     /// One row of a posterior draws TSV.
     PosteriorRow { row: usize, path: PathBuf },
+    /// Chain end point inherited from a stored optimizer or IF2 fit (`from_fit`).
+    FitChain {
+        source_chain: usize,
+        origin: String,
+        jittered: bool,
+        path: PathBuf,
+    },
     /// Row `row` (0-based) of an analyst-supplied start-points TSV.
     TableRow { row: usize, path: PathBuf },
     /// All chains at the point estimate a stored fit's `fit_state.toml`
@@ -77,6 +127,7 @@ impl InitSource {
             InitSource::LhsCell{..}     => "lhs_cell",
             InitSource::PriorDraw{..}   => "prior_draw",
             InitSource::PosteriorRow{..}=> "posterior_row",
+            InitSource::FitChain{..}    => "fit_chain",
             InitSource::TableRow{..}    => "table_row",
             InitSource::MlePoint{..}    => "mle_point",
             InitSource::ParamsPoint{..} => "params_point",
@@ -89,6 +140,13 @@ impl InitSource {
 #[derive(Debug, Clone)]
 pub struct ChainStart {
     pub chain_id: usize,
+    /// Plain zero-based integer stage-1 origin id (`"0"`, `"1"`, …). `"0"` for
+    /// point-start fits and `from_fit` runs descending from a point-start fit;
+    /// passed through unchanged across chained `from_fit` stages.
+    pub origin: String,
+    /// Immediate parent chain id in the source fit for `from_fit` runs;
+    /// `None` for non-`from_fit` runs.
+    pub parent_chain: Option<usize>,
     /// Parameter name → starting value. Keys = `resolved.estimate_set`
     /// exactly (loaders guarantee this).
     pub values:   HashMap<String, f64>,
@@ -148,6 +206,14 @@ pub struct DrawnStarts {
     pub starts: Vec<ChainStart>,
     /// The rule that produced these starts.
     pub rule: ChainStarts,
+    /// Effective start-independence ancestry (`Independent`, `PointShared`,
+    /// `UnknownExternal`), propagated from the source fit under `from_fit`.
+    pub ancestry: StartAncestry,
+    /// Root stage-1 fit run id inherited via `from_fit` (`None` for stage-1 runs).
+    pub root_fit_id: Option<String>,
+    /// Candidate selection summary and IF2 source `loglik`/`se` metadata for
+    /// `from_fit` runs.
+    pub from_fit_info: Option<FromFitSelectionInfo>,
     /// Every start a retry rejected, in (chain, attempt) order.
     pub rejected: Vec<RejectedStart>,
     /// Chains whose last attempt was refused too — they did not run.
@@ -159,12 +225,15 @@ pub struct DrawnStarts {
     pub skipped: Vec<(usize, String)>,
 }
 
-/// Does a rule admit a fresh draw for one chain? Point rules and
-/// analyst-ordered `from_table` do not; every drawing spread rule does, at any
-/// chain count.
+/// Does a rule admit a fresh draw for one chain? Point rules, analyst-ordered
+/// `from_table`, and zero-jitter `from_fit` do not; every drawing spread rule
+/// (and positive-jitter `from_fit` for its jittered offspring) does.
 pub fn can_redraw(rule: &ChainStarts) -> bool {
     match rule {
         ChainStarts::Point(_) | ChainStarts::Spread(Spread::FromTable { .. }) => false,
+        ChainStarts::Spread(Spread::FromFit { jitter, .. }) => {
+            jitter.is_some_and(|j| !j.is_zero())
+        }
         ChainStarts::Spread(Spread::Uniform)
         | ChainStarts::Spread(Spread::Lhs)
         | ChainStarts::Spread(Spread::UniformUnconstrained)
@@ -215,6 +284,28 @@ pub fn redraw_chain_start(
     if is_keyed_rule(&starts.rule) {
         return redraw_keyed_chain_start(ctx, &starts.rule, chain_id, seed, attempt);
     }
+    if let ChainStarts::Spread(Spread::FromFit { top, jitter, distinct_origins, .. }) = &starts.rule {
+        let source = starts.source.as_ref().ok_or_else(|| InitError::Unresolved {
+            rule: starts.rule.spelled(),
+        })?;
+        let jitter_sd = jitter.map(|j| j.value()).unwrap_or(0.0);
+        let (all, _, _, _) = draw_from_fit(
+            ctx.layout.estimated(),
+            source,
+            *top,
+            jitter_sd,
+            *distinct_origins,
+            n_chains,
+            seed,
+            attempt,
+            0,
+        )?;
+        let mut cs = all.into_iter().nth(chain_id).ok_or_else(|| InitError::Unresolved {
+            rule: starts.rule.spelled(),
+        })?;
+        cs.chain_id = chain_id;
+        return Ok(RedrawnStart { start: cs, rejected: Vec::new() });
+    }
     let seed_k = seed ^ (attempt as u64).wrapping_mul(0xa24b_aed4_963e_e407);
     let fresh = draw_chain_starts(ctx, starts, n_chains, seed_k)?;
     let rejected: Vec<RejectedStart> = fresh
@@ -232,7 +323,34 @@ pub fn redraw_chain_start(
 impl DrawnStarts {
     /// The starts as first drawn, with no retry yet.
     pub fn fresh(starts: Vec<ChainStart>, rule: ChainStarts) -> Self {
-        DrawnStarts { starts, rule, rejected: Vec::new(), refused: Vec::new(), skipped: Vec::new() }
+        let ancestry = StartAncestry::of_rule(&rule);
+        DrawnStarts {
+            starts,
+            rule,
+            ancestry,
+            root_fit_id: None,
+            from_fit_info: None,
+            rejected: Vec::new(),
+            refused: Vec::new(),
+            skipped: Vec::new(),
+        }
+    }
+
+    /// Per-chain `origin` strings in `0..starts.len()` order.
+    pub fn origins(&self) -> Vec<String> {
+        self.starts.iter().map(|s| s.origin.clone()).collect()
+    }
+
+    /// Per-chain immediate `parent_chain` strings (`""` when not inherited) in
+    /// `0..starts.len()` order; empty when no chain has a parent.
+    pub fn parent_chains(&self) -> Vec<String> {
+        if self.starts.iter().all(|s| s.parent_chain.is_none()) {
+            return Vec::new();
+        }
+        self.starts
+            .iter()
+            .map(|s| s.parent_chain.map(|p| p.to_string()).unwrap_or_default())
+            .collect()
     }
 
     /// Record the chains the run skipped after they started, so
@@ -335,6 +453,16 @@ pub enum InitError {
     /// (`single`, or `from_mle` / `from_params` when the source omits a
     /// parameter) found one or more parameters without one.
     MissingWrittenStart { rule: String, params: Vec<String> },
+    /// An inherited `from_fit` source endpoint lies outside the target
+    /// parameter's resolved bounds. Exact copies are refused rather than
+    /// silently clipped.
+    IncompatibleBounds {
+        param: String,
+        source_chain: usize,
+        value: f64,
+        lo: f64,
+        hi: f64,
+    },
     /// A chain's realised parameter vector failed `CompiledModel::check_params`
     /// (e.g. a non-positive Fourier period) under a non-redrawable rule or
     /// after exhausting `MAX_START_ATTEMPTS` redraws.
@@ -388,6 +516,13 @@ impl std::fmt::Display for InitError {
                     )
                 }
             }
+            InitError::IncompatibleBounds { param, source_chain, value, lo, hi } => write!(
+                f,
+                "from_fit source chain {source_chain} has `{param}` = {value}, outside the \
+                 target fit's resolved bounds [{lo}, {hi}]. Exact inherited endpoints are \
+                 refused rather than silently clipped; widen the target bounds or choose \
+                 a compatible source fit."
+            ),
             InitError::InvalidParams { chain_id, msg } => write!(
                 f, "chain {chain_id}: invalid parameter values at start: {msg}"),
             InitError::Unresolved { rule } => write!(
@@ -408,7 +543,8 @@ impl std::error::Error for InitError {}
 #[derive(Clone)]
 pub struct ResolvedSource {
     /// The file the draw reads: `fit_state.toml` (`from_mle`), `draws.tsv`
-    /// (`from_posterior`), or the params TOML (`from_params`). For a stored
+    /// (`from_posterior`), `chain_evaluations.tsv`/`chain_results.tsv`
+    /// (`from_fit`), or the params TOML (`from_params`). For a stored
     /// run, the copy of its file read through the store.
     pub file: PathBuf,
     /// The copies of the stored run's files `file` is among, kept for as long
@@ -417,6 +553,9 @@ pub struct ResolvedSource {
     /// What the run's identity holds of the source: the part of the stored
     /// run's file the starts are read from, or a loose file's bytes.
     pub input: crate::fit_store::StartInput,
+    /// Source run provenance for `from_fit` (`root_fit_id`, `ancestry`,
+    /// informational convergence status). `None` for all other rules.
+    pub from_fit_meta: Option<FromFitSourceMeta>,
 }
 
 impl std::fmt::Debug for ResolvedSource {
@@ -480,7 +619,10 @@ impl ResolvedStarts {
             <crate::camdl_store::Table as store::Content>::from_bytes(&bytes).map_err(|e| e.to_string())?,
         );
         let input = crate::fit_store::StartInput::File { file: crate::fit_store::InputFile { ext, content } };
-        Ok(ResolvedStarts { rule, source: Some(ResolvedSource { file, _copies: None, input }) })
+        Ok(ResolvedStarts {
+            rule,
+            source: Some(ResolvedSource { file, _copies: None, input, from_fit_meta: None }),
+        })
     }
 }
 
@@ -503,6 +645,14 @@ pub fn refuse_inert_allow_nonconverged(rule: &ChainStarts, run: &str) -> Result<
     if matches!(rule, ChainStarts::Point(Point::FromMle { .. })
                     | ChainStarts::Spread(Spread::FromPosterior { .. })) {
         return Ok(());
+    }
+    if matches!(rule, ChainStarts::Spread(Spread::FromFit { .. })) {
+        return Err(format!(
+            "--allow-nonconverged-source lifts the convergence refusal on `from_mle` or \
+             `from_posterior`, and this {run} starts from `from_fit`, which performs \
+             structural validation only (unconverged stage-1 scouts are accepted by \
+             default), so the flag would change nothing. Drop the flag."
+        ));
     }
     Err(format!(
         "--allow-nonconverged-source lifts the refusal of a `from_mle` or `from_posterior` \
@@ -534,6 +684,7 @@ pub fn resolve_starts(
             return ResolvedStarts::from_file(rule.clone(), path.clone());
         }
         ChainStarts::Spread(Spread::FromPosterior { source, .. })
+        | ChainStarts::Spread(Spread::FromFit { source, .. })
         | ChainStarts::Point(Point::FromMle { source }) => source.0.clone(),
         _ => return Ok(ResolvedStarts::bare(rule.clone())),
     };
@@ -556,6 +707,70 @@ pub fn resolve_starts(
         crate::fit_store::RunFiles::of(&run).map_err(|e| format!("starts = {spelled}: {e}"))?,
     );
     let leaf = files.path().to_path_buf();
+    if matches!(rule, ChainStarts::Spread(Spread::FromFit { .. })) {
+        use crate::run_meta::FitAlgorithm;
+        let state = super::state::FitState::load_input(&leaf.to_string_lossy())
+            .map_err(|e| format!("starts = {spelled}: cannot read its fit_state.toml: {e}"))?;
+        let artifact = match super::methods::parse_algorithm(&state.method) {
+            Some(FitAlgorithm::If2) => "chain_evaluations.tsv",
+            Some(FitAlgorithm::NlSbplx | FitAlgorithm::NlBobyqa | FitAlgorithm::NlLbfgs) => {
+                "chain_results.tsv"
+            }
+            Some(FitAlgorithm::Pgas | FitAlgorithm::Pmmh | FitAlgorithm::Mh) => {
+                return Err(format!(
+                    "from_fit = \"{handle}\" names a `{}` fit, a posterior sampler. \
+                     Start from its posterior cloud with `starts = {{ from_posterior = \"{handle}\" }}` \
+                     (`--starts from_posterior={handle}`), or point `from_fit` at an optimizer/IF2 fit \
+                     (if2, nl-sbplx, nl-bobyqa, nl-lbfgs).",
+                    state.method
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "from_fit = \"{handle}\" names a `{}` fit, which is not a supported optimizer/IF2 \
+                     method (expected if2, nl-sbplx, nl-bobyqa, or nl-lbfgs).",
+                    state.method
+                ));
+            }
+        };
+        let file = leaf.join(artifact);
+        if !file.is_file() {
+            return Err(format!(
+                "starts = {spelled}: {handle} holds no {artifact}; cannot rank source chains"
+            ));
+        }
+        // D3(a): structural validation only; record source convergence status
+        // purely for the informational startup note.
+        let source_convergence_summary = match super::gating::source_verdict(&leaf, &handle) {
+            Ok(None) => "passed its convergence gate (or not assessed)".to_string(),
+            Ok(Some(_)) => "did not pass its convergence gate (normal for a stage-1 scout)".to_string(),
+            Err(_) => "convergence status unavailable".to_string(),
+        };
+        let source_run_id = run.id().key().to_hex();
+        let root_fit_id = state
+            .root_fit_id
+            .clone()
+            .unwrap_or_else(|| source_run_id.clone());
+        let ancestry = state.effective_ancestry();
+        let dep = run
+            .dep(artifact)
+            .map_err(|e| format!("starts = {spelled}: {e}"))?;
+        return Ok(ResolvedStarts {
+            rule: rule.clone(),
+            source: Some(ResolvedSource {
+                file,
+                _copies: Some(files),
+                input: crate::fit_store::StartInput::Run { source: dep },
+                from_fit_meta: Some(FromFitSourceMeta {
+                    handle,
+                    root_fit_id,
+                    ancestry,
+                    source_method: state.method,
+                    source_convergence_summary,
+                }),
+            }),
+        });
+    }
     if matches!(rule, ChainStarts::Point(Point::FromMle { .. })) {
         let method = super::state::FitState::load_input(&leaf.to_string_lossy())
             .map(|s| s.method)
@@ -592,6 +807,7 @@ pub fn resolve_starts(
             file,
             _copies: Some(files),
             input: crate::fit_store::StartInput::Run { source: dep },
+            from_fit_meta: None,
         }),
     })
 }
@@ -647,6 +863,7 @@ fn is_drawn(cs: &ChainStart) -> bool {
         | InitSource::UnconstrainedDraw { .. }
         | InitSource::LhsCell { .. }
         | InitSource::PriorDraw { .. } => true,
+        InitSource::FitChain { jittered, .. } => jittered,
         InitSource::WrittenStart
         | InitSource::PosteriorRow { .. }
         | InitSource::TableRow { .. }
@@ -888,7 +1105,13 @@ fn draw_keyed_chain(
         }
         _ => unreachable!("draw_keyed_chain called only for keyed rules"),
     };
-    Ok(ChainStart { chain_id, values, source })
+    Ok(ChainStart {
+        chain_id,
+        origin: chain_id.to_string(),
+        parent_chain: None,
+        values,
+        source,
+    })
 }
 
 /// Draw one chain under a keyed rule at `filter_attempt`, applying
@@ -1136,6 +1359,9 @@ fn draw_keyed_chain_starts(
     Ok(DrawnStarts {
         starts: chain_starts,
         rule: rule.clone(),
+        ancestry: StartAncestry::of_rule(rule),
+        root_fit_id: None,
+        from_fit_info: None,
         rejected,
         refused: Vec::new(),
         skipped: Vec::new(),
@@ -1218,6 +1444,25 @@ fn draw_chain_starts_once(
             let source = source()?;
             draw_from_posterior(base_specs, &source.file, &source.text()?, chains.as_ref(), n_chains, seed)?
         }
+        ChainStarts::Spread(Spread::FromFit { top, jitter, distinct_origins, .. }) => {
+            let source = source()?;
+            let (starts, ancestry, root_fit_id, info) = draw_from_fit(
+                base_specs,
+                source,
+                *top,
+                jitter.map(|j| j.value()).unwrap_or(0.0),
+                *distinct_origins,
+                n_chains,
+                seed,
+                0,
+                0,
+            )?;
+            let mut out = DrawnStarts::fresh(starts, rule);
+            out.ancestry = ancestry;
+            out.root_fit_id = root_fit_id;
+            out.from_fit_info = Some(info);
+            return Ok(out);
+        }
         ChainStarts::Spread(Spread::FromTable { .. }) => {
             let source = source()?;
             draw_from_table(base_specs, &source.file, &source.text()?, n_chains)?
@@ -1261,6 +1506,8 @@ fn from_maps(
         .enumerate()
         .map(|(chain_id, values)| ChainStart {
             chain_id,
+            origin: chain_id.to_string(),
+            parent_chain: None,
             values,
             source: source(chain_id),
         })
@@ -1286,6 +1533,8 @@ fn draw_single(base_specs: &[EstimatedSpec], n_chains: usize) -> Result<Vec<Chai
     Ok((0..n_chains)
         .map(|chain_id| ChainStart {
             chain_id,
+            origin: "0".to_string(),
+            parent_chain: None,
             values: base.clone(),
             source: InitSource::WrittenStart,
         })
@@ -1506,6 +1755,8 @@ fn draw_from_table(
         }
         starts.push(ChainStart {
             chain_id,
+            origin: chain_id.to_string(),
+            parent_chain: None,
             values,
             source: InitSource::TableRow { row: chain_id, path: path.clone() },
         });
@@ -1578,6 +1829,8 @@ fn draw_from_posterior(
         }
         ChainStart {
             chain_id,
+            origin: chain_id.to_string(),
+            parent_chain: None,
             values,
             source: InitSource::PosteriorRow { row: row_idx, path: path.clone() },
         }
@@ -1742,10 +1995,376 @@ where
     Ok((0..n_chains)
         .map(|chain_id| ChainStart {
             chain_id,
+            origin: "0".to_string(),
+            parent_chain: None,
             values: point.clone(),
             source: make_source(path_buf.clone()),
         })
         .collect())
+}
+
+/// Perturb `theta` by Gaussian offset `eps` on the canonical unconstrained
+/// coordinate of [`sim::inference::types::Transform`], reusing `forward` and
+/// `inverse` directly (never duplicating transform math — including
+/// `LogInterval`, which is logit-on-log-scale). Clamps `z'` inside the finite
+/// interior so `inverse(z')` is strictly finite and strictly inside `(lo, hi)`.
+pub(crate) fn jitter_in_transform(
+    transform: sim::inference::types::Transform,
+    theta: f64,
+    eps: f64,
+) -> f64 {
+    use sim::inference::types::{Transform, EDGE_START_EPS};
+    let z_edge = (1.0 / EDGE_START_EPS - 1.0).ln();
+    let z = transform.forward(theta);
+    let z_next = match transform {
+        Transform::Identity => z + eps,
+        Transform::LowerBounded { .. } | Transform::UpperBounded { .. } => {
+            (z + eps).clamp(EDGE_START_EPS.ln(), 700.0)
+        }
+        Transform::Interval { .. } | Transform::LogInterval { .. } => {
+            (z + eps).clamp(-z_edge, z_edge)
+        }
+    };
+    transform.inverse(z_next)
+}
+
+/// Draw a standard normal variate from `rng` using Box–Muller on two uniform
+/// draws (clamping `u1` away from 0 so `ln(u1)` is always finite).
+fn std_normal_from_rng(rng: &mut StatefulRng) -> f64 {
+    let u1 = rng.uniform().max(f64::MIN_POSITIVE);
+    let u2 = rng.uniform();
+    (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
+}
+
+/// One candidate chain row parsed from a `from_fit` source TSV
+/// (`chain_evaluations.tsv` for IF2 or `chain_results.tsv` for `nl-*`).
+struct FitCandidateRow {
+    chain: usize,
+    origin: String,
+    loglik: f64,
+    se: Option<f64>,
+    params: HashMap<String, f64>,
+}
+
+/// `from_fit`: rank a stored optimizer or IF2 fit's chains by final finite
+/// log-likelihood, optionally deduplicate by distinct `origin`, keep the top
+/// `k = min(requested_top_or_all, eligible_after_dedup, n_chains)`, assign
+/// chains `0..k` as bit-exact copies, and jitter chains `k..n_chains` on each
+/// parameter's canonical [`Transform`] coordinate.
+#[allow(clippy::too_many_arguments)]
+fn draw_from_fit(
+    base_specs: &[EstimatedSpec],
+    source: &ResolvedSource,
+    requested_top: Option<usize>,
+    jitter_sd: f64,
+    distinct_origins: bool,
+    n_chains: usize,
+    seed: u64,
+    filter_attempt: usize,
+    check_attempt: usize,
+) -> Result<(Vec<ChainStart>, StartAncestry, Option<String>, FromFitSelectionInfo), InitError> {
+    let path = source.file.clone();
+    let text = source.text()?;
+    let (header, rows) = parse_tsv(&path, &text)?;
+    if rows.is_empty() {
+        return Err(InitError::SchemaMismatch {
+            path: path.clone(),
+            expected: "chain results/evaluations TSV with at least one row",
+            msg: "file has a header but no data rows".into(),
+        });
+    }
+
+    let col_idx = |name: &str| -> Option<usize> { header.iter().position(|h| h == name) };
+    let chain_col = col_idx("chain").ok_or_else(|| InitError::SchemaMismatch {
+        path: path.clone(),
+        expected: "chain results/evaluations TSV with a `chain` column",
+        msg: format!("missing `chain` column in header [{}]", header.join(", ")),
+    })?;
+    let loglik_col = col_idx("loglik").ok_or_else(|| InitError::SchemaMismatch {
+        path: path.clone(),
+        expected: "chain results/evaluations TSV with a `loglik` column",
+        msg: format!("missing `loglik` column in header [{}]", header.join(", ")),
+    })?;
+    let origin_col = col_idx("origin");
+    let se_col = col_idx("se");
+
+    let meta = source.from_fit_meta.as_ref();
+    let ancestry = meta.map(|m| m.ancestry).unwrap_or(StartAncestry::Independent);
+    let root_fit_id = meta.map(|m| m.root_fit_id.clone());
+
+    // Match each target estimated parameter against header columns; parameters
+    // absent from the source require an explicit written `start = X`
+    // (aligned with d_yli7o3csm5).
+    let mut param_cols: Vec<(&EstimatedSpec, Option<usize>)> = Vec::with_capacity(base_specs.len());
+    let mut missing_written = Vec::new();
+    for spec in base_specs {
+        let idx = col_idx(&spec.name);
+        if idx.is_none() && spec.written_start.is_none() {
+            missing_written.push(spec.name.clone());
+        }
+        param_cols.push((spec, idx));
+    }
+    if !missing_written.is_empty() {
+        return Err(InitError::MissingWrittenStart {
+            rule: format!("from_fit ({})", path.display()),
+            params: missing_written,
+        });
+    }
+
+    let total_rows = rows.len();
+    let mut dropped_non_finite = 0usize;
+    let mut eligible: Vec<FitCandidateRow> = Vec::with_capacity(total_rows);
+    for (row_idx, row) in rows.iter().enumerate() {
+        let chain_raw = row.get(chain_col).map(String::as_str).unwrap_or("").trim();
+        let chain: usize = chain_raw.parse().map_err(|_| InitError::SchemaMismatch {
+            path: path.clone(),
+            expected: "chain results/evaluations TSV with integer `chain` ids",
+            msg: format!("row {row_idx}: invalid `chain` id `{chain_raw}`"),
+        })?;
+        let ll_raw = row.get(loglik_col).map(String::as_str).unwrap_or("").trim();
+        let loglik: f64 = ll_raw.parse().unwrap_or(f64::NAN);
+        if !loglik.is_finite() {
+            dropped_non_finite += 1;
+            continue;
+        }
+        let se = se_col.and_then(|c| row.get(c)).and_then(|s| s.trim().parse::<f64>().ok());
+        let origin = if ancestry == StartAncestry::PointShared {
+            "0".to_string()
+        } else {
+            origin_col
+                .and_then(|c| row.get(c))
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| chain.to_string())
+        };
+        let mut params = HashMap::with_capacity(base_specs.len());
+        let mut row_finite = true;
+        for &(spec, idx) in &param_cols {
+            let val = match idx {
+                Some(c) => {
+                    let raw = row.get(c).map(String::as_str).unwrap_or("").trim();
+                    match raw.parse::<f64>() {
+                        Ok(v) if v.is_finite() => v,
+                        _ => {
+                            row_finite = false;
+                            break;
+                        }
+                    }
+                }
+                None => spec.written_start.expect("checked above"),
+            };
+            params.insert(spec.name.clone(), val);
+        }
+        if !row_finite {
+            dropped_non_finite += 1;
+            continue;
+        }
+        eligible.push(FitCandidateRow { chain, origin, loglik, se, params });
+    }
+
+    if eligible.is_empty() {
+        return Err(InitError::SchemaMismatch {
+            path: path.clone(),
+            expected: "chain results/evaluations TSV with at least one finite chain",
+            msg: format!(
+                "source has {total_rows} row(s), but 0 have a finite log-likelihood and finite \
+                 estimated parameters ({dropped_non_finite} dropped)"
+            ),
+        });
+    }
+
+    // Rank by loglik descending, breaking exact ties by source chain id ascending.
+    eligible.sort_by(|a, b| b.loglik.total_cmp(&a.loglik).then_with(|| a.chain.cmp(&b.chain)));
+    let eligible_before_dedup = eligible.len();
+
+    // Revision #1: optional `distinct_origins = true` retains the single best
+    // eligible endpoint per origin before applying `top`.
+    let ranked: Vec<FitCandidateRow> = if distinct_origins {
+        let mut seen = HashSet::new();
+        eligible
+            .into_iter()
+            .filter(|r| seen.insert(r.origin.clone()))
+            .collect()
+    } else {
+        eligible
+    };
+    let eligible_after_dedup = ranked.len();
+
+    // Revision #4: effective k = min(requested_top_or_all, eligible_after_dedup, n_chains).
+    let effective_k = requested_top
+        .unwrap_or(eligible_after_dedup)
+        .min(eligible_after_dedup)
+        .min(n_chains);
+    let selected = &ranked[..effective_k];
+
+    // Revision #3: strict bounds validation on every selected parent (never
+    // silently clip exact copies or incompatible parents).
+    for slot in selected {
+        for spec in base_specs {
+            let val = slot.params[&spec.name];
+            let (lo, hi) = spec.bounds();
+            if !val.is_finite() || val < lo || val > hi {
+                return Err(InitError::IncompatibleBounds {
+                    param: spec.name.clone(),
+                    source_chain: slot.chain,
+                    value: val,
+                    lo,
+                    hi,
+                });
+            }
+        }
+    }
+
+    let mut starts = Vec::with_capacity(n_chains);
+    let mut n_exact = 0usize;
+    let mut n_jittered = 0usize;
+    for chain_id in 0..n_chains {
+        let slot = &selected[chain_id % effective_k];
+        let jittered = chain_id >= effective_k && jitter_sd > 0.0;
+        let mut values = HashMap::with_capacity(base_specs.len());
+        if jittered {
+            n_jittered += 1;
+            for spec in base_specs {
+                let parent_val = slot.params[&spec.name];
+                let mut rng = super::init::start_rng(
+                    "from_fit_jitter",
+                    seed,
+                    &spec.name,
+                    chain_id,
+                    filter_attempt,
+                    check_attempt,
+                    0,
+                );
+                let eps = jitter_sd * std_normal_from_rng(&mut rng);
+                let val = jitter_in_transform(spec.transform, parent_val, eps);
+                values.insert(spec.name.clone(), val);
+            }
+        } else {
+            n_exact += 1;
+            for spec in base_specs {
+                values.insert(spec.name.clone(), slot.params[&spec.name]);
+            }
+        }
+        let origin = if ancestry == StartAncestry::PointShared {
+            "0".to_string()
+        } else {
+            slot.origin.clone()
+        };
+        starts.push(ChainStart {
+            chain_id,
+            origin: origin.clone(),
+            parent_chain: Some(slot.chain),
+            values,
+            source: InitSource::FitChain {
+                source_chain: slot.chain,
+                origin,
+                jittered,
+                path: path.clone(),
+            },
+        });
+    }
+
+    let selected_logliks: Vec<f64> = selected.iter().map(|s| s.loglik).collect();
+    let selected_ses: Vec<f64> = if selected.iter().all(|s| s.se.is_some()) {
+        selected.iter().filter_map(|s| s.se).collect()
+    } else {
+        Vec::new()
+    };
+
+    let info = FromFitSelectionInfo {
+        handle: meta.map(|m| m.handle.clone()).unwrap_or_else(|| path.display().to_string()),
+        source_method: meta.map(|m| m.source_method.clone()).unwrap_or_default(),
+        source_convergence_summary: meta
+            .map(|m| m.source_convergence_summary.clone())
+            .unwrap_or_default(),
+        total_rows,
+        dropped_non_finite,
+        eligible_before_dedup,
+        eligible_after_dedup,
+        distinct_origins,
+        requested_top,
+        effective_k,
+        n_chains,
+        n_exact,
+        n_jittered,
+        jitter_sd,
+        selected_logliks,
+        selected_ses,
+    };
+
+    Ok((starts, ancestry, root_fit_id, info))
+}
+
+/// Concise startup notes for a `from_fit` run: source convergence status
+/// (D3(a)), candidate counts and effective `k` (Revisions #1 & #4), and IF2
+/// selected likelihood/SE selection-bias note (Revision #7).
+pub fn from_fit_selection_notes(drawn: &DrawnStarts) -> Vec<String> {
+    let Some(info) = &drawn.from_fit_info else {
+        return Vec::new();
+    };
+    let mut notes = Vec::new();
+    let method_tag = if info.source_method.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", info.source_method)
+    };
+    let mut line = format!(
+        "from_fit {}{}: {} finite chain(s) ranked ({} total, {} non-finite dropped)",
+        info.handle, method_tag, info.eligible_before_dedup, info.total_rows, info.dropped_non_finite,
+    );
+    if info.distinct_origins {
+        line.push_str(&format!(
+            ", deduplicated to {} distinct origin(s)",
+            info.eligible_after_dedup,
+        ));
+    }
+    line.push_str(&format!(
+        "; selected top {} of {} for {} chain(s) ({} exact, {} jittered)",
+        info.effective_k, info.eligible_after_dedup, info.n_chains, info.n_exact, info.n_jittered,
+    ));
+    if !info.source_convergence_summary.is_empty() {
+        line.push_str(&format!(" — source {}.", info.source_convergence_summary));
+    } else {
+        line.push('.');
+    }
+    notes.push(line);
+
+    if let Some(req_top) = info.requested_top {
+        if req_top > info.n_chains {
+            notes.push(format!(
+                "from_fit: requested top={req_top} exceeds chains={}, so effective k={} \
+                 (n_chains <= top produces exact copies with no jittered offspring).",
+                info.n_chains, info.effective_k,
+            ));
+        } else if info.jitter_sd > 0.0 && info.n_jittered == 0 {
+            notes.push(format!(
+                "from_fit: jitter={} was set, but chains={} <= effective k={}, so all \
+                 chains are exact copies with no jittered offspring.",
+                info.jitter_sd, info.n_chains, info.effective_k,
+            ));
+        }
+    }
+
+    if !info.selected_ses.is_empty() && !info.selected_logliks.is_empty() {
+        let ll_max = info.selected_logliks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let ll_min = info.selected_logliks.iter().copied().fold(f64::INFINITY, f64::min);
+        let se_max = info.selected_ses.iter().copied().fold(0.0_f64, f64::max);
+        notes.push(format!(
+            "from_fit IF2 source: selected loglik in [{ll_min:.2}, {ll_max:.2}] (max clean-eval SE = {se_max:.2} nats); \
+             ranking noisy Monte Carlo likelihoods can introduce upward selection bias."
+        ));
+    }
+
+    if drawn.ancestry == StartAncestry::PointShared {
+        notes.push(
+            "from_fit: source fit has shared point-start ancestry; inherited chains keep origin 0 \
+             and cannot establish independent multi-start agreement."
+                .to_string(),
+        );
+    }
+
+    notes
 }
 
 /// Which `[estimate.<p>] start` entries are unused by `starts`:
@@ -1770,6 +2389,13 @@ pub fn unused_written_starts(
     }
     match &starts.rule {
         ChainStarts::Point(Point::Declared) => Vec::new(),
+        ChainStarts::Spread(Spread::FromFit { .. }) => {
+            let Some(src) = &starts.source else { return Vec::new(); };
+            let Ok(text) = src.text() else { return Vec::new(); };
+            let Ok((header, _)) = parse_tsv(&src.file, &text) else { return Vec::new(); };
+            let present: HashSet<&str> = header.iter().map(String::as_str).collect();
+            written.into_iter().filter(|n| present.contains(n.as_str())).collect()
+        }
         ChainStarts::Spread(_) => written,
         ChainStarts::Point(Point::FromMle { .. }) => {
             let Some(src) = &starts.source else { return Vec::new(); };
@@ -1837,7 +2463,9 @@ pub fn unused_start_boxes_and_scales(
             }
         }
         ChainStarts::Point(Point::Declared | Point::FromMle { .. } | Point::FromParams { .. })
-        | ChainStarts::Spread(Spread::FromTable { .. } | Spread::FromPosterior { .. }) => {
+        | ChainStarts::Spread(
+            Spread::FromTable { .. } | Spread::FromPosterior { .. } | Spread::FromFit { .. },
+        ) => {
             for (name, spec) in estimate {
                 if spec.starts.is_none() && spec.start_scale.is_none() {
                     continue;
@@ -1962,6 +2590,11 @@ pub struct ChainStartRecord {
     /// The `source` column: the rule's tag, with `:chain-<id>` appended only
     /// when that chain got a point of its own.
     pub source: String,
+    /// Plain zero-based integer stage-1 origin id (`"0"`, `"1"`, …).
+    pub origin: String,
+    /// Immediate parent chain id in the source fit for `from_fit` runs; `None`
+    /// (empty TSV cell) for non-`from_fit` runs.
+    pub parent_chain: Option<usize>,
     /// Values in `base_specs` order.
     pub values: Vec<f64>,
     /// The ESS the filter reached before refusing, when it measured one.
@@ -1983,6 +2616,8 @@ impl DrawnStarts {
                     attempt: r.attempt,
                     status: "rejected",
                     source: source_label(&self.rule, ChainIndex(chain_id)),
+                    origin: cs.origin.clone(),
+                    parent_chain: cs.parent_chain,
                     values: base_specs
                         .iter()
                         .map(|s| r.values.get(&s.name).copied().unwrap_or(f64::NAN))
@@ -2003,6 +2638,8 @@ impl DrawnStarts {
                 attempt: self.attempts_before(chain_id),
                 status,
                 source: source_label(&self.rule, ChainIndex(chain_id)),
+                origin: cs.origin.clone(),
+                parent_chain: cs.parent_chain,
                 values: base_specs
                     .iter()
                     .map(|s| cs.values.get(&s.name).copied().unwrap_or(f64::NAN))
@@ -2049,11 +2686,32 @@ pub fn source_label(rule: &ChainStarts, chain: ChainIndex) -> String {
 /// the `chain_N/` directories, the stderr refusals and `diagnostics.json` all
 /// use — so a refusal naming "chain 4" leads to the row describing chain 4's
 /// start with no arithmetic.
+#[cfg(test)]
 pub fn write_chain_starts_tsv(
     files: &dyn crate::fit::output::RunWriter,
     base: &[EstimatedSpec],
     rule: &ChainStarts,
     records: &[ChainStartRecord],
+) -> Result<(), String> {
+    write_chain_starts_tsv_with_provenance(
+        files,
+        base,
+        rule,
+        records,
+        StartAncestry::of_rule(rule),
+        None,
+    )
+}
+
+/// Write `chain_starts.tsv` including explicit `ancestry` and inherited
+/// `root_fit_id` provenance in the comment header.
+pub fn write_chain_starts_tsv_with_provenance(
+    files: &dyn crate::fit::output::RunWriter,
+    base: &[EstimatedSpec],
+    rule: &ChainStarts,
+    records: &[ChainStartRecord],
+    ancestry: StartAncestry,
+    root_fit_id: Option<&str>,
 ) -> Result<(), String> {
     use std::io::Write as _;
     let mut f: Vec<u8> = Vec::new();
@@ -2063,6 +2721,10 @@ pub fn write_chain_starts_tsv(
         // Comment header — stable, machine-parseable.
         writeln!(f, "# camdl chain_starts; starts={}; chains={}; kind={}; retried={}",
             rule.spelled(), n_chains, rule.kind().as_str(), n_retried)?;
+        match root_fit_id {
+            Some(root) => writeln!(f, "# ancestry={}; root_fit={root}", ancestry.as_str())?,
+            None => writeln!(f, "# ancestry={}", ancestry.as_str())?,
+        }
         // What the numbers are, for a reader holding only this file.
         writeln!(f, "# each chain's starting point, captured before the \
             sampler ran; an IF2 run")?;
@@ -2086,7 +2748,7 @@ pub fn write_chain_starts_tsv(
         // Header row.
         let mut cols = vec![
             "chain_id".to_string(), "attempt".to_string(), "status".to_string(),
-            "source".to_string(),
+            "source".to_string(), "origin".to_string(), "parent_chain".to_string(),
         ];
         for spec in base { cols.push(spec.name.clone()); }
         cols.push("ess".to_string());
@@ -2094,8 +2756,12 @@ pub fn write_chain_starts_tsv(
         writeln!(f, "{}", cols.join("\t"))?;
         for rec in records {
             let mut fields = vec![
-                rec.chain_id.to_string(), rec.attempt.to_string(),
-                rec.status.to_string(), rec.source.clone(),
+                rec.chain_id.to_string(),
+                rec.attempt.to_string(),
+                rec.status.to_string(),
+                rec.source.clone(),
+                rec.origin.clone(),
+                rec.parent_chain.map(|p| p.to_string()).unwrap_or_default(),
             ];
             for v in &rec.values {
                 fields.push(format_float_for_tsv(*v));
@@ -2499,6 +3165,8 @@ mod tests {
             .unwrap();
         let redrawn = ChainStart {
             chain_id: 1,
+            origin: "1".to_string(),
+            parent_chain: None,
             values: HashMap::from([("beta".to_string(), 0.42)]),
             source: InitSource::LhsCell { row: 1 },
         };
@@ -2529,9 +3197,9 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("chain_starts.tsv")).unwrap();
         assert!(text.starts_with("# camdl chain_starts; starts=lhs; chains=2; kind=spread; retried=1\n"), "{text}");
         let header = text.lines().find(|l| !l.starts_with('#')).unwrap();
-        assert_eq!(header, "chain_id\tattempt\tstatus\tsource\tbeta\tess\treason");
-        assert!(text.contains("1\t0\trejected\tlhs:chain-1\t0.99\t1.020\tEssCollapsed at obs_window=3"), "{text}");
-        assert!(text.contains("1\t1\taccepted\tlhs:chain-1\t0.42\t\t\n"), "{text}");
+        assert_eq!(header, "chain_id\tattempt\tstatus\tsource\torigin\tparent_chain\tbeta\tess\treason");
+        assert!(text.contains("1\t0\trejected\tlhs:chain-1\t1\t\t0.99\t1.020\tEssCollapsed at obs_window=3"), "{text}");
+        assert!(text.contains("1\t1\taccepted\tlhs:chain-1\t1\t\t0.42\t\t\n"), "{text}");
         std::fs::remove_dir_all(&dir).ok();
 
         // A chain whose last attempt failed too is `refused`, preserving any
@@ -3922,7 +4590,10 @@ simulate {
         });
         let accepted = |chain_id: ChainIndex| ChainStartRecord {
             chain_id, attempt: 0, status: "accepted",
-            source: source_label(&rule, chain_id), values: vec![0.25],
+            source: source_label(&rule, chain_id),
+            origin: "0".to_string(),
+            parent_chain: None,
+            values: vec![0.25],
             ess: None, reason: String::new(),
         };
         let records = vec![accepted(ChainIndex(0)), accepted(ChainIndex(1))];
@@ -3933,9 +4604,9 @@ simulate {
         assert!(header.contains("kind=point"), "{header}");
         let body: Vec<&str> = txt.lines().filter(|l| !l.starts_with('#')).collect();
         assert!(header.ends_with("retried=0"), "{header}");
-        assert_eq!(body[0], "chain_id\tattempt\tstatus\tsource\tbeta\tess\treason");
-        assert_eq!(body[1], "0\t0\taccepted\tfrom_mle\t0.25\t\t");
-        assert_eq!(body[2], "1\t0\taccepted\tfrom_mle\t0.25\t\t");
+        assert_eq!(body[0], "chain_id\tattempt\tstatus\tsource\torigin\tparent_chain\tbeta\tess\treason");
+        assert_eq!(body[1], "0\t0\taccepted\tfrom_mle\t0\t\t0.25\t\t");
+        assert_eq!(body[2], "1\t0\taccepted\tfrom_mle\t0\t\t0.25\t\t");
     }
 
     /// gh#781: the file's `chain_id` is the number the reader already has —
@@ -3961,6 +4632,8 @@ simulate {
         let records: Vec<ChainStartRecord> = ChainIndex::all(3).map(|chain_id| ChainStartRecord {
             chain_id, attempt: 0, status: "accepted",
             source: source_label(&rule, chain_id),
+            origin: chain_id.0.to_string(),
+            parent_chain: None,
             values: vec![0.1 * (chain_id.0 as f64 + 1.0)],
             ess: None, reason: String::new(),
         }).collect();
@@ -4057,5 +4730,214 @@ simulate {
         let err = draw(&resolved, &rs, 1, 1).unwrap_err().to_string();
         assert!(err.contains("finite number"), "{err}");
         std::fs::remove_file(&nan).ok();
+    }
+
+    /// Revision #5: `jitter_in_transform` reuses canonical `Transform::forward`
+    /// and `Transform::inverse` across every variant (especially `LogInterval`,
+    /// which is logit-on-log-scale) and keeps jittered offspring strictly inside
+    /// bounds even when the parent sits directly on a finite bound.
+    #[test]
+    fn from_fit_jitter_reuses_canonical_transforms_and_stays_in_bounds() {
+        use sim::inference::types::Transform;
+        let cases: &[(Transform, f64, f64)] = &[
+            (Transform::Identity, -3.5, 0.25),
+            (Transform::LowerBounded { lo: 0.0 }, 0.0, -5.0),
+            (Transform::LowerBounded { lo: 2.0 }, 2.5, 0.3),
+            (Transform::UpperBounded { hi: 10.0 }, 10.0, 4.0),
+            (Transform::Interval { lo: 0.0, hi: 1.0 }, 0.0, -2.0),
+            (Transform::Interval { lo: 0.0, hi: 1.0 }, 1.0, 2.0),
+            (Transform::Interval { lo: 0.0, hi: 1.0 }, 0.3, 0.15),
+            (Transform::LogInterval { lo: 0.05, hi: 5.0 }, 0.05, -2.0),
+            (Transform::LogInterval { lo: 0.05, hi: 5.0 }, 5.0, 2.0),
+            (Transform::LogInterval { lo: 0.05, hi: 5.0 }, 0.4, 0.2),
+        ];
+        for &(tr, theta, eps) in cases {
+            let moved = jitter_in_transform(tr, theta, eps);
+            assert!(moved.is_finite(), "{tr:?} at {theta} + {eps} gave {moved}");
+            let (lo, hi) = tr.bounds();
+            if lo.is_finite() {
+                assert!(moved > lo, "{tr:?}: {moved} must be strictly > {lo}");
+            }
+            if hi.is_finite() {
+                assert!(moved < hi, "{tr:?}: {moved} must be strictly < {hi}");
+            }
+            // Interior points must match `tr.inverse(tr.forward(theta) + eps)` exactly.
+            if !tr.on_an_end(theta) && eps.abs() < 1.0 {
+                let want = tr.inverse(tr.forward(theta) + eps);
+                assert_eq!(moved.to_bits(), want.to_bits(), "{tr:?} must match canonical forward/inverse");
+            }
+        }
+    }
+
+    fn from_fit_source(path: PathBuf, ancestry: StartAncestry, root_fit_id: &str) -> ResolvedSource {
+        let bytes = std::fs::read(&path).unwrap();
+        let content = store::Hashed::new(
+            <crate::camdl_store::Table as store::Content>::from_bytes(&bytes).unwrap(),
+        );
+        ResolvedSource {
+            file: path,
+            _copies: None,
+            input: crate::fit_store::StartInput::File {
+                file: crate::fit_store::InputFile { ext: "tsv".into(), content },
+            },
+            from_fit_meta: Some(FromFitSourceMeta {
+                handle: "@scout".into(),
+                root_fit_id: root_fit_id.into(),
+                ancestry,
+                source_method: "if2".into(),
+                source_convergence_summary: "did not pass its convergence gate".into(),
+            }),
+        }
+    }
+
+    /// Covers ranking (drop non-finite, deterministic chain-id tie-break),
+    /// `distinct_origins`, `top > n_chains`, strict bounds refusal on exact
+    /// copies, point-start ancestry propagation, and legacy v2 TSV (no `origin`
+    /// column) fallback.
+    #[test]
+    fn from_fit_ranking_distinct_origins_bounds_refusal_and_legacy_v2() {
+        let resolved = mk_resolved(
+            vec![
+                mk_param("beta", 0.3, None, Some((0.05, 1.5))),
+                mk_param("gamma", 0.1, None, Some((0.05, 0.5))),
+            ],
+            &["beta", "gamma"],
+        );
+        // 4 finite rows + 1 -inf row; chains 2 and 0 share origin "0" at top,
+        // chain 3 has origin "2", chain 1 ties chain 3 in loglik with lower chain id.
+        let tsv = write_tmp(
+            "from_fit_ranked",
+            "# 0.1.0+test\n\
+             chain\torigin\tparent_chain\tloglik\tse\tbeta\tgamma\n\
+             0\t0\t\t-100.5\t0.4\t0.25\t0.15\n\
+             1\t1\t\t-102.0\t0.5\t0.35\t0.20\n\
+             2\t0\t\t-100.0\t0.3\t0.20\t0.12\n\
+             3\t2\t\t-102.0\t0.6\t0.40\t0.22\n\
+             4\t3\t\t-inf\t0.0\t0.50\t0.25\n",
+        );
+
+        // 1. Default (`distinct_origins = false`, `top = 2`, `jitter = 0.05`, 4 chains):
+        // top 2 are chain 2 (ll=-100.0, origin="0") and chain 0 (ll=-100.5, origin="0").
+        let rule = ChainStarts::Spread(Spread::FromFit {
+            source: super::super::starts::Handle("@scout".into()),
+            top: Some(2),
+            jitter: Some(super::super::starts::NonNegFinite::new(0.05).unwrap()),
+            distinct_origins: false,
+        });
+        let rs = ResolvedStarts {
+            rule: rule.clone(),
+            source: Some(from_fit_source(tsv.clone(), StartAncestry::Independent, "aabbccddeeff")),
+        };
+        let drawn = draw(&resolved, &rs, 4, 7).unwrap();
+        assert_eq!(drawn.ancestry, StartAncestry::Independent);
+        assert_eq!(drawn.root_fit_id.as_deref(), Some("aabbccddeeff"));
+        // Exact copies (chains 0, 1) are bit-equal to chains 2 and 0 of source.
+        assert_eq!(drawn.starts[0].parent_chain, Some(2));
+        assert_eq!(drawn.starts[0].origin, "0");
+        assert_eq!(drawn.starts[0].values["beta"].to_bits(), 0.20_f64.to_bits());
+        assert_eq!(drawn.starts[0].values["gamma"].to_bits(), 0.12_f64.to_bits());
+        assert_eq!(drawn.starts[1].parent_chain, Some(0));
+        assert_eq!(drawn.starts[1].origin, "0");
+        assert_eq!(drawn.starts[1].values["beta"].to_bits(), 0.25_f64.to_bits());
+        // Jittered offspring (chains 2, 3) inherit parents (2, 0) and origins ("0", "0"),
+        // differ from exact copies, and stay strictly inside bounds.
+        assert_eq!(drawn.starts[2].parent_chain, Some(2));
+        assert_eq!(drawn.starts[3].parent_chain, Some(0));
+        assert_ne!(drawn.starts[2].values["beta"].to_bits(), 0.20_f64.to_bits());
+        for i in 2..4 {
+            let b = drawn.starts[i].values["beta"];
+            let g = drawn.starts[i].values["gamma"];
+            assert!(b > 0.05 && b < 1.5, "beta OOB: {b}");
+            assert!(g > 0.05 && g < 0.5, "gamma OOB: {g}");
+        }
+        let info = drawn.from_fit_info.as_ref().unwrap();
+        assert_eq!(info.selected_logliks, vec![-100.0, -100.5]);
+        assert_eq!(info.selected_ses, vec![0.3, 0.4]);
+
+        // 2. `distinct_origins = true`, `top = 2`: drops chain 0 (duplicate origin "0"),
+        // keeps chain 2 (origin "0", ll=-100.0) and chain 1 (origin "1", ll=-102.0,
+        // beats tied chain 3 by chain id ascending).
+        let rule_dist = ChainStarts::Spread(Spread::FromFit {
+            source: super::super::starts::Handle("@scout".into()),
+            top: Some(2),
+            jitter: Some(super::super::starts::NonNegFinite::new(0.05).unwrap()),
+            distinct_origins: true,
+        });
+        let rs_dist = ResolvedStarts {
+            rule: rule_dist,
+            source: Some(from_fit_source(tsv.clone(), StartAncestry::Independent, "aabbccddeeff")),
+        };
+        let d_dist = draw(&resolved, &rs_dist, 4, 7).unwrap();
+        assert_eq!(d_dist.starts[0].parent_chain, Some(2));
+        assert_eq!(d_dist.starts[0].origin, "0");
+        assert_eq!(d_dist.starts[1].parent_chain, Some(1));
+        assert_eq!(d_dist.starts[1].origin, "1");
+        assert_eq!(d_dist.starts[2].origin, "0");
+        assert_eq!(d_dist.starts[3].origin, "1");
+
+        // 3. `top > n_chains` (top = 8, n_chains = 2, jitter = 0.05): effective k = 2,
+        // both chains are exact copies (0 jittered offspring).
+        let rule_big_top = ChainStarts::Spread(Spread::FromFit {
+            source: super::super::starts::Handle("@scout".into()),
+            top: Some(8),
+            jitter: Some(super::super::starts::NonNegFinite::new(0.05).unwrap()),
+            distinct_origins: false,
+        });
+        let rs_big = ResolvedStarts {
+            rule: rule_big_top,
+            source: Some(from_fit_source(tsv.clone(), StartAncestry::Independent, "aabbccddeeff")),
+        };
+        let d_big = draw(&resolved, &rs_big, 2, 7).unwrap();
+        let big_info = d_big.from_fit_info.as_ref().unwrap();
+        assert_eq!(big_info.effective_k, 2);
+        assert_eq!(big_info.n_exact, 2);
+        assert_eq!(big_info.n_jittered, 0);
+        assert_eq!(d_big.starts[0].values["beta"].to_bits(), 0.20_f64.to_bits());
+        assert_eq!(d_big.starts[1].values["beta"].to_bits(), 0.25_f64.to_bits());
+        let notes = from_fit_selection_notes(&d_big).join("\n");
+        assert!(notes.contains("no jittered offspring"), "{notes}");
+
+        // 4. Strict bounds refusal when target bounds exclude inherited endpoint.
+        let narrow = mk_resolved(
+            vec![
+                mk_param("beta", 0.5, None, Some((0.30, 1.5))),
+                mk_param("gamma", 0.2, None, Some((0.05, 0.5))),
+            ],
+            &["beta", "gamma"],
+        );
+        let err = draw(&narrow, &rs, 4, 7).unwrap_err().to_string();
+        assert!(
+            err.contains("beta") && err.contains("chain 2") && err.contains("0.2") && err.contains("[0.3, 1.5]"),
+            "expected IncompatibleBounds naming param/chain/value/bounds, got: {err}"
+        );
+
+        // 5. Point-start ancestry forces origin "0" for every inherited chain.
+        let rs_point = ResolvedStarts {
+            rule: rule.clone(),
+            source: Some(from_fit_source(tsv.clone(), StartAncestry::PointShared, "aabbccddeeff")),
+        };
+        let d_point = draw(&resolved, &rs_point, 4, 7).unwrap();
+        assert_eq!(d_point.ancestry, StartAncestry::PointShared);
+        assert!(d_point.starts.iter().all(|s| s.origin == "0"));
+
+        // 6. Legacy v2 TSV (no `origin` / `parent_chain` columns) synthesizes origins from `chain`.
+        let legacy = write_tmp(
+            "from_fit_legacy_v2",
+            "chain\tloglik\tstatus\tn_evals\tbeta\tgamma\n\
+             0\t-110.0\tconverged\t50\t0.20\t0.15\n\
+             3\t-101.0\tconverged\t50\t0.30\t0.18\n",
+        );
+        let rs_legacy = ResolvedStarts {
+            rule,
+            source: Some(from_fit_source(legacy.clone(), StartAncestry::Independent, "112233445566")),
+        };
+        let d_legacy = draw(&resolved, &rs_legacy, 3, 7).unwrap();
+        assert_eq!(d_legacy.starts[0].origin, "3");
+        assert_eq!(d_legacy.starts[0].parent_chain, Some(3));
+        assert_eq!(d_legacy.starts[1].origin, "0");
+        assert_eq!(d_legacy.starts[1].parent_chain, Some(0));
+
+        std::fs::remove_file(&tsv).ok();
+        std::fs::remove_file(&legacy).ok();
     }
 }

@@ -110,7 +110,12 @@ fn parse_chain_starts_initial_post_check(path: &Path) -> BTreeMap<usize, BTreeMa
     let status_i = cols.iter().position(|c| c == "status").unwrap();
     let reason_i = cols.iter().position(|c| c == "reason").unwrap();
     let ess_i = cols.iter().position(|c| c == "ess").unwrap();
-    let param_start = cols.iter().position(|c| c == "source").unwrap() + 1;
+    let param_start = cols
+        .iter()
+        .position(|c| c == "parent_chain")
+        .or_else(|| cols.iter().position(|c| c == "source"))
+        .unwrap()
+        + 1;
     let param_end = ess_i;
 
     let mut out: BTreeMap<usize, BTreeMap<String, f64>> = BTreeMap::new();

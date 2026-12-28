@@ -151,6 +151,38 @@ pub struct FitState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain_starts_kind: Option<crate::fit::starts::ChainStartsKind>,
 
+    /// Zero-based stage-1 origin id for each chain (`"0"`, `"1"`, …), aligned
+    /// with `chain_eval_ids` for IF2 and with `0..n_chains` for `nl-*`. Empty
+    /// on legacy artifacts written before origin tracking.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain_origins: Vec<String>,
+
+    /// Immediate parent chain id in the source fit for each chain of a
+    /// `from_fit` run (`""` when not inherited), aligned with `chain_origins`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain_parent_chains: Vec<String>,
+
+    /// Run id hex of the root stage-1 fit whose starts these chains descend
+    /// from (`None` for stage-1 runs; propagated unchanged across chained
+    /// `from_fit` stages so downstream analyses can qualify `(root_fit_id, origin)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_fit_id: Option<String>,
+
+    /// Start-independence ancestry (`independent`, `point_shared`,
+    /// `unknown_external`), propagated through `from_fit` so a point-start or
+    /// external-table fit cannot launder its ancestry into independent starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_ancestry: Option<crate::fit::starts::StartAncestry>,
+
+    /// For a `from_fit` run starting from an IF2 source, the selected source
+    /// candidates' clean-eval log-likelihoods and standard errors (parallel,
+    /// in ranked top-k order). Retained for provenance and selection-bias
+    /// inspection; empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from_fit_source_logliks: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from_fit_source_ses: Vec<f64>,
+
     /// Post-fit Richardson dt-convergence check at θ̂.
     /// `None` on methods where `dt_check.enabled = false`. `Some(_)` carries the full
     /// ladder + verdict + notes; `camdl fit summary` reads this and
@@ -214,12 +246,20 @@ pub struct OptimizerConvergence {
     /// `max − min` log-likelihood across converged chains, nats.
     pub delta_loglik: f64,
     pub decibans_failed: bool,
+    /// True when independent multi-start agreement is not assessable because
+    /// all chains descend from a single origin or a point-start ancestry.
+    #[serde(default)]
+    pub single_origin_or_point: bool,
 }
 
 impl OptimizerConvergence {
-    /// Every chain converged, and both legs pass.
+    /// Every chain converged, independent multi-start agreement is assessable,
+    /// and both legs pass.
     pub fn passes(&self) -> bool {
-        self.all_chains_converged() && !self.chain_agreement_failed && !self.decibans_failed
+        self.all_chains_converged()
+            && !self.single_origin_or_point
+            && !self.chain_agreement_failed
+            && !self.decibans_failed
     }
 
     /// No chain ran out of evaluations or failed.
@@ -232,8 +272,9 @@ impl OptimizerConvergence {
         if !self.all_chains_converged() {
             return "fail_status";
         }
-        // One converged chain: neither leg had two chains to compare.
-        if self.n_converged < 2 {
+        // One converged chain, or all chains from one origin / point start:
+        // independent multi-start agreement is not assessable.
+        if self.n_converged < 2 || self.single_origin_or_point {
             return "not_assessed";
         }
         match (self.chain_agreement_failed, self.decibans_failed) {
@@ -242,6 +283,105 @@ impl OptimizerConvergence {
             (false, true) => "fail_db",
             (true, true) => "fail_both",
         }
+    }
+}
+
+/// Origin-level and chain-level repeated-discovery summary for a multi-chain
+/// optimizer or IF2 fit (D4(a)).
+///
+/// Groups finite chains by their stage-1 `origin`, taking each origin's best
+/// finite endpoint (`max(loglik)`), and counts how many distinct origins and
+/// how many chains fall within `tol_nats` of the best finite log-likelihood.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OriginAgreementSummary {
+    pub best_loglik: f64,
+    pub tol_nats: f64,
+    pub finite_chains: usize,
+    pub total_chains: usize,
+    pub chains_within_tol: usize,
+    pub distinct_origins: usize,
+    pub origins_within_tol: usize,
+    pub ancestry: crate::fit::starts::StartAncestry,
+}
+
+/// Default log-likelihood tolerance (nats) for counting repeated discovery in
+/// `fit summary` (`ΔLL <= 2.0` nats).
+pub const ORIGIN_AGREEMENT_TOL_NATS: f64 = 2.0;
+
+impl OriginAgreementSummary {
+    /// Compute origin-grouped and chain-level repeated-discovery counts from
+    /// per-chain `(origin, loglik)` pairs. Non-finite log-likelihoods are
+    /// excluded from `finite_chains` and `distinct_origins`.
+    pub fn compute(
+        pairs: &[(&str, f64)],
+        ancestry: crate::fit::starts::StartAncestry,
+        tol_nats: f64,
+    ) -> Option<Self> {
+        let total_chains = pairs.len();
+        let mut best_loglik = f64::NEG_INFINITY;
+        let mut finite_chains = 0usize;
+        let mut per_origin_best: BTreeMap<&str, f64> = BTreeMap::new();
+        for &(origin, ll) in pairs {
+            if !ll.is_finite() {
+                continue;
+            }
+            finite_chains += 1;
+            if ll > best_loglik {
+                best_loglik = ll;
+            }
+            per_origin_best
+                .entry(origin)
+                .and_modify(|cur| {
+                    if ll > *cur {
+                        *cur = ll;
+                    }
+                })
+                .or_insert(ll);
+        }
+        if finite_chains == 0 || !best_loglik.is_finite() {
+            return None;
+        }
+        let cutoff = best_loglik - tol_nats;
+        let chains_within_tol = pairs
+            .iter()
+            .filter(|(_, ll)| ll.is_finite() && *ll >= cutoff)
+            .count();
+        let origins_within_tol = per_origin_best
+            .values()
+            .filter(|&&ll| ll >= cutoff)
+            .count();
+        Some(OriginAgreementSummary {
+            best_loglik,
+            tol_nats,
+            finite_chains,
+            total_chains,
+            chains_within_tol,
+            distinct_origins: per_origin_best.len(),
+            origins_within_tol,
+            ancestry,
+        })
+    }
+}
+
+impl FitState {
+    /// Effective start-independence ancestry, inferring from legacy fields
+    /// (`chain_starts_kind` / `chain_init_source`) when `starts_ancestry` was
+    /// not recorded by an older build.
+    pub fn effective_ancestry(&self) -> crate::fit::starts::StartAncestry {
+        if let Some(a) = self.starts_ancestry {
+            return a;
+        }
+        if self.chain_starts_kind == Some(crate::fit::starts::ChainStartsKind::Point) {
+            return crate::fit::starts::StartAncestry::PointShared;
+        }
+        if self
+            .chain_init_source
+            .as_deref()
+            .is_some_and(|s| s.starts_with("from_table"))
+        {
+            return crate::fit::starts::StartAncestry::UnknownExternal;
+        }
+        crate::fit::starts::StartAncestry::Independent
     }
 }
 
@@ -479,6 +619,12 @@ mod tests {
             resolved_loglik_eval: Some(LoglikEvalConfig::default()),
             chain_init_source: Some("lhs".into()),
             chain_starts_kind: Some(crate::fit::starts::ChainStartsKind::Spread),
+            chain_origins: Vec::new(),
+            chain_parent_chains: Vec::new(),
+            root_fit_id: None,
+            starts_ancestry: None,
+            from_fit_source_logliks: Vec::new(),
+            from_fit_source_ses: Vec::new(),
             dt_check: None,
             pf_noise: None,
             optimizer_convergence: None,

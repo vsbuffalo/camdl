@@ -150,6 +150,10 @@ pub enum ScoutGateVerdict {
         params: Vec<String>,
         lost_chains: Option<LostChains>,
         mc_precision_insufficient: Option<DecibansLeg>,
+        /// True when a multi-chain run lacks >= 2 independent origins (single-origin
+        /// fan-out or shared point-start ancestry), so independent multi-start
+        /// agreement cannot be certified (D4(a) + Revision #2).
+        lacks_independent_origins: bool,
     },
 }
 
@@ -208,6 +212,10 @@ pub struct If2Assessment {
     /// pass and never "not assessed": a fit that asked for several chains and
     /// finished with one has not shown that they agree.
     pub lost_chains: Option<LostChains>,
+    /// True when a multi-chain IF2 fit (`n_chains >= 2`) has `PointShared`
+    /// ancestry or fewer than 2 distinct origins among its surviving chains,
+    /// so independent multi-start agreement cannot be established.
+    pub lacks_independent_origins: bool,
 }
 
 /// How many of the chains an IF2 run started reached the end.
@@ -333,15 +341,18 @@ impl If2Assessment {
             && !self.spread.is_some_and(|leg| leg.fails())
             && (!self.unavailable.is_empty()
                 || self.lost_chains.is_some()
+                || self.lacks_independent_origins
                 || self.spread.is_some_and(|leg| leg.is_inconclusive()))
     }
 
     /// The compound verdict: every started chain finished, every required Â
-    /// is available and passes, and the decibans leg passes where it was
-    /// run. A leaf without clean-eval data is judged on Â alone.
+    /// is available and passes, independent multi-start ancestry is present,
+    /// and the decibans leg passes where it was run. A leaf without clean-eval
+    /// data is judged on Â alone.
     pub fn passes(&self) -> bool {
         !self.is_not_assessed()
             && self.lost_chains.is_none()
+            && !self.lacks_independent_origins
             && self.a_passes()
             && self.unavailable.is_empty()
             && self.spread.is_none_or(|leg| leg.passes())
@@ -427,9 +438,27 @@ pub fn assess_if2(state: &If2Record, gate: &GateConfig) -> If2Assessment {
             verdict,
         }
     });
+    let distinct_origins = if !state.chain_origins.is_empty() {
+        state
+            .chain_origins
+            .iter()
+            .map(String::as_str)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    } else {
+        state.n_chains
+    };
+    let lacks_independent_origins = state.n_chains >= 2
+        && (state.effective_ancestry() == super::starts::StartAncestry::PointShared
+            || distinct_origins < 2);
     If2Assessment {
-        structural, unavailable, perturb_only_at_t0, a_band, spread,
+        structural,
+        unavailable,
+        perturb_only_at_t0,
+        a_band,
+        spread,
         lost_chains: LostChains::of(state.n_chains, state.n_good_chains),
+        lacks_independent_origins,
     }
 }
 
@@ -465,6 +494,7 @@ pub fn check_scout_convergence(scout: &FitState, gate: &GateConfig) -> ScoutGate
                 params: Vec::new(),
                 lost_chains,
                 mc_precision_insufficient: None,
+                lacks_independent_origins: false,
             },
         };
     }
@@ -529,6 +559,7 @@ pub fn check_scout_convergence(scout: &FitState, gate: &GateConfig) -> ScoutGate
             params: assessed.unavailable,
             lost_chains: assessed.lost_chains,
             mc_precision_insufficient: assessed.spread.filter(|l| l.is_inconclusive()),
+            lacks_independent_origins: assessed.lacks_independent_origins,
         };
     }
 
@@ -818,10 +849,23 @@ pub fn source_verdict(leaf: &Path, handle: &str) -> Result<Option<String>, Strin
                 } => Some(lost_note(format_decibans_spread_verdict(
                     delta_db, threshold_db, sigma_max, &chain_logliks, agreement.as_ref(),
                 ))),
-                ScoutGateVerdict::Incomplete { params, lost_chains, mc_precision_insufficient } => {
+                ScoutGateVerdict::Incomplete {
+                    params,
+                    lost_chains,
+                    mc_precision_insufficient,
+                    lacks_independent_origins,
+                } => {
                     let mut why: Vec<String> = Vec::new();
                     if let Some(lost) = lost_chains {
                         why.push(lost.describe());
+                    }
+                    if lacks_independent_origins {
+                        why.push(
+                            "its chains descend from a single origin or shared point-start \
+                             ancestry, so independent multi-start agreement cannot be \
+                             established"
+                                .to_string(),
+                        );
                     }
                     if !params.is_empty() {
                         why.push(format!(
@@ -862,7 +906,10 @@ pub fn source_verdict(leaf: &Path, handle: &str) -> Result<Option<String>, Strin
                             "\n\n  Raise [method.loglik_eval] n_particles or n_replicates so \
                              clean-eval precision can resolve decibans_thresh.");
                     }
-                    if lost_chains.is_some() || mc_precision_insufficient.is_some() {
+                    if lost_chains.is_some()
+                        || mc_precision_insufficient.is_some()
+                        || lacks_independent_origins
+                    {
                         msg.push_str(
                             "\n\n  To start from it anyway, re-run with \
                              --allow-nonconverged-source");
@@ -994,6 +1041,13 @@ fn nlopt_source_verdict(state: &FitState) -> Option<String> {
                 legs.push(format!(
                     "{} of its chains ran out of evaluations and {} failed",
                     v.n_maxeval, v.n_failed));
+            }
+            if v.single_origin_or_point {
+                legs.push(
+                    "its chains descend from a single origin or shared point start, so \
+                     independent multi-start agreement cannot be established"
+                        .to_string(),
+                );
             }
             if v.chain_agreement_failed {
                 legs.push(format!(
@@ -1247,6 +1301,12 @@ decibans_failed = true
             resolved_loglik_eval: None,
             chain_init_source: None,
             chain_starts_kind: None,
+            chain_origins: Vec::new(),
+            chain_parent_chains: Vec::new(),
+            root_fit_id: None,
+            starts_ancestry: None,
+            from_fit_source_logliks: Vec::new(),
+            from_fit_source_ses: Vec::new(),
             dt_check: None,
             pf_noise: None,
             optimizer_convergence: None,

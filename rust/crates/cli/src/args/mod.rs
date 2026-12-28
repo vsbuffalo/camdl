@@ -1029,15 +1029,24 @@ pub struct FitRunFlags {
     #[input(identity)]
     pub seed: Option<u64>,
 
+    /// RNG seed dedicated to stochastic chain-start generation (`uniform`,
+    /// `uniform_unconstrained`, `lhs`, `from_prior`, `from_posterior` row
+    /// shuffling, and `from_fit` jitter), overriding `[method] starts_seed`.
+    /// Defaults to `--seed` when omitted.
+    #[arg(long, value_name = "N")]
+    #[input(identity, vary = crate::input_fixtures::fit_starts_seed)]
+    pub starts_seed: Option<u64>,
+
     /// Where the method's chains begin, overriding the file's `starts`. A
     /// rule name — `uniform_unconstrained`, `lhs`, `uniform`, `from_prior`,
     /// `single` — or a sourced rule with its source: `from_posterior=@base`
-    /// (one posterior row per chain), `from_table=starts.tsv` (row i for
-    /// chain i from an analyst-supplied TSV), `from_mle=@mle` (every chain at
-    /// that fit's estimate), `from_params=theta.toml`. Default when neither
-    /// the file nor this flag says: `from_prior` if every estimated parameter
-    /// declares a prior, `uniform_unconstrained` otherwise. Keyed into the
-    /// run's identity, like the file's own `starts`.
+    /// (one posterior row per chain), `from_fit=@scout` (top-k chain end points
+    /// of an optimizer/IF2 fit fanned out across chains), `from_table=starts.tsv`
+    /// (row i for chain i from an analyst-supplied TSV), `from_mle=@mle` (every
+    /// chain at that fit's estimate), `from_params=theta.toml`. Default when
+    /// neither the file nor this flag says: `from_prior` if every estimated
+    /// parameter declares a prior, `uniform_unconstrained` otherwise. Keyed into
+    /// the run's identity, like the file's own `starts`.
     #[arg(long, value_name = "SPEC")]
     #[input(identity, vary = crate::input_fixtures::fit_starts)]
     pub starts: Option<crate::fit::starts::ChainStarts>,
@@ -1051,6 +1060,26 @@ pub struct FitRunFlags {
     #[arg(long, value_name = "IDS", value_parser = crate::fit::starts::parse_starts_chains)]
     #[input(identity, vary = crate::input_fixtures::fit_starts_chains)]
     pub starts_chains: Option<crate::chain_selection::ChainSelection>,
+
+    /// Keep at most the top `K` ranked finite source chains under `from_fit`
+    /// — the TOML `top = K`. Refused on any rule other than `from_fit`.
+    #[arg(long, value_name = "K", value_parser = crate::fit::starts::parse_starts_top)]
+    #[input(identity, vary = crate::input_fixtures::fit_starts_top)]
+    pub starts_top: Option<usize>,
+
+    /// Gaussian jitter SD on each parameter's canonical unconstrained scale
+    /// for `from_fit` offspring chains `i >= k` — the TOML `jitter = SIGMA`.
+    /// Refused on any rule other than `from_fit`.
+    #[arg(long, value_name = "SIGMA", value_parser = crate::fit::starts::parse_starts_jitter)]
+    #[input(identity, vary = crate::input_fixtures::fit_starts_jitter)]
+    pub starts_jitter: Option<crate::fit::starts::NonNegFinite>,
+
+    /// Under `from_fit`, retain only the single best eligible endpoint per
+    /// distinct stage-1 `origin` before applying `top` — the TOML
+    /// `distinct_origins = true`. Refused on any rule other than `from_fit`.
+    #[arg(long)]
+    #[input(identity)]
+    pub starts_distinct_origins: bool,
 
     /// Resume a completed PGAS or PMMH run, named by handle (`@label`, a
     /// run-id prefix or its folder), to the longer length this file's
@@ -1469,6 +1498,10 @@ pub struct FitStartsArgs {
     #[arg(long)]
     pub seed: Option<u64>,
 
+    /// Dedicated seed for stochastic chain-start generation (overrides `[method] starts_seed`; defaults to `--seed`)
+    #[arg(long, value_name = "N")]
+    pub starts_seed: Option<u64>,
+
     /// Write the start table TSV to this file (default: stdout)
     #[arg(short, long)]
     pub output: Option<PathBuf>,
@@ -1484,6 +1517,18 @@ pub struct FitStartsArgs {
     /// Restrict a `from_posterior` rule to these source chains (`0,1,2`)
     #[arg(long, value_name = "IDS", value_parser = crate::fit::starts::parse_starts_chains)]
     pub starts_chains: Option<crate::chain_selection::ChainSelection>,
+
+    /// Keep at most the top `K` ranked finite source chains under `from_fit`
+    #[arg(long, value_name = "K", value_parser = crate::fit::starts::parse_starts_top)]
+    pub starts_top: Option<usize>,
+
+    /// Gaussian jitter SD on the canonical unconstrained scale for `from_fit` offspring chains
+    #[arg(long, value_name = "SIGMA", value_parser = crate::fit::starts::parse_starts_jitter)]
+    pub starts_jitter: Option<crate::fit::starts::NonNegFinite>,
+
+    /// Under `from_fit`, retain only the single best eligible endpoint per distinct `origin` before `top`
+    #[arg(long)]
+    pub starts_distinct_origins: bool,
 
     /// Run store root (only read when the resolved starts rule names a stored-fit handle)
     #[arg(long, value_name = "DIR")]

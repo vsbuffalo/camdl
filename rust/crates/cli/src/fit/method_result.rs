@@ -136,6 +136,18 @@ pub struct If2Record {
     /// The starts rule as written, and its kind.
     pub chain_init_source: Option<String>,
     pub chain_starts_kind: Option<crate::fit::starts::ChainStartsKind>,
+    /// Stage-1 origin ids aligned with `chain_eval_ids` (empty on legacy leaves).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain_origins: Vec<String>,
+    /// Immediate parent chain ids aligned with `chain_origins` (empty unless `from_fit`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain_parent_chains: Vec<String>,
+    /// Inherited root stage-1 fit run id hex (`None` for stage-1 runs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_fit_id: Option<String>,
+    /// Effective start-independence ancestry (`None` on legacy leaves).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_ancestry: Option<crate::fit::starts::StartAncestry>,
     pub dt_check: Option<crate::fit::dt_check::DtCheckResult>,
 }
 
@@ -158,8 +170,60 @@ impl If2Record {
             loglik_type: state.loglik_type,
             chain_init_source: state.chain_init_source.clone(),
             chain_starts_kind: state.chain_starts_kind,
+            chain_origins: state.chain_origins.clone(),
+            chain_parent_chains: state.chain_parent_chains.clone(),
+            root_fit_id: state.root_fit_id.clone(),
+            starts_ancestry: state.starts_ancestry,
             dt_check: state.dt_check.clone(),
         }
+    }
+
+    /// Effective start-independence ancestry (inferring from legacy fields when
+    /// `starts_ancestry` was not written).
+    pub fn effective_ancestry(&self) -> crate::fit::starts::StartAncestry {
+        if let Some(a) = self.starts_ancestry {
+            return a;
+        }
+        if self.chain_starts_kind == Some(crate::fit::starts::ChainStartsKind::Point) {
+            return crate::fit::starts::StartAncestry::PointShared;
+        }
+        if self
+            .chain_init_source
+            .as_deref()
+            .is_some_and(|s| s.starts_with("from_table"))
+        {
+            return crate::fit::starts::StartAncestry::UnknownExternal;
+        }
+        crate::fit::starts::StartAncestry::Independent
+    }
+
+    /// Origin-level and chain-level repeated-discovery summary over clean-eval
+    /// log-likelihoods (`None` when clean-eval data are absent or empty).
+    pub fn origin_agreement(&self) -> Option<crate::fit::state::OriginAgreementSummary> {
+        let n = self.chain_eval_logliks.len();
+        if n == 0 {
+            return None;
+        }
+        let ancestry = self.effective_ancestry();
+        let owned_origins: Vec<String> = if self.chain_origins.len() == n {
+            self.chain_origins.clone()
+        } else if ancestry == crate::fit::starts::StartAncestry::PointShared {
+            vec!["0".to_string(); n]
+        } else if self.chain_eval_ids.len() == n {
+            self.chain_eval_ids.iter().map(|c| c.0.to_string()).collect()
+        } else {
+            (0..n).map(|i| i.to_string()).collect()
+        };
+        let pairs: Vec<(&str, f64)> = owned_origins
+            .iter()
+            .map(String::as_str)
+            .zip(self.chain_eval_logliks.iter().copied())
+            .collect();
+        crate::fit::state::OriginAgreementSummary::compute(
+            &pairs,
+            ancestry,
+            crate::fit::state::ORIGIN_AGREEMENT_TOL_NATS,
+        )
     }
 }
 
@@ -503,6 +567,21 @@ pub struct NloptRun {
     /// recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimizer_convergence: Option<crate::fit::state::OptimizerConvergence>,
+    /// Per-chain final log-likelihoods (`fit_state.toml` `chain_logliks`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain_logliks: Vec<f64>,
+    /// Stage-1 origin ids per chain (empty on legacy leaves).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain_origins: Vec<String>,
+    /// Immediate parent chain ids per chain (empty unless `from_fit`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain_parent_chains: Vec<String>,
+    /// Inherited root stage-1 fit run id hex (`None` for stage-1 runs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_fit_id: Option<String>,
+    /// Effective start-independence ancestry (`None` on legacy leaves).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_ancestry: Option<crate::fit::starts::StartAncestry>,
 }
 
 /// PMMH-method result: posterior approximation + scalar acceptance. Convergence
@@ -728,6 +807,39 @@ impl NloptRun {
         (compared >= 2).then_some(self.max_rel_range)
     }
 
+    /// Effective start-independence ancestry for this optimizer run.
+    pub fn effective_ancestry(&self) -> crate::fit::starts::StartAncestry {
+        self.starts_ancestry
+            .unwrap_or(crate::fit::starts::StartAncestry::Independent)
+    }
+
+    /// Origin-level and chain-level repeated-discovery summary over per-chain
+    /// final log-likelihoods (`None` when `chain_logliks` is empty).
+    pub fn origin_agreement(&self) -> Option<crate::fit::state::OriginAgreementSummary> {
+        let n = self.chain_logliks.len();
+        if n == 0 {
+            return None;
+        }
+        let ancestry = self.effective_ancestry();
+        let owned_origins: Vec<String> = if self.chain_origins.len() == n {
+            self.chain_origins.clone()
+        } else if ancestry == crate::fit::starts::StartAncestry::PointShared {
+            vec!["0".to_string(); n]
+        } else {
+            (0..n).map(|i| i.to_string()).collect()
+        };
+        let pairs: Vec<(&str, f64)> = owned_origins
+            .iter()
+            .map(String::as_str)
+            .zip(self.chain_logliks.iter().copied())
+            .collect();
+        crate::fit::state::OriginAgreementSummary::compute(
+            &pairs,
+            ancestry,
+            crate::fit::state::ORIGIN_AGREEMENT_TOL_NATS,
+        )
+    }
+
     pub fn load(method_dir: &Path, method: &str) -> Result<Self, MethodResultError> {
         let n_chains = inputs_n_chains(&read_method_inputs(method_dir)?);
         let state = FitState::load_for_inspection(&method_dir.to_string_lossy()).map(|s| s.said()).map_err(|e| {
@@ -757,6 +869,11 @@ impl NloptRun {
             max_rel_range,
             n_chains,
             optimizer_convergence: state.optimizer_convergence.clone(),
+            chain_logliks: state.chain_logliks.clone(),
+            chain_origins: state.chain_origins.clone(),
+            chain_parent_chains: state.chain_parent_chains.clone(),
+            root_fit_id: state.root_fit_id.clone(),
+            starts_ancestry: Some(state.effective_ancestry()),
         })
     }
 }
@@ -1466,6 +1583,12 @@ mod tests {
             resolved_loglik_eval: Some(LoglikEvalConfig::default()),
             chain_init_source: Some("lhs".into()),
             chain_starts_kind: Some(crate::fit::starts::ChainStartsKind::Spread),
+            chain_origins: Vec::new(),
+            chain_parent_chains: Vec::new(),
+            root_fit_id: None,
+            starts_ancestry: None,
+            from_fit_source_logliks: Vec::new(),
+            from_fit_source_ses: Vec::new(),
             dt_check: None,
             pf_noise: None,
             optimizer_convergence: None,
@@ -1616,7 +1739,7 @@ mod tests {
         let one = crate::fit::state::OptimizerConvergence {
             n_converged: 1, n_maxeval: 0, n_failed: 0, max_rel_range: 0.0,
             max_abs_range: 0.0, chain_agreement_failed: false, delta_loglik: 0.0,
-            decibans_failed: false,
+            decibans_failed: false, single_origin_or_point: false,
         };
         assert_eq!(one.gate_verdict(), "not_assessed");
     }
@@ -1688,8 +1811,13 @@ mod tests {
             optimizer_convergence: Some(crate::fit::state::OptimizerConvergence {
                 n_converged: 1, n_maxeval: 1, n_failed: 0, max_rel_range: 0.0,
                 max_abs_range: 0.0, chain_agreement_failed: false, delta_loglik: 0.0,
-                decibans_failed: false,
+                decibans_failed: false, single_origin_or_point: false,
             }),
+            chain_logliks: Vec::new(),
+            chain_origins: Vec::new(),
+            chain_parent_chains: Vec::new(),
+            root_fit_id: None,
+            starts_ancestry: None,
         };
         assert_eq!(r.chain_agreement(), None, "one converged chain: not computed");
         if let Some(v) = &mut r.optimizer_convergence { v.n_converged = 2; v.n_maxeval = 0; }

@@ -496,12 +496,12 @@ seed, where the chains start, the length (PGAS `sweeps`, PMMH and `mh`
 the `starts` rule, what it reads, and the `start` values and `starts` boxes
 `[estimate]` writes. A step is keyed as resolved, so a step written at its
 default value and a step left out give one run, and two values that differ in a
-bit give two. A sourced `starts` (`from_mle`, `from_posterior`, `from_table`,
-`from_params`) holds a dependency on the file it reads from the source run (for
-stored fits), so refitting the source with identical inputs leaves the
-dependency, and every run started from it, unchanged; a `--starts` file named
-directly (`from_table`, `from_params`, or a loose `from_posterior` TSV) is
-stored in the run as `inputs/starts.<ext>` and keyed by its bytes.
+bit give two. A sourced `starts` (`from_fit`, `from_mle`, `from_posterior`,
+`from_table`, `from_params`) holds a dependency on the file it reads from the
+source run (for stored fits), so refitting the source with identical inputs
+leaves the dependency, and every run started from it, unchanged; a `--starts`
+file named directly (`from_table`, `from_params`, or a loose `from_posterior`
+TSV) is stored in the run as `inputs/starts.<ext>` and keyed by its bytes.
 
 **The files a problem and a run hold.**
 
@@ -2335,7 +2335,7 @@ Each kind's contract version, which an output manifest records with each result 
 
 #### `fit_run`
 
-One fit run of a problem. Its files depend on its method and on how each chain ended, as `chain_starts.tsv` records it: `accepted` (ran to the end), `skipped` (ran and was dropped, IF2) or `refused` (never ran). Contract version 2.
+One fit run of a problem. Its files depend on its method and on how each chain ended, as `chain_starts.tsv` records it: `accepted` (ran to the end), `skipped` (ran and was dropped, IF2) or `refused` (never ran). Contract version 3.
 
 - `method`: `method.toml`, TOML (every method). The run's `[method]` table as merged, with its resolved step tables.
 - `summary`: `summary.json`, JSON (every method). `camdl.fit-run-summary/v1`: the run's fit summary, without times, paths or a baseline.
@@ -2345,7 +2345,7 @@ One fit run of a problem. Its files depend on its method and on how each chain e
 - `chain_N/trace`: `chain_N/trace.tsv`, TSV (pgas, each chain; a refused chain's holds no row). One chain's every sweep: the log densities, the sampler's diagnostics and the parameters. Header: `sweep`, `log_complete_data_ll`, `log_posterior`, the sampler's per-sweep diagnostics, then each estimated parameter.
 - `chain_N/resume_state`: `chain_N/resume_state.bin`, binary (mh, pmmh, pgas, each chain that ran). One chain's internal state for `--resume`.
 - `sampler_summary`: `mh_summary.json`, JSON (mh; pmmh and pgas as `pmmh_summary.json` and `pgas_summary.json`). The sampler's summary: the convergence and acceptance figures.
-- `chain_starts`: `chain_starts.tsv`, TSV (every method). Each chain's starting point, and every start a chain tried and was refused. Header after `#` comment lines: `chain_id`, `attempt`, `status`, `source`, each estimated parameter, `ess`, `reason`.
+- `chain_starts`: `chain_starts.tsv`, TSV (every method). Each chain's starting point, and every start a chain tried and was refused. Header after `#` comment lines: `chain_id`, `attempt`, `status`, `source`, `origin`, `parent_chain`, each estimated parameter, `ess`, `reason`.
 - `diagnostics`: `diagnostics.json`, JSON (every method). An array of findings, each with `kind`, `severity`, `message` and `method`.
 - `fit_state`: `fit_state.toml`, TOML (every method). The run's state: its method, chains and verdict.
 - `chain_N/trajectories`: `chain_N/trajectories.tsv`, TSV (pgas, each chain that ran to the end and saved paths (`n_trajectories` above zero, `trajectories.n_saved` above zero in the summary)). One chain's saved posterior paths, stacked, one row per draw and time. Header after `#` comment lines: `chain`, `draw`, `time`, the step's bounds or date, each compartment, each `flow_<name>` and each projection.
@@ -2357,9 +2357,9 @@ One fit run of a problem. Its files depend on its method and on how each chain e
 - `chain_N/final_params`: `chain_N/final_params.toml`, TOML (if2, each chain that produced a result, as its row in `chain_evaluations.tsv` records). One chain's final estimate.
 - `final_params`: `final_params.toml`, TOML (if2). The winning chain's estimate: the same values as `mle_params`.
 - `mle_params`: `mle_params.toml`, TOML (if2, nl-sbplx, nl-bobyqa, nl-lbfgs). The point estimate, parameters at the top level and a `[provenance]` table; read by `--params`.
-- `chain_evaluations`: `chain_evaluations.tsv`, TSV (if2). Each chain's final estimate, evaluated by a fresh filter, with its standard error and ESS. Header after `#` comment lines: `chain`, `loglik`, `se`, `replicate_ess`, `n_collapsed`, `n_failed`, `ess_mean`, `ess_min`, `ess_min_step`, `n_neg_inf_incr`, each estimated parameter.
+- `chain_evaluations`: `chain_evaluations.tsv`, TSV (if2). Each chain's final estimate, evaluated by a fresh filter, with its standard error and ESS. Header after `#` comment lines: `chain`, `origin`, `parent_chain`, `loglik`, `se`, `replicate_ess`, `n_collapsed`, `n_failed`, `ess_mean`, `ess_min`, `ess_min_step`, `n_neg_inf_incr`, each estimated parameter.
 - `iteration_diagnostics`: `diagnostics.tsv`, TSV (if2). Each chain's log-likelihoods at every iteration. Header after `#` comment lines: `chain`, `iteration`, `loglik`, `if2_perturbed_loglik`.
-- `chain_results`: `chain_results.tsv`, TSV (nl-sbplx, nl-bobyqa, nl-lbfgs). Each search's end: its log-likelihood, status, evaluations and estimate. Header: `chain`, `loglik`, `status`, `n_evals`, each estimated parameter.
+- `chain_results`: `chain_results.tsv`, TSV (nl-sbplx, nl-bobyqa, nl-lbfgs). Each search's end: its log-likelihood, status, evaluations and estimate. Header: `chain`, `origin`, `parent_chain`, `loglik`, `status`, `n_evals`, each estimated parameter.
 - `fit_config`: `fit.toml`, TOML, provenance (every method). The fit configuration file as given.
 - `run_inputs`: `run_inputs.json`, JSON, provenance (every method). What the run was asked to do and its best log-likelihood and chain.
 - `fit_meta`: `fit.meta.json`, JSON, provenance (every method). The run's sidecar: the data digests, the roles and the training partition.
@@ -5372,7 +5372,7 @@ statistical object, appropriate for equilibrium or large-population models.
 `gillespie` is a forward-simulation backend with no inference interface and is
 rejected at parse.
 
-Keys common to every method: `algorithm`, `backend`, `starts` (§6.6).
+Keys common to every method: `algorithm`, `backend`, `starts` (§6.6), and optional `starts_seed` (§6.6).
 
 **Step tables.** `[method.perturbation]` (`if2`) and `[method.proposal]`
 (`pmmh`, `mh`) hold each estimated parameter's step in z, the unconstrained
@@ -5527,7 +5527,9 @@ string for a rule that needs no source, or a one-key table naming the source
 
 ```toml
 starts = "from_prior"
+starts = { from_fit = "@scout", top = 8, jitter = 0.05, distinct_origins = true }
 starts = { from_posterior = "@scout" }
+starts_seed = 101
 ```
 
 A rule is one of two kinds, and the kind is what the diagnostics act on. A
@@ -5542,6 +5544,7 @@ explored.
 | `uniform_unconstrained`           | spread | i.i.d. `U(-2, 2)` on the unconstrained scale, squashed and mapped into bounds. Boundary-avoiding and scale-invariant; Stan's default. The fallback default.                      |
 | `lhs`                             | spread | Latin-hypercube stratified over bounds, log-scale-aware for `Log` parameters. Best full-bounds coverage at low chain counts.                                                     |
 | `uniform`                         | spread | Per-chain uniform draw within `starts` (else `bounds`) for every chain, chain 0 included. Clumps for `Log` parameters.                                                           |
+| `{ from_fit = "<handle>" }`       | spread | Top-`k` finite chain endpoints of an optimizer/IF2 fit (`top`, `jitter`, `distinct_origins`), exact copies for `0..k-1` and transformed-scale jittered offspring for `k..n-1`.   |
 | `{ from_posterior = "<handle>" }` | spread | One row per chain, drawn without replacement from a fit's `draws.tsv` (or a draws TSV path) in a seed-determined order. Refused on a source that wrote no `draws.tsv`.           |
 | `{ from_table = "<path>" }`       | spread | Analyst-supplied start-points TSV: chain `i` starts at row `i` (0-based, no shuffle, no redraw). Fewer rows than chains, a missing column, or an out-of-bounds value is refused. |
 | `single`                          | point  | Every chain at the written `[estimate].start` values. Refused if any estimated parameter omits `start`, even when the IR carries a value for it.                                 |
@@ -5576,22 +5579,65 @@ is refused with the runs it made listed (§2.2.1). The source is resolved before
 the model is loaded, and its stored convergence verdict is checked where it is
 consumed: a `from_mle` or `from_posterior` source whose verdict is not converged
 is refused, naming the verdict, unless `--allow-nonconverged-source` is passed
-(§7.3).
+(§7.3). `from_fit` performs structural validation only (refusing sampler
+sources or missing parameters/endpoints) and prints an informational note about
+source convergence status and eligible/dropped chains rather than gating on
+source convergence.
+
+**`from_fit` fan-out, origins, and ancestry.** `{ from_fit = "<handle>", top,
+jitter, distinct_origins }` ranks finite chain endpoints from a stored optimizer
+or IF2 fit (`if2`, `nl-sbplx`, `nl-bobyqa`, `nl-lbfgs`) by final log-likelihood
+with deterministic `chain_id` tie-breaking. When `distinct_origins = true`
+(default `false`), only the best eligible endpoint per stage-1 `origin` is
+retained before applying `top`. The effective parent count is
+`k = min(requested_top_or_all, eligible_after_dedup, n_chains)`: chains
+`0..k-1` receive exact bit-equal copies of the selected endpoints (refused with
+a clear error naming parameter, source chain, value, and bounds if any exact
+copy lies outside target resolved bounds), and chains `k..n_chains-1` cycle
+through `i mod k` with parameter-keyed Gaussian jitter (`jitter`, default
+`0.0`, i.e., exact copies when omitted) applied via the canonical
+`Transform::forward`/`inverse` map and clipped strictly inside bounds. When `n_chains <= top`, all chains are exact
+copies and no jittered offspring are produced. Each chain carries plain
+0-based integer `origin` (preserved across chained `from_fit` stages),
+immediate `parent_chain`, and root stage-1 `root_fit_id` plus `StartAncestry`
+(`independent`, `point_shared`, or `unknown_external`). Point-start fits
+(`single`, `from_mle`, `from_params`) record `point_shared` and propagate it
+through `from_fit` so fanning out a point start cannot manufacture independent
+multi-start agreement. `fit summary` and convergence gating evaluate repeated
+discovery at both origin level (using each origin's best finite endpoint) and
+chain level; a single-origin or `point_shared` fan-out cannot establish
+independent multi-start agreement. For IF2 sources, selected source
+log-likelihoods and Monte Carlo SEs are retained in `fit_state.toml`
+(`from_fit_source_logliks`, `from_fit_source_ses`); note that ranking noisy MC
+log-likelihood estimates introduces positive selection bias (winner's curse).
+
+**`starts_seed`.** Optional `[method] starts_seed` (or `--starts-seed N`)
+controls the RNG seed for stochastic start generation (`uniform`,
+`uniform_unconstrained`, `lhs`, `from_prior`, `from_fit` jitter, and
+`from_posterior` row shuffling), defaulting to the fit `seed`. When omitted or
+equal to the fit `seed`, `StartSource` identity and behavior are bit-identical
+to prior builds. Under stochastic preflight filters, changing the inference
+`seed` while holding `starts_seed` fixed can still change which attempted start
+is accepted for a chain if preflight rejects an initial draw and triggers a
+redraw.
 
 `starts` is identity-bearing (`StartSource`, `fit_starts` v5): the resolved
-rule, any sourced input, written `start` values, `starts` boxes, and resolved
-`start_scale` values (`scales`, populated only for parameters drawn from a box
-under the active rule, so spelling a `bounds` default explicitly hashes
-identically to omitting it and changing `start_scale` under a non-box rule does
-not re-key) enter the run's identity. A sourced rule's consumed file (the source
-run's `fit_state.toml` or `draws.tsv`, a params TOML) is a dependency of the run
+rule (including `from_fit` options and any distinct `starts_seed` for
+stochastic start rules), any sourced input, written `start` values, `starts`
+boxes, and resolved `start_scale` values (`scales`, populated only for
+parameters drawn from a box under the active rule, so spelling a `bounds`
+default explicitly hashes identically to omitting it and changing `start_scale`
+under a non-box rule does not re-key) enter the run's identity. A sourced rule's
+consumed file (the source run's `fit_state.toml`, `chain_evaluations.tsv`,
+`chain_results.tsv`, or `draws.tsv`, a params TOML) is a dependency of the run
 on that file, so two runs differing only in `starts` are two results and a
 regenerated source re-keys its consumer. A sourced rule enters the identity by
-its kind (`from_mle`, `from_posterior`, `from_table`, `from_params`) and its
-source, not by its handle as typed: `@scout`, the scout's folder and a prefix of
-its `run_id` name one source and key one run. A `--starts` file named directly
-is stored in the run as `inputs/starts.<ext>` and keyed by its bytes. The handle
-as typed is kept, unhashed, in the run's `run_inputs.json` (`starts_source`).
+its kind (`from_fit`, `from_mle`, `from_posterior`, `from_table`, `from_params`)
+and its source, not by its handle as typed: `@scout`, the scout's folder and a
+prefix of its `run_id` name one source and key one run. A `--starts` file named
+directly is stored in the run as `inputs/starts.<ext>` and keyed by its bytes.
+The handle as typed is kept, unhashed, in the run's `run_inputs.json`
+(`starts_source`).
 
 **Keyed RNG (`uniform_unconstrained`, `uniform`, `from_prior`) and
 `camdl fit starts`.** Each parameter of each chain draws from a SHA-256 →
@@ -5611,13 +5657,14 @@ the `n`-stratum partition). Non-box
 rules (and `from_prior` on parameters with a sampleable prior) ignore `starts`
 and `start_scale` and print an unused-key startup note.
 
-`camdl fit starts <FIT_TOML> [--seed N] [-o|--output PATH] [--chains N] [--starts RULE] [--starts-chains IDS] [--store DIR] [--allow-nonconverged-source]`
+`camdl fit starts <FIT_TOML> [--seed N] [--starts-seed N] [-o|--output PATH] [--chains N] [--starts RULE] [--starts-chains IDS] [--starts-top N] [--starts-jitter SD] [--starts-distinct-origins] [--store DIR] [--allow-nonconverged-source]`
 materializes the exact start table through the same `PreparedStartInputs` seam
 as `fit run` without creating a run store or loading unanchored observation
 data, writing a `point_id`-indexed TSV (`1` unique row for point rules,
-`n_chains` rows for spread rules) and printing rule/seed/scale metadata on
-stderr. Its seed rules match `fit run` (default 1; `--seed` with `fit_seeds`
-refused; multi-seed `fit_seeds` refused).
+`n_chains` rows for spread rules, with `origin` and `parent_chain` columns for
+`from_fit`) and printing rule/seed/scale metadata on stderr. Its seed rules
+match `fit run` (default 1; `--seed` with `fit_seeds` refused; multi-seed
+`fit_seeds` refused).
 
 **A refused spread start is redrawn** (gh#887). A spread rule is a lottery over
 one draw, so a start the filter cannot score is one unlucky draw rather than a
@@ -5639,25 +5686,27 @@ under`starts = from_posterior
 last: EssCollapsed at obs_window=…`.
 Skip-and-continue after a refusal is unchanged (§10.7).
 
-**What a run records.** Every multi-chain sampler and IF2 write
-`chain_starts.tsv` — the point every chain actually began at, before any
-perturbation, and every attempt a retry rejected on the way there — under a
-header naming the rule and counting the rejected draws
-(`# camdl chain_starts;
-starts=from_mle @scout; chains=4; kind=point; retried=0`).
+**What a run records.** Every method (`if2`, `pgas`, `pmmh`, `mh`, `nl-sbplx`,
+`nl-bobyqa`, `nl-lbfgs`) writes `chain_starts.tsv` — the point every chain
+actually began at, before any perturbation, and every attempt a retry rejected
+on the way there — under header comments naming the rule, rejected draw count,
+ancestry, and root fit id (`# camdl chain_starts; starts=from_mle @scout;
+chains=4; kind=point; retried=0` and `# ancestry=point_shared; root_fit=...`).
 Its columns are `chain_id` (the number of the `chain_N/` directory beside it and
 the number every stderr refusal and `bad_init` record uses), `attempt`
 (0-based), `status` (`accepted` — the start the chain ran from; `rejected` — a
 draw the filter could not score, a redraw followed; `refused` — the last
 attempt, also unscoreable, the chain did not run; `skipped` — the chain ran from
 this start and was dropped before the end, so the fit's results do not include
-it), `source`, one column per estimated parameter, then `ess` (the filter's ESS
-at refusal, blank otherwise) and `reason` (blank for an accepted row; for a
-skipped row, why the chain was dropped); one row per attempt in (chain, attempt)
-order, so a healthy run has one `accepted` row per chain at attempt 0. The file
-is written before the sampler runs and, when IF2 skips a chain mid-run (its
-particle-filter degeneracy watchdog fired), written again with that chain's row
-marked `skipped`. That file, not the config, is the authority on what a run did.
+it), `source`, `origin` (plain 0-based integer stage-1 start identifier),
+`parent_chain` (immediate source chain id for `from_fit`, blank otherwise), one
+column per estimated parameter, then `ess` (the filter's ESS at refusal, blank
+otherwise) and `reason` (blank for an accepted row; for a skipped row, why the
+chain was dropped); one row per attempt in (chain, attempt) order, so a healthy
+run has one `accepted` row per chain at attempt 0. The file is written before
+the method runs and, when IF2 skips a chain mid-run (its particle-filter
+degeneracy watchdog fired), written again with that chain's row marked
+`skipped`. That file, not the config, is the authority on what a run did.
 `fit_state.toml` records the count as `n_chains` (started) and `n_good_chains`
 (reached the end); an IF2 run whose `n_good_chains` is below `n_chains` has the
 gate verdict `incomplete` (§13.1), not `not_assessed`, even when one chain is
@@ -6133,14 +6182,17 @@ rules §6.6 lists — a bare name, or `name=source` for a sourced rule:
 | `uniform_unconstrained`   | i.i.d. U(−2, 2) on the unconstrained scale, mapped inward (the default otherwise)                |
 | `lhs`                     | Latin-hypercube stratified inside bounds                                                         |
 | `uniform`                 | per-chain uniform draw inside `[estimate]` bounds                                                |
+| `from_fit=<handle>`       | top-`k` endpoints of an optimizer/IF2 fit fanned out (`--starts-top`, `--starts-jitter`, `--starts-distinct-origins`) |
 | `from_posterior=<handle>` | one row per chain from a fit's `draws.tsv` (or a draws TSV path)                                 |
 | `single`                  | every chain at the written `[estimate].start` values                                             |
 | `from_mle=<handle>`       | every chain at a fit's estimate                                                                  |
 | `from_params=<toml>`      | every chain at the point in a flat params TOML                                                   |
 
-The override is keyed into the run's identity like the file's own `starts`, and
-a sourced rule's source is refused when its stored verdict is not converged
-unless `--allow-nonconverged-source` is passed.
+The override is keyed into the run's identity like the file's own `starts`.
+`--starts-seed N` overrides `[method] starts_seed` (defaulting to the fit seed).
+A `from_mle` or `from_posterior` source is refused when its stored verdict is
+not converged unless `--allow-nonconverged-source` is passed (`from_fit` uses
+structural validation only).
 
 **The dt audit.** `--no-dt-check` skips the post-fit Richardson dt-convergence
 check, `--dt-check-strict` tightens its threshold (0.5 nats for chain_binomial,
@@ -9169,10 +9221,18 @@ of a fit (§7.3).
 
 Chain starts
   --starts SPEC               uniform_unconstrained | lhs | uniform | from_prior | single
-                              | from_posterior=<handle> | from_mle=<handle>
-                              | from_params=<toml>. Default: from_prior when every
-                              estimated parameter declares a prior, else
-                              uniform_unconstrained
+                              | from_fit=<handle> | from_posterior=<handle>
+                              | from_mle=<handle> | from_params=<toml>. Default:
+                              from_prior when every estimated parameter declares a
+                              prior, else uniform_unconstrained
+  --starts-seed N             RNG seed for stochastic start generation (overrides
+                              [method] starts_seed; defaults to the fit seed)
+  --starts-top N              with from_fit: keep top N eligible source endpoints
+                              (default: all)
+  --starts-jitter SD          with from_fit: transformed-scale Gaussian jitter SD for
+                              chains beyond the top K exact copies (default 0.0)
+  --starts-distinct-origins   with from_fit: keep best eligible endpoint per stage-1
+                              origin before applying top-K
   --allow-nonconverged-source start from a from_mle / from_posterior source whose
                               stored verdict is not converged
 

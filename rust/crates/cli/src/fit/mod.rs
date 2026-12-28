@@ -475,6 +475,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             ).unwrap_or_else(|e| {
                 abandon_method(out, format!("error building run config: {e}"))
             });
+            run_config.starts_seed = method.starts_seed.unwrap_or(seed);
             run_config.loglik_eval = effective_loglik_eval.clone();
             run_config.gate = effective_gate.clone();
 
@@ -482,8 +483,11 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             // Per-chain starting points, through the one seam every runner
             // draws from, under the resolved `starts` rule.
             let drawn = runner::draw_chain_starts_for(
-                &run_config, &sweep_config.estimate, resolved_starts, *chains, seed,
+                &run_config, &sweep_config.estimate, resolved_starts, *chains, run_config.starts_seed,
             ).unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
+            for note in chain_starts::from_fit_selection_notes(&drawn) {
+                out.say(format_args!("  {} {}", crate::out::paint::note_tag(), note));
+            }
             for note in chain_starts::check_params_redraw_notes(&drawn, "chain") {
                 out.say(format_args!("  {} {}", crate::out::paint::note_tag(), note));
             }
@@ -538,9 +542,11 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 &run_config.layout,
                 Some(&chain_results.loglik_eval),
             ).unwrap_or_else(|e| out.say(format_args!("warning: {}", e)));
-            runner::write_clean_eval_tsv(
+            runner::write_clean_eval_tsv_with_lineage(
                 files,
-                &chain_results.loglik_eval, run_config.layout.estimated(),
+                &chain_results.loglik_eval,
+                run_config.layout.estimated(),
+                Some(&drawn),
             ).unwrap_or_else(|e| out.say(format_args!("warning: {}", e)));
             runner::write_run_root_final_params(
                 files,
@@ -591,6 +597,36 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             )
             .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
             dt_check::print_terminal_report(out, &dt_check_result);
+            let eval_ids = chain_results.chain_eval_ids();
+            let eval_origins: Vec<String> = eval_ids
+                .iter()
+                .map(|cid| {
+                    drawn
+                        .starts
+                        .get(cid.0)
+                        .map(|s| s.origin.clone())
+                        .unwrap_or_else(|| cid.0.to_string())
+                })
+                .collect();
+            let eval_parents: Vec<String> = if drawn.starts.iter().any(|s| s.parent_chain.is_some()) {
+                eval_ids
+                    .iter()
+                    .map(|cid| {
+                        drawn
+                            .starts
+                            .get(cid.0)
+                            .and_then(|s| s.parent_chain)
+                            .map(|p| p.to_string())
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let (from_fit_source_logliks, from_fit_source_ses) = match &drawn.from_fit_info {
+                Some(info) => (info.selected_logliks.clone(), info.selected_ses.clone()),
+                None => (Vec::new(), Vec::new()),
+            };
             let fit_state = state::FitState {
                 method: method_name.to_string(),
                 seed,
@@ -611,7 +647,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 chain_logliks: chain_results.results.iter()
                     .map(|(_, r)| r.final_loglik).collect(),
                 chain_eval_logliks: chain_results.chain_eval_logliks(),
-                chain_eval_ids: chain_results.chain_eval_ids(),
+                chain_eval_ids: eval_ids.clone(),
                 chain_eval_ses: chain_results.chain_eval_ses(),
                 // Persist the gate / clean-eval config that was
                 // *actually in force* — `effective_gate` and
@@ -625,6 +661,12 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 resolved_loglik_eval: Some(effective_loglik_eval.clone()),
                 chain_init_source: Some(chain_init_source.clone()),
                 chain_starts_kind: Some(chain_starts_kind),
+                chain_origins: eval_origins,
+                chain_parent_chains: eval_parents,
+                root_fit_id: drawn.root_fit_id.clone(),
+                starts_ancestry: Some(drawn.ancestry),
+                from_fit_source_logliks,
+                from_fit_source_ses,
                 dt_check: if matches!(dt_check_result.verdict,
                     dt_check::DtCheckVerdict::Skipped)
                 {

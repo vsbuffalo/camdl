@@ -327,7 +327,7 @@ pub fn run_method(
     } else {
         sim::inference::parameter_plan::PlanCapabilities::PGAS_MH
     };
-    let config = FitRunConfig::build_with_reparams(
+    let mut config = FitRunConfig::build_with_reparams(
         fit,
         Some(&method.algorithm),
         &super::steps::ResolvedSteps::None,
@@ -340,6 +340,7 @@ pub fn run_method(
         1,
         seed,
     )?;
+    config.starts_seed = method.starts_seed.unwrap_or(seed);
     if !method.reparameterizations.is_empty() {
         out.say(format_args!(
             "  reparameterizations: [{}] (active: [{}])",
@@ -534,8 +535,11 @@ pub fn run_method(
 
     // Per-chain starting parameters under the resolved `starts` rule
     // (`chain_starts::draw_chain_starts`).
-    let drawn = super::runner::draw_chain_starts_for(&config, estimate, starts, n_chains, seed)
+    let drawn = super::runner::draw_chain_starts_for(&config, estimate, starts, n_chains, config.starts_seed)
         .map_err(|e| format!("pgas: {e}"))?;
+    for note in super::chain_starts::from_fit_selection_notes(&drawn) {
+        out.say(format_args!("  {} {}", crate::out::paint::note_tag(), note));
+    }
     for note in super::chain_starts::check_params_redraw_notes(&drawn, "chain") {
         out.say(format_args!("  {} {}", crate::out::paint::note_tag(), note));
     }
@@ -1150,7 +1154,7 @@ pub fn run_method(
                         reason));
                     attempt += 1;
                     let redrawn = super::runner::redraw_chain_start_for(
-                        &config, estimate, starts, n_chains, chain_id, seed, attempt,
+                        &config, estimate, starts, n_chains, chain_id, config.starts_seed, attempt,
                     )?;
                     retry_rejected.lock().unwrap().extend(redrawn.rejected);
                     start_vec = config.layout.instantiate(&redrawn.start, &super::layout::GridPoint::empty())
@@ -1860,6 +1864,20 @@ pub fn run_method(
         // was assessable.
         chain_init_source: Some(drawn.rule.spelled()),
         chain_starts_kind: Some(drawn.rule.kind()),
+        chain_origins: drawn.origins(),
+        chain_parent_chains: drawn.parent_chains(),
+        root_fit_id: drawn.root_fit_id.clone(),
+        starts_ancestry: Some(drawn.ancestry),
+        from_fit_source_logliks: drawn
+            .from_fit_info
+            .as_ref()
+            .map(|i| i.selected_logliks.clone())
+            .unwrap_or_default(),
+        from_fit_source_ses: drawn
+            .from_fit_info
+            .as_ref()
+            .map(|i| i.selected_ses.clone())
+            .unwrap_or_default(),
         // PGAS runs no Richardson dt-check: the PF-based check is wired
         // on the IF2 path, the ODE one on `mh` and the NLopt methods.
         dt_check: None,

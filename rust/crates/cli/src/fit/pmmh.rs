@@ -196,7 +196,7 @@ fn guard_start(
             chain_id, attempt, values, reason, ess: runner::ess_at_refusal(&e),
         });
         let redrawn = super::runner::redraw_chain_start_for(
-            config, estimate, starts, n_chains, chain_id, seed, attempt + 1,
+            config, estimate, starts, n_chains, chain_id, config.starts_seed, attempt + 1,
         )?;
         guarded.refused.extend(redrawn.rejected);
         guarded.start = config.layout.instantiate(&redrawn.start, &super::layout::GridPoint::empty())
@@ -256,7 +256,7 @@ fn run_method_with_noise_pairs(
     // Build FitRunConfig once with the resolved reparameterization plan.
     // PMMH and ODE MH support boxed targets via exact out-of-box rejection and
     // do not require second derivatives.
-    let config = FitRunConfig::build_with_reparams(
+    let mut config = FitRunConfig::build_with_reparams(
         fit, Some(&method.algorithm), steps,
         &method.reparameterizations,
         sim::inference::parameter_plan::PlanCapabilities::PMMH_OR_MH,
@@ -264,6 +264,7 @@ fn run_method_with_noise_pairs(
         1.0, 1,
         seed,
     )?;
+    config.starts_seed = method.starts_seed.unwrap_or(seed);
 
     // The registry caveat, with the series length it is about: the data are
     // bound now, so `config.observations` is the series the likelihood sums
@@ -333,8 +334,11 @@ fn run_method_with_noise_pairs(
     // (`chain_starts::draw_chain_starts`). `draw_chain_starts_for` runs
     // `check_params` on every chain and redraws where allowed before any
     // pre-run check evaluates.
-    let drawn = super::runner::draw_chain_starts_for(&config, estimate, starts, n_chains, seed)
+    let drawn = super::runner::draw_chain_starts_for(&config, estimate, starts, n_chains, config.starts_seed)
         .map_err(|e| format!("{method_name}: {e}"))?;
+    for note in super::chain_starts::from_fit_selection_notes(&drawn) {
+        out.say(format_args!("  {} {}", crate::out::paint::note_tag(), note));
+    }
     for note in super::chain_starts::check_params_redraw_notes(&drawn, "chain") {
         out.say(format_args!("  {} {}", crate::out::paint::note_tag(), note));
     }
@@ -1243,6 +1247,20 @@ fn run_method_with_noise_pairs(
         // was assessable.
         chain_init_source: Some(drawn.rule.spelled()),
         chain_starts_kind: Some(drawn.rule.kind()),
+        chain_origins: drawn.origins(),
+        chain_parent_chains: drawn.parent_chains(),
+        root_fit_id: drawn.root_fit_id.clone(),
+        starts_ancestry: Some(drawn.ancestry),
+        from_fit_source_logliks: drawn
+            .from_fit_info
+            .as_ref()
+            .map(|i| i.selected_logliks.clone())
+            .unwrap_or_default(),
+        from_fit_source_ses: drawn
+            .from_fit_info
+            .as_ref()
+            .map(|i| i.selected_ses.clone())
+            .unwrap_or_default(),
         // Deterministic ODE dt-check at the MAP (above); `None` on the PMMH
         // path (the PF dt-check is wired on the IF2 path).
         dt_check: dt_check_result,

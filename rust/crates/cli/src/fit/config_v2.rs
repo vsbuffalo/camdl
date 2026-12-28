@@ -1545,6 +1545,12 @@ pub struct Method {
     /// Where the chains begin. See [`ChainStarts`] for the wire form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starts: Option<ChainStarts>,
+    /// Optional RNG seed dedicated to stochastic chain-start generation
+    /// (`uniform`, `uniform_unconstrained`, `lhs`, `from_prior`, `from_posterior`
+    /// row shuffling, and `from_fit` jitter). Defaults to the run's `seed` when
+    /// omitted. Overridden by `--starts-seed` on the CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_seed: Option<u64>,
     /// Selected reparameterization map names, declared in the model's
     /// `reparameterizations { }` block. Overridden by `--reparameterization`
     /// or `--no-reparameterizations` on `fit run`.
@@ -2979,6 +2985,7 @@ fn validate_method_keys(contents: &str, method: &Method) -> Result<(), String> {
         .and_then(|v| v.as_object().map(|o| o.keys().cloned().collect()))
         .unwrap_or_default();
     known.insert("starts".into());
+    known.insert("starts_seed".into());
     known.insert("reparameterizations".into());
     // Serialized only off their default; still legitimate keys.
     if matches!(
@@ -4340,6 +4347,7 @@ impl Algorithm {
         let m = Method {
             algorithm: self.clone(),
             starts: Some(crate::fit::starts::ChainStarts::from_prior()),
+            starts_seed: None,
             reparameterizations: Vec::new(),
         };
         crate::fit_store::MethodIdentity::of(&m, &no_steps(self), &[]).expect("a finite method keys").1
@@ -8705,6 +8713,7 @@ decibans_thresh = 100.0
                 prior_only: PriorOnlyPolicy::Warn,
             },
             starts: Some(ChainStarts::uniform_unconstrained()),
+            starts_seed: None,
             reparameterizations: Vec::new(),
         }
     }
@@ -8722,6 +8731,7 @@ decibans_thresh = 100.0
                 prior_only: PriorOnlyPolicy::Warn,
             },
             starts: Some(ChainStarts::uniform_unconstrained()),
+            starts_seed: None,
             reparameterizations: Vec::new(),
         }
     }
@@ -8965,6 +8975,7 @@ decibans_thresh = 100.0
         Method {
             algorithm,
             starts: Some(ChainStarts::uniform_unconstrained()),
+            starts_seed: None,
             reparameterizations: Vec::new(),
         }
     }

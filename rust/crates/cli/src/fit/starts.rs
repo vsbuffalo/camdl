@@ -42,6 +42,136 @@ use crate::chain_selection::{ChainSelection, Polarity};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handle(pub String);
 
+/// Non-negative finite float with canonical bit equality (`-0.0` normalized to
+/// `+0.0`), used for `from_fit`'s `jitter` standard deviation so [`Spread`] and
+/// [`ChainStarts`] keep `Eq`.
+#[derive(Debug, Clone, Copy)]
+pub struct NonNegFinite(f64);
+
+impl NonNegFinite {
+    pub fn new(v: f64) -> Result<Self, String> {
+        if !v.is_finite() || v < 0.0 {
+            return Err(format!("expected a finite non-negative number, got {v}"));
+        }
+        Ok(Self(if v == 0.0 { 0.0 } else { v }))
+    }
+
+    pub fn value(self) -> f64 {
+        self.0
+    }
+
+    pub fn is_zero(self) -> bool {
+        self.0 == 0.0
+    }
+}
+
+impl PartialEq for NonNegFinite {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for NonNegFinite {}
+
+impl std::fmt::Display for NonNegFinite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl Serialize for NonNegFinite {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        ser.serialize_f64(self.0)
+    }
+}
+
+/// Start-independence ancestry carried across multi-stage `from_fit` runs.
+///
+/// Prevents a point-start fit (`single`, `from_mle`, `from_params`) from
+/// acquiring apparent independent multi-start evidence by fanning out through
+/// `from_fit`, and keeps external-table starts (`from_table`) distinct from
+/// verified independent draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartAncestry {
+    /// Chains descend from distinct, independently drawn starts
+    /// (`uniform`, `uniform_unconstrained`, `lhs`, `from_prior`,
+    /// `from_posterior`).
+    Independent,
+    /// Every chain descends from one shared starting point (`single`,
+    /// `from_mle`, `from_params`, or a `from_fit` run whose source ancestry
+    /// was `PointShared`).
+    PointShared,
+    /// Chains descend from an analyst-supplied `from_table` whose row-to-row
+    /// independence camdl cannot verify.
+    UnknownExternal,
+}
+
+impl StartAncestry {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StartAncestry::Independent => "independent",
+            StartAncestry::PointShared => "point_shared",
+            StartAncestry::UnknownExternal => "unknown_external",
+        }
+    }
+
+    /// The intrinsic ancestry of a non-`from_fit` rule (for `from_fit`,
+    /// ancestry is inherited from the source fit's provenance).
+    pub fn of_rule(rule: &ChainStarts) -> Self {
+        match rule {
+            ChainStarts::Point(_) => StartAncestry::PointShared,
+            ChainStarts::Spread(Spread::FromTable { .. }) => StartAncestry::UnknownExternal,
+            ChainStarts::Spread(_) => StartAncestry::Independent,
+        }
+    }
+}
+
+/// Parse `--starts-top N`: positive integer (`>= 1`).
+pub fn parse_starts_top(s: &str) -> Result<usize, String> {
+    let n: usize = s.trim().parse().map_err(|_| {
+        format!("--starts-top expects a positive integer (>= 1), got `{s}`")
+    })?;
+    if n == 0 {
+        return Err("--starts-top must be at least 1, got 0".to_string());
+    }
+    Ok(n)
+}
+
+/// Parse `--starts-jitter SIGMA`: finite non-negative float.
+pub fn parse_starts_jitter(s: &str) -> Result<NonNegFinite, String> {
+    let v: f64 = s.trim().parse().map_err(|_| {
+        format!("--starts-jitter expects a finite non-negative number, got `{s}`")
+    })?;
+    NonNegFinite::new(v).map_err(|e| format!("--starts-jitter: {e}"))
+}
+
+/// Apply `--starts-top`, `--starts-jitter`, and `--starts-distinct-origins` to
+/// the starts rule in force; only `from_fit` accepts them.
+pub fn apply_from_fit_options(
+    rule: Option<ChainStarts>,
+    top: Option<usize>,
+    jitter: Option<NonNegFinite>,
+    distinct_origins: bool,
+    run: &str,
+) -> Result<Option<ChainStarts>, String> {
+    if top.is_none() && jitter.is_none() && !distinct_origins {
+        return Ok(rule);
+    }
+    let mut flags = Vec::new();
+    if top.is_some() { flags.push("--starts-top"); }
+    if jitter.is_some() { flags.push("--starts-jitter"); }
+    if distinct_origins { flags.push("--starts-distinct-origins"); }
+    let flags_str = flags.join(", ");
+    let rule = rule.ok_or_else(|| format!(
+        "{flags_str} qualifies a `from_fit` rule, and this {run} names no starts rule; \
+         add `--starts from_fit=@handle`"
+    ))?;
+    rule.with_from_fit_options(top, jitter, distinct_origins)
+        .map(Some)
+        .map_err(|e| format!("{flags_str}: {e}"))
+}
+
 /// The CLI spelling of a `from_posterior` chain subset, `--starts-chains
 /// 0,1,2,4`: a [`ChainSelection`] that keeps the named chains.
 ///
@@ -106,6 +236,16 @@ pub enum Spread {
     /// fewer rows than chains.
     /// `chains` restricts the cloud to those source chains' rows.
     FromPosterior { source: Handle, chains: Option<ChainSelection> },
+    /// Top-k chain end points of a stored optimizer or IF2 fit (`if2`, `nl-*`),
+    /// fanned out across chains `0..n_chains`: chains `0..k` are bit-exact
+    /// copies, chains `k..n_chains` are jittered on each parameter's canonical
+    /// unconstrained scale.
+    FromFit {
+        source: Handle,
+        top: Option<usize>,
+        jitter: Option<NonNegFinite>,
+        distinct_origins: bool,
+    },
     /// One row per chain from an analyst-supplied TSV of start points:
     /// chain `i` starts at row `i` (0-based, no shuffle and no redraw).
     /// The file must have at least as many rows as chains and one column
@@ -146,6 +286,7 @@ pub const BARE_RULES: &str = "uniform_unconstrained, lhs, uniform, from_prior, s
 /// The sourced spellings, for error messages.
 pub const SOURCED_RULES: &str =
     "{ from_posterior = \"@handle\" } (optionally with `chains = [..]`), \
+     { from_fit = \"@handle\" } (optionally with `top`, `jitter`, `distinct_origins`), \
      { from_table = \"starts.tsv\" }, { from_mle = \"@handle\" }, \
      { from_params = \"params.toml\" }";
 
@@ -171,6 +312,24 @@ impl ChainStarts {
         matches!(self, ChainStarts::Point(_))
     }
 
+    /// Does this rule draw from a starts RNG (so `[method] starts_seed` affects
+    /// the generated starts)?
+    pub fn uses_starts_seed(&self) -> bool {
+        match self {
+            ChainStarts::Spread(
+                Spread::UniformUnconstrained
+                | Spread::Lhs
+                | Spread::Uniform
+                | Spread::FromPrior
+                | Spread::FromPosterior { .. },
+            ) => true,
+            ChainStarts::Spread(Spread::FromFit { jitter, .. }) => {
+                jitter.is_some_and(|j| !j.is_zero())
+            }
+            ChainStarts::Point(_) | ChainStarts::Spread(Spread::FromTable { .. }) => false,
+        }
+    }
+
     /// The rule's tag: the bare spelling, or the sourced rule's key. One
     /// spelling per rule across `fit_state.toml`, `chain_starts.tsv` and
     /// `run.json`.
@@ -181,6 +340,7 @@ impl ChainStarts {
             ChainStarts::Spread(Spread::Uniform) => "uniform",
             ChainStarts::Spread(Spread::FromPrior) => "from_prior",
             ChainStarts::Spread(Spread::FromPosterior { .. }) => "from_posterior",
+            ChainStarts::Spread(Spread::FromFit { .. }) => "from_fit",
             ChainStarts::Spread(Spread::FromTable { .. }) => "from_table",
             ChainStarts::Point(Point::Declared) => "single",
             ChainStarts::Point(Point::FromMle { .. }) => "from_mle",
@@ -209,9 +369,57 @@ impl ChainStarts {
         if let Some(chains) = self.chains() {
             return serde_json::json!({ self.tag(): { "chains": kept_ids(chains) } });
         }
+        if let ChainStarts::Spread(Spread::FromFit { top, jitter, distinct_origins, .. }) = self {
+            let jitter = jitter.filter(|j| !j.is_zero());
+            if top.is_none() && jitter.is_none() && !*distinct_origins {
+                return serde_json::Value::String(self.tag().to_string());
+            }
+            let mut opts = serde_json::Map::new();
+            if let Some(t) = *top {
+                opts.insert("top".into(), serde_json::json!(t));
+            }
+            if let Some(j) = jitter {
+                opts.insert("jitter".into(), serde_json::json!(j.value()));
+            }
+            if *distinct_origins {
+                opts.insert("distinct_origins".into(), serde_json::json!(true));
+            }
+            return serde_json::json!({ self.tag(): opts });
+        }
         match self.source() {
             Some(_) => serde_json::Value::String(self.tag().to_string()),
             None => serde_json::to_value(self).unwrap_or(serde_json::Value::Null),
+        }
+    }
+
+    /// Apply `from_fit` fan-out qualifiers (`top`, `jitter`, `distinct_origins`).
+    /// Only `from_fit` accepts these options; any other rule is refused.
+    pub fn with_from_fit_options(
+        self,
+        top: Option<usize>,
+        jitter: Option<NonNegFinite>,
+        distinct_origins: bool,
+    ) -> Result<Self, String> {
+        if let Some(0) = top {
+            return Err("`top` must be at least 1, got 0".to_string());
+        }
+        match self {
+            ChainStarts::Spread(Spread::FromFit {
+                source,
+                top: cur_top,
+                jitter: cur_jitter,
+                distinct_origins: cur_distinct,
+            }) => Ok(ChainStarts::Spread(Spread::FromFit {
+                source,
+                top: top.or(cur_top),
+                jitter: jitter.or(cur_jitter),
+                distinct_origins: cur_distinct || distinct_origins,
+            })),
+            other => Err(format!(
+                "rule is `{}`; `top`, `jitter`, and `distinct_origins` apply only to `from_fit`. \
+                 Write `starts = {{ from_fit = \"@handle\", ... }}` or `--starts from_fit=@handle`",
+                other.tag()
+            )),
         }
     }
 
@@ -251,6 +459,7 @@ impl ChainStarts {
     pub fn source(&self) -> Option<String> {
         match self {
             ChainStarts::Spread(Spread::FromPosterior { source, .. })
+            | ChainStarts::Spread(Spread::FromFit { source, .. })
             | ChainStarts::Point(Point::FromMle { source }) => Some(source.0.clone()),
             ChainStarts::Spread(Spread::FromTable { path })
             | ChainStarts::Point(Point::FromParams { path }) => {
@@ -263,6 +472,19 @@ impl ChainStarts {
     /// The rule as a reader of `fit.toml` would write it: the tag, then the
     /// source when there is one (`from_mle @mle`).
     pub fn spelled(&self) -> String {
+        if let ChainStarts::Spread(Spread::FromFit { source, top, jitter, distinct_origins }) = self {
+            let mut s = format!("from_fit {}", source.0);
+            if let Some(t) = top {
+                s.push_str(&format!(" top {t}"));
+            }
+            if let Some(j) = jitter.filter(|j| !j.is_zero()) {
+                s.push_str(&format!(" jitter {}", j.value()));
+            }
+            if *distinct_origins {
+                s.push_str(" distinct_origins");
+            }
+            return s;
+        }
         match (self.source(), self.chains()) {
             (Some(src), Some(ch)) => format!("{} {} chains {}", self.tag(), src, ch.ids_csv()),
             (Some(src), None) => format!("{} {}", self.tag(), src),
@@ -311,6 +533,15 @@ impl ChainStarts {
             "from_posterior" | "from-posterior" => {
                 let src = sourced("a fit handle or a draws TSV")?;
                 Ok(ChainStarts::Spread(Spread::FromPosterior { source: Handle(src), chains: None }))
+            }
+            "from_fit" | "from-fit" => {
+                let src = sourced("a stored optimizer/IF2 fit handle")?;
+                Ok(ChainStarts::Spread(Spread::FromFit {
+                    source: Handle(src),
+                    top: None,
+                    jitter: None,
+                    distinct_origins: false,
+                }))
             }
             "from_table" | "from-table" => {
                 let src = sourced("a start-points TSV path")?;
@@ -383,11 +614,15 @@ enum Wire {
     Table(BTreeMap<String, WireValue>),
 }
 
-/// A table entry: a rule's source (a string), or `from_posterior`'s
-/// `chains` (a list of chain ids).
+/// A table entry: a rule's source (string), `from_posterior`'s `chains` (list
+/// of chain ids), or `from_fit`'s `top` (int), `jitter` (number), and
+/// `distinct_origins` (bool).
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum WireValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
     Source(String),
     Chains(Vec<i64>),
 }
@@ -403,8 +638,12 @@ impl<'de> Deserialize<'de> for ChainStarts {
         })? {
             Wire::Bare(name) => ChainStarts::from_parts(&name, None).map_err(D::Error::custom),
             Wire::Table(mut map) => {
-                // `chains` qualifies `from_posterior`; every other key names a rule.
+                // Qualifiers: `chains` (`from_posterior`); `top`, `jitter`,
+                // `distinct_origins` (`from_fit`). Every other key names a rule.
                 let chains = map.remove("chains");
+                let top_raw = map.remove("top");
+                let jitter_raw = map.remove("jitter");
+                let distinct_raw = map.remove("distinct_origins");
                 if map.len() != 1 {
                     return Err(D::Error::custom(format!(
                         "`starts` names one sourced rule, got {} keys ({}); expected one of \
@@ -416,28 +655,69 @@ impl<'de> Deserialize<'de> for ChainStarts {
                 let (name, source) = map.into_iter().next().expect("one entry");
                 let source = match source {
                     WireValue::Source(s) => s,
-                    WireValue::Chains(_) => return Err(D::Error::custom(format!(
-                        "`starts.{name}` is a source (a fit handle or a file path), not a list"
+                    _ => return Err(D::Error::custom(format!(
+                        "`starts.{name}` is a source (a fit handle or a file path), not a list or scalar"
                     ))),
                 };
-                let rule = ChainStarts::from_parts(&name, Some(&source)).map_err(D::Error::custom)?;
-                match chains {
-                    None => Ok(rule),
-                    Some(WireValue::Chains(ids)) => {
-                        let ids = ids
-                            .into_iter()
-                            .map(|i| usize::try_from(i).map_err(|_| format!(
-                                "`chains` lists {i}: chain ids are counted from 0")))
-                            .collect::<Result<Vec<_>, _>>()
-                            .map_err(D::Error::custom)?;
-                        let subset = ChainSelection::from_ids(ids, Polarity::Keep, "`chains`")
-                            .map_err(D::Error::custom)?;
-                        rule.with_chains(subset).map_err(D::Error::custom)
-                    }
-                    Some(WireValue::Source(s)) => Err(D::Error::custom(format!(
-                        "`chains` is a list of chain ids (`chains = [0, 1]`), got the string `{s}`"
-                    ))),
+                let mut rule = ChainStarts::from_parts(&name, Some(&source)).map_err(D::Error::custom)?;
+                if let Some(ch_val) = chains {
+                    rule = match ch_val {
+                        WireValue::Chains(ids) => {
+                            let ids = ids
+                                .into_iter()
+                                .map(|i| usize::try_from(i).map_err(|_| format!(
+                                    "`chains` lists {i}: chain ids are counted from 0")))
+                                .collect::<Result<Vec<_>, _>>()
+                                .map_err(D::Error::custom)?;
+                            let subset = ChainSelection::from_ids(ids, Polarity::Keep, "`chains`")
+                                .map_err(D::Error::custom)?;
+                            rule.with_chains(subset).map_err(D::Error::custom)?
+                        }
+                        WireValue::Source(s) => return Err(D::Error::custom(format!(
+                            "`chains` is a list of chain ids (`chains = [0, 1]`), got the string `{s}`"
+                        ))),
+                        _ => return Err(D::Error::custom(
+                            "`chains` must be a list of chain ids (`chains = [0, 1]`)"
+                        )),
+                    };
                 }
+                let top = match top_raw {
+                    None => None,
+                    Some(WireValue::Int(n)) if n >= 1 => Some(usize::try_from(n).map_err(|_| {
+                        D::Error::custom(format!("`top` value {n} is out of range"))
+                    })?),
+                    Some(WireValue::Int(n)) => return Err(D::Error::custom(format!(
+                        "`top` must be a positive integer (>= 1), got {n}"
+                    ))),
+                    Some(_) => return Err(D::Error::custom(
+                        "`top` must be a positive integer (`top = 8`)"
+                    )),
+                };
+                let jitter = match jitter_raw {
+                    None => None,
+                    Some(WireValue::Float(x)) => Some(
+                        NonNegFinite::new(x).map_err(|e| D::Error::custom(format!("`jitter`: {e}")))?
+                    ),
+                    Some(WireValue::Int(n)) => Some(
+                        NonNegFinite::new(n as f64).map_err(|e| D::Error::custom(format!("`jitter`: {e}")))?
+                    ),
+                    Some(_) => return Err(D::Error::custom(
+                        "`jitter` must be a finite non-negative number (`jitter = 0.05`)"
+                    )),
+                };
+                let distinct_origins = match distinct_raw {
+                    None => false,
+                    Some(WireValue::Bool(b)) => b,
+                    Some(_) => return Err(D::Error::custom(
+                        "`distinct_origins` must be a boolean (`distinct_origins = true`)"
+                    )),
+                };
+                if top.is_some() || jitter.is_some() || distinct_raw.is_some() {
+                    rule = rule
+                        .with_from_fit_options(top, jitter, distinct_origins)
+                        .map_err(D::Error::custom)?;
+                }
+                Ok(rule)
             }
         }
     }
@@ -447,18 +727,39 @@ impl Serialize for ChainStarts {
     /// The same shape a user writes, so the identity payload's bytes match a
     /// hand-written equivalent: a bare string, or a one-key map.
     fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
-        match self.source() {
-            None => ser.serialize_str(self.tag()),
-            Some(src) => {
+        match self {
+            ChainStarts::Spread(Spread::FromFit { source, top, jitter, distinct_origins }) => {
                 use serde::ser::SerializeMap;
-                let chains = self.chains();
-                let mut m = ser.serialize_map(Some(1 + usize::from(chains.is_some())))?;
-                m.serialize_entry(self.tag(), &src)?;
-                if let Some(ch) = chains {
-                    m.serialize_entry("chains", &kept_ids(ch))?;
+                let n = 1
+                    + usize::from(top.is_some())
+                    + usize::from(jitter.is_some())
+                    + usize::from(*distinct_origins);
+                let mut m = ser.serialize_map(Some(n))?;
+                m.serialize_entry("from_fit", &source.0)?;
+                if let Some(t) = top {
+                    m.serialize_entry("top", t)?;
+                }
+                if let Some(j) = jitter {
+                    m.serialize_entry("jitter", j)?;
+                }
+                if *distinct_origins {
+                    m.serialize_entry("distinct_origins", &true)?;
                 }
                 m.end()
             }
+            _ => match self.source() {
+                None => ser.serialize_str(self.tag()),
+                Some(src) => {
+                    use serde::ser::SerializeMap;
+                    let chains = self.chains();
+                    let mut m = ser.serialize_map(Some(1 + usize::from(chains.is_some())))?;
+                    m.serialize_entry(self.tag(), &src)?;
+                    if let Some(ch) = chains {
+                        m.serialize_entry("chains", &kept_ids(ch))?;
+                    }
+                    m.end()
+                }
+            },
         }
     }
 }
@@ -685,6 +986,12 @@ mod tests {
             ChainStarts::Spread(Spread::Uniform),
             ChainStarts::Spread(Spread::FromPrior),
             ChainStarts::Spread(Spread::FromPosterior { source: Handle("@a".into()), chains: None }),
+            ChainStarts::Spread(Spread::FromFit {
+                source: Handle("@a".into()),
+                top: None,
+                jitter: None,
+                distinct_origins: false,
+            }),
             ChainStarts::Spread(Spread::FromTable { path: "s.tsv".into() }),
             ChainStarts::Point(Point::Declared),
             ChainStarts::Point(Point::FromMle { source: Handle("@a".into()) }),
@@ -710,5 +1017,44 @@ mod tests {
             ChainStarts::Point(Point::FromMle { source: Handle("@mle".into()) }).describe(),
             "from_mle @mle (every chain at one point)"
         );
+    }
+
+    #[test]
+    fn from_fit_parses_options_round_trips_and_keys_identity() {
+        let plain = parse("starts = { from_fit = \"@scout\" }").unwrap();
+        assert_eq!(plain.identity_value(), serde_json::json!("from_fit"));
+        let zero_jitter = parse("starts = { from_fit = \"@scout\", jitter = 0, distinct_origins = false }").unwrap();
+        assert_eq!(zero_jitter.identity_value(), plain.identity_value());
+
+        let full = parse("starts = { from_fit = \"@scout\", top = 8, jitter = 0.05, distinct_origins = true }").unwrap();
+        assert_eq!(
+            full,
+            ChainStarts::Spread(Spread::FromFit {
+                source: Handle("@scout".into()),
+                top: Some(8),
+                jitter: Some(NonNegFinite::new(0.05).unwrap()),
+                distinct_origins: true,
+            })
+        );
+        assert_eq!(full.spelled(), "from_fit @scout top 8 jitter 0.05 distinct_origins");
+        assert_eq!(
+            full.identity_value(),
+            serde_json::json!({"from_fit": {"top": 8, "jitter": 0.05, "distinct_origins": true}})
+        );
+        let back = toml::to_string(&Doc { starts: full.clone() }).unwrap();
+        assert_eq!(parse(&back).unwrap(), full, "{back}");
+
+        for (toml, want) in [
+            ("starts = { from_fit = \"@s\", top = 0 }", ">= 1"),
+            ("starts = { from_fit = \"@s\", top = -2 }", ">= 1"),
+            ("starts = { from_fit = \"@s\", jitter = -0.1 }", "non-negative"),
+            ("starts = { from_fit = \"@s\", distinct_origins = \"yes\" }", "boolean"),
+            ("starts = { from_mle = \"@s\", top = 4 }", "only to `from_fit`"),
+            ("starts = { from_fit = \"@s\", chains = [0] }", "only `from_posterior`"),
+            ("starts = { from_fit = \"@s\", bogus = 1 }", "one sourced rule"),
+        ] {
+            let err = parse(toml).expect_err(toml);
+            assert!(err.contains(want), "{toml}: {err}");
+        }
     }
 }

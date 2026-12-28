@@ -173,14 +173,16 @@ fn read_chains(leaf: &Path) -> Vec<Chain> {
         .unwrap_or_else(|e| panic!("reading chain_results.tsv: {e}"));
     let mut lines = text.lines();
     let header: Vec<&str> = lines.next().expect("header").split('\t').collect();
+    let ll_idx = header.iter().position(|h| *h == "loglik").expect("loglik column");
+    let first_param = header.iter().position(|h| *h == "n_evals").expect("n_evals column") + 1;
     lines
         .map(|l| {
             let cols: Vec<&str> = l.split('\t').collect();
             Chain {
-                loglik: cols[1].parse().unwrap(),
-                params: header[4..]
+                loglik: cols[ll_idx].parse().unwrap(),
+                params: header[first_param..]
                     .iter()
-                    .zip(&cols[4..])
+                    .zip(&cols[first_param..])
                     .map(|(n, v)| (n.to_string(), v.parse().unwrap()))
                     .collect(),
             }

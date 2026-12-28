@@ -244,6 +244,9 @@ pub(crate) fn resolve(
                 out.fail(format!("error: {e}"));
             }
         }
+        if let Some(starts_seed) = a.run.starts_seed {
+            method.starts_seed = Some(starts_seed);
+        }
         if let Some(starts) = &a.run.starts {
             method.starts = Some(starts.clone());
         }
@@ -254,6 +257,16 @@ pub(crate) fn resolve(
                 crate::fit::starts::apply_starts_chains(method.starts.clone(), subset, "fit")
                     .unwrap_or_else(|e| out.fail(format!("error: {e}"))));
         }
+        // `--starts-top`, `--starts-jitter`, and `--starts-distinct-origins`
+        // qualify `from_fit` only.
+        method.starts = crate::fit::starts::apply_from_fit_options(
+            method.starts.clone(),
+            a.run.starts_top,
+            a.run.starts_jitter,
+            a.run.starts_distinct_origins,
+            "fit",
+        )
+        .unwrap_or_else(|e| out.fail(format!("error: {e}")));
         // Reparameterization selection precedence (§7):
         // 1. `--no-reparameterizations` selects none, whatever the file says.
         // 2. `--reparameterization NAME` (once or more) replaces the file's list.

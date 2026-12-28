@@ -224,7 +224,16 @@ fn argv(inv: &FitRunInvocation) -> Vec<String> {
             dt,
             sweep,
         },
-        run: crate::args::FitRunFlags { seed, starts, starts_chains, resume },
+        run: crate::args::FitRunFlags {
+            seed,
+            starts_seed,
+            starts,
+            starts_chains,
+            starts_top,
+            starts_jitter,
+            starts_distinct_origins,
+            resume,
+        },
         method:
             crate::args::FitMethodFlags {
                 decibans_thresh,
@@ -270,6 +279,7 @@ fn argv(inv: &FitRunInvocation) -> Vec<String> {
     }
     opt("--dt", dt.map(|x| x.to_string()));
     opt("--seed", seed.map(|x| x.to_string()));
+    opt("--starts-seed", starts_seed.map(|x| x.to_string()));
     opt(
         "--starts",
         starts.as_ref().map(|s| match serde_json::to_value(s).unwrap() {
@@ -282,6 +292,8 @@ fn argv(inv: &FitRunInvocation) -> Vec<String> {
         }),
     );
     opt("--starts-chains", starts_chains.as_ref().map(|c| serde_json::to_value(c).unwrap()["ids"].as_str().unwrap().to_string()));
+    opt("--starts-top", starts_top.map(|x| x.to_string()));
+    opt("--starts-jitter", starts_jitter.map(|x| x.to_string()));
     opt("--resume", resume.clone());
     opt("--decibans-thresh", decibans_thresh.map(|x| x.to_string()));
     opt("--binomial", binomial.map(|b| serde_json::to_value(b).unwrap().as_str().unwrap().to_string()));
@@ -306,6 +318,7 @@ fn argv(inv: &FitRunInvocation) -> Vec<String> {
         }
     };
     flag(*allow_forcing_extrapolation, "--allow-forcing-extrapolation");
+    flag(*starts_distinct_origins, "--starts-distinct-origins");
     flag(*no_dt_check, "--no-dt-check");
     flag(*dt_check_strict, "--dt-check-strict");
     flag(*diagonal_mass, "--diagonal-mass");
@@ -420,6 +433,8 @@ struct Harness {
     base: FitRunInvocation,
     /// Store `fit_pmmh.toml` as `@base` before each run, for `--resume`.
     stores_base: bool,
+    /// Store `fit.toml` as `@scout` before each run, for `--starts from_fit=@scout`.
+    stores_scout: bool,
 }
 
 impl Harness {
@@ -428,6 +443,7 @@ impl Harness {
     fn for_field(name: &str) -> Harness {
         let field = name.rsplit('.').next().unwrap();
         let mut stores_base = false;
+        let mut stores_scout = false;
         let base = match field {
             "max_tree_depth" | "trajectory_warmup" | "csmc_sweeps_per_nuts" | "n_trajectories" | "diagonal_mass"
             | "no_nuts" | "no_ancestor_sampling" => fit_from(&["fit_pgas.toml"]),
@@ -438,6 +454,10 @@ impl Harness {
             // The subset is judged by its own R̂, which a fixture this short
             // need not pass: the verdict is lifted on both sides.
             "starts_chains" => fit_from(&["fit.toml", "--starts", "from_posterior=draws.tsv", "--allow-nonconverged-source"]),
+            "starts_top" | "starts_jitter" | "starts_distinct_origins" => {
+                stores_scout = true;
+                fit_from(&["fit.toml", "--starts", "from_fit=@scout"])
+            }
             "resume" => {
                 stores_base = true;
                 fit_from(&["fit_pmmh_long.toml"])
@@ -446,7 +466,7 @@ impl Harness {
             "no_licm" => fit_from(&["fit_source.toml"]),
             _ => fit_base(),
         };
-        Harness { base, stores_base }
+        Harness { base, stores_base, stores_scout }
     }
 }
 
@@ -511,6 +531,11 @@ impl InputHarness for Harness {
             let base: Vec<String> = ["fit", "run", "fit_pmmh.toml", "--label", "base", "--progress", "none"].map(String::from).into();
             let out = camdl(cwd.path(), &root, &base, &[]);
             assert!(out.status.success(), "the stored base: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        if self.stores_scout {
+            let scout: Vec<String> = ["fit", "run", "fit.toml", "--label", "scout", "--progress", "none"].map(String::from).into();
+            let out = camdl(cwd.path(), &root, &scout, &[]);
+            assert!(out.status.success(), "the stored scout: {}", String::from_utf8_lossy(&out.stderr));
         }
         let out = camdl(cwd.path(), &root, &argv(invocation), &[("RUST_LOG", USE_LOG)]);
         if !out.status.success() {
@@ -899,14 +924,14 @@ const MACOS_AARCH64: Pins = &[
         ("chain_0/parameter_traces.tsv", "0300512af643ec82"),
         ("chain_1/final_params.toml", "c2e9645fa509ce1c"),
         ("chain_1/parameter_traces.tsv", "a92c0dadc4e84868"),
-        ("chain_evaluations.tsv", "fa9c78862f6b6a9a"),
-        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
+        ("chain_evaluations.tsv", "d13ef2cfc1145c9c"),
+        ("chain_starts.tsv", "ad11f6c379bf8ac9"),
         ("diagnostics.json", "5cd12af2ed706bbe"),
         ("diagnostics.tsv", "43eb1f154d3fdc47"),
         ("final_params.toml", "e7d200bbcc6cd4b9"),
-        ("fit_state.toml", "e70076dee2672448"),
+        ("fit_state.toml", "e98bce83f40320e1"),
         ("mle_params.toml", "ec945fe6ed3c6f69"),
-        ("summary.json", "5c44bf5050318510"),
+        ("summary.json", "14e2b53046eb62cb"),
     ]),
     ("pgas", &[
         ("chain_0/restart_states.tsv", "85f258894e485539"),
@@ -917,58 +942,58 @@ const MACOS_AARCH64: Pins = &[
         ("chain_1/trace.tsv", "912e568407145bb8"),
         ("chain_1/trajectories.json", "eeaadccdfd0124cf"),
         ("chain_1/trajectories.tsv", "7875125e6c711fa6"),
-        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
+        ("chain_starts.tsv", "ad11f6c379bf8ac9"),
         ("cross_chain_compat.json", "0d0995fb47029475"),
         ("diagnostics.json", "554ca62c723adf39"),
         ("draws.tsv", "07ec815809e98d24"),
         ("filter_ess.tsv", "23a7db759c3e7836"),
-        ("fit_state.toml", "2ce0cac47f358379"),
+        ("fit_state.toml", "b110b18133e979bd"),
         ("pgas_summary.json", "32f15d803f9b97c4"),
         ("summary.json", "22c8b29fdab88b2f"),
     ]),
     ("pmmh", &[
         ("chain_0/trace.tsv", "c296ee2065b9d8f7"),
         ("chain_1/trace.tsv", "b41ebe64885a4525"),
-        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
+        ("chain_starts.tsv", "ad11f6c379bf8ac9"),
         ("diagnostics.json", "801b17ac3ab0a634"),
         ("draws.tsv", "37f16833587fa62a"),
-        ("fit_state.toml", "7e95bb6ad80df741"),
+        ("fit_state.toml", "cef6a21f5324ef37"),
         ("pmmh_summary.json", "21dce365b1f06fa9"),
         ("summary.json", "6ad5f708597c2778"),
     ]),
     ("mh", &[
         ("chain_0/trace.tsv", "d0b313db6bc1fdb5"),
         ("chain_1/trace.tsv", "70c9bf203d8d9f4e"),
-        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
+        ("chain_starts.tsv", "ad11f6c379bf8ac9"),
         ("diagnostics.json", "c47fc0a9a63a9e98"),
         ("draws.tsv", "5c2b654ea759df2b"),
-        ("fit_state.toml", "1c836c91c69933c3"),
+        ("fit_state.toml", "9d1b082180e2adac"),
         ("mh_summary.json", "d308b2a98b0af1a8"),
         ("summary.json", "bb5eb17071ef9fa0"),
     ]),
     ("sbplx", &[
-        ("chain_results.tsv", "4b2e504e5b997870"),
-        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
+        ("chain_results.tsv", "59b6dd27ed1add36"),
+        ("chain_starts.tsv", "ad11f6c379bf8ac9"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
-        ("fit_state.toml", "cf19381de4ef68fe"),
+        ("fit_state.toml", "a424dc40598cbc0a"),
         ("mle_params.toml", "88d3fa2350bf48ad"),
-        ("summary.json", "3c7bf0af4af03718"),
+        ("summary.json", "90724be602e3fd0e"),
     ]),
     ("bobyqa", &[
-        ("chain_results.tsv", "6fba3c3c0f0cd374"),
-        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
+        ("chain_results.tsv", "66433ab8cbbf2662"),
+        ("chain_starts.tsv", "ad11f6c379bf8ac9"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
-        ("fit_state.toml", "df0c7b8633499e02"),
+        ("fit_state.toml", "c5648b938ca40315"),
         ("mle_params.toml", "45649b1c0ce0709c"),
-        ("summary.json", "6ceed31db7e17910"),
+        ("summary.json", "71e6e4f7efa8a633"),
     ]),
     ("lbfgs", &[
-        ("chain_results.tsv", "d550adc39598cc98"),
-        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
+        ("chain_results.tsv", "995c96be6c3a3b05"),
+        ("chain_starts.tsv", "ad11f6c379bf8ac9"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
-        ("fit_state.toml", "344caf194f72d5d3"),
+        ("fit_state.toml", "92ac33608a717136"),
         ("mle_params.toml", "45bc49669e2a80f5"),
-        ("summary.json", "09c88b923a546b6f"),
+        ("summary.json", "dc95c1a6b8c3b69f"),
     ]),
 ];
 
@@ -982,7 +1007,7 @@ const LINUX: Pins = &[
         ("chain_1/final_params.toml", "c2e9645fa509ce1c"),
         ("chain_1/parameter_traces.tsv", "12ab65ee5c2a0d14"),
         ("chain_evaluations.tsv", "7bbf97e8530c7563"),
-        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
+        ("chain_starts.tsv", "ad11f6c379bf8ac9"),
         ("diagnostics.json", "5cd12af2ed706bbe"),
         ("diagnostics.tsv", "43eb1f154d3fdc47"),
         ("final_params.toml", "e7d200bbcc6cd4b9"),
@@ -999,7 +1024,7 @@ const LINUX: Pins = &[
         ("chain_1/trace.tsv", "b9f666cf6af0bc53"),
         ("chain_1/trajectories.json", "eeaadccdfd0124cf"),
         ("chain_1/trajectories.tsv", "7875125e6c711fa6"),
-        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
+        ("chain_starts.tsv", "ad11f6c379bf8ac9"),
         ("cross_chain_compat.json", "e86443af7f4f4e63"),
         ("diagnostics.json", "554ca62c723adf39"),
         ("draws.tsv", "cc1492fabc0e6d80"),
@@ -1011,46 +1036,46 @@ const LINUX: Pins = &[
     ("pmmh", &[
         ("chain_0/trace.tsv", "008c4707136beb07"),
         ("chain_1/trace.tsv", "b41ebe64885a4525"),
-        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
+        ("chain_starts.tsv", "ad11f6c379bf8ac9"),
         ("diagnostics.json", "801b17ac3ab0a634"),
         ("draws.tsv", "727dde1f9a71e644"),
-        ("fit_state.toml", "7e95bb6ad80df741"),
+        ("fit_state.toml", "cef6a21f5324ef37"),
         ("pmmh_summary.json", "21dce365b1f06fa9"),
         ("summary.json", "0b79cb22463e041d"),
     ]),
     ("mh", &[
         ("chain_0/trace.tsv", "6a5254c0716fc229"),
         ("chain_1/trace.tsv", "70c9bf203d8d9f4e"),
-        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
+        ("chain_starts.tsv", "ad11f6c379bf8ac9"),
         ("diagnostics.json", "c47fc0a9a63a9e98"),
         ("draws.tsv", "a4a42fe414e2e98d"),
-        ("fit_state.toml", "1c836c91c69933c3"),
+        ("fit_state.toml", "9d1b082180e2adac"),
         ("mh_summary.json", "60ba4c9fa034cef1"),
         ("summary.json", "f8b954421e95968f"),
     ]),
     ("sbplx", &[
-        ("chain_results.tsv", "4b2e504e5b997870"),
-        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
+        ("chain_results.tsv", "59b6dd27ed1add36"),
+        ("chain_starts.tsv", "ad11f6c379bf8ac9"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
-        ("fit_state.toml", "cf19381de4ef68fe"),
+        ("fit_state.toml", "a424dc40598cbc0a"),
         ("mle_params.toml", "88d3fa2350bf48ad"),
-        ("summary.json", "3c7bf0af4af03718"),
+        ("summary.json", "90724be602e3fd0e"),
     ]),
     ("bobyqa", &[
-        ("chain_results.tsv", "6fba3c3c0f0cd374"),
-        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
+        ("chain_results.tsv", "66433ab8cbbf2662"),
+        ("chain_starts.tsv", "ad11f6c379bf8ac9"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
-        ("fit_state.toml", "df0c7b8633499e02"),
+        ("fit_state.toml", "c5648b938ca40315"),
         ("mle_params.toml", "45649b1c0ce0709c"),
-        ("summary.json", "6ceed31db7e17910"),
+        ("summary.json", "71e6e4f7efa8a633"),
     ]),
     ("lbfgs", &[
-        ("chain_results.tsv", "d550adc39598cc98"),
-        ("chain_starts.tsv", "c6c12c89dbbb2bbb"),
+        ("chain_results.tsv", "995c96be6c3a3b05"),
+        ("chain_starts.tsv", "ad11f6c379bf8ac9"),
         ("diagnostics.json", "4f53cda18c2baa0c"),
-        ("fit_state.toml", "344caf194f72d5d3"),
+        ("fit_state.toml", "92ac33608a717136"),
         ("mle_params.toml", "45bc49669e2a80f5"),
-        ("summary.json", "09c88b923a546b6f"),
+        ("summary.json", "dc95c1a6b8c3b69f"),
     ]),
 ];
 
@@ -1587,12 +1612,17 @@ fn nl_sbplx_writes_chain_starts_matching_fit_starts() {
     // Extract (chain_id, beta, gamma) from chain_starts.tsv (skipping `#` comment lines).
     let mut cs_lines = cs_text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
     let cs_hdr: Vec<&str> = cs_lines.next().expect("chain_starts header").split('\t').collect();
-    assert_eq!(cs_hdr, vec!["chain_id", "attempt", "status", "source", "beta", "gamma", "ess", "reason"]);
+    assert_eq!(
+        cs_hdr,
+        vec!["chain_id", "attempt", "status", "source", "origin", "parent_chain", "beta", "gamma", "ess", "reason"]
+    );
     let cs_rows: Vec<(String, String, String)> = cs_lines
         .map(|l| {
             let cols: Vec<&str> = l.split('\t').collect();
             assert_eq!(cols[2], "accepted");
-            (cols[0].to_string(), cols[4].to_string(), cols[5].to_string())
+            assert_eq!(cols[4], cols[0], "stage-1 origin must equal chain_id");
+            assert_eq!(cols[5], "", "stage-1 parent_chain must be empty");
+            (cols[0].to_string(), cols[6].to_string(), cols[7].to_string())
         })
         .collect();
 

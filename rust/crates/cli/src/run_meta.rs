@@ -1231,6 +1231,8 @@ mod tests {
             let cs = DrawnStarts::fresh(
                 vec![ChainStart {
                     chain_id: 0,
+                    origin: "0".to_string(),
+                    parent_chain: None,
                     values: HashMap::from([("beta".into(), 0.5_f64)]),
                     source: InitSource::WrittenStart,
                 }],
@@ -1258,11 +1260,15 @@ mod tests {
         let starts = vec![
             ChainStart {
                 chain_id: 0,
+                origin: "0".to_string(),
+                parent_chain: None,
                 values: HashMap::from([("beta".into(), 0.1_f64)]),
                 source: InitSource::PriorDraw { seed: 42 },
             },
             ChainStart {
                 chain_id: 1,
+                origin: "1".to_string(),
+                parent_chain: None,
                 values: HashMap::from([("beta".into(), 0.2_f64)]),
                 source: InitSource::PosteriorRow {
                     row: 7, path: "/tmp/draws.tsv".into(),
@@ -1270,11 +1276,15 @@ mod tests {
             },
             ChainStart {
                 chain_id: 2,
+                origin: "0".to_string(),
+                parent_chain: None,
                 values: HashMap::from([("beta".into(), 0.3_f64)]),
                 source: InitSource::MlePoint { path: "/tmp/mle.toml".into() },
             },
             ChainStart {
                 chain_id: 3,
+                origin: "0".to_string(),
+                parent_chain: None,
                 values: HashMap::from([("beta".into(), 0.4_f64)]),
                 source: InitSource::ParamsPoint {
                     path: "/tmp/params.toml".into(),
@@ -1282,6 +1292,8 @@ mod tests {
             },
             ChainStart {
                 chain_id: 4,
+                origin: "4".to_string(),
+                parent_chain: None,
                 values: HashMap::from([("beta".into(), 0.5_f64)]),
                 source: InitSource::TableRow {
                     row: 4, path: "/tmp/starts.tsv".into(),

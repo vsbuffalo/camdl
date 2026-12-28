@@ -169,6 +169,9 @@ pub struct FitRunConfig {
     pub if2_config: IF2Config,
     pub n_chains: usize,
     pub seed: u64,
+    /// Seed used for stochastic chain-start generation (defaults to `seed`,
+    /// overridden by `[method] starts_seed` / `--starts-seed`).
+    pub starts_seed: u64,
     /// IC-free inference flag. When true, the PF/IF2/PGAS log-likelihood
     /// accumulation skips the first observation (y₁ is still used to
     /// weight and resample — that's how the initial state gets pinned).
@@ -587,6 +590,7 @@ impl FitRunConfig {
             if2_config: config,
             n_chains,
             seed,
+            starts_seed: seed,
             ic_free,
             loglik_eval: super::config_v2::LoglikEvalConfig::default(),
             gate: super::config_v2::GateConfig::default(),
@@ -868,6 +872,10 @@ fn start_origin(source: &super::chain_starts::InitSource) -> String {
         InitSource::PosteriorRow { row, path } | InitSource::TableRow { row, path } => {
             format!("row {row} of {}", path.display())
         }
+        InitSource::FitChain { source_chain, origin, jittered, path } => {
+            let kind = if *jittered { "jittered from" } else { "exact copy of" };
+            format!("{kind} chain {source_chain} (origin {origin}) of {}", path.display())
+        }
         other => format!("drawn by `{}`", other.tag()),
     }
 }
@@ -1005,7 +1013,7 @@ pub fn preflight_spread_starts(
                                 ChainIndex(chain_id), attempt + 1, MAX_START_ATTEMPTS, reason));
                             attempt += 1;
                             let redrawn = redraw_chain_start_for(
-                                config, estimate, starts, n_chains, chain_id, seed, attempt,
+                                config, estimate, starts, n_chains, chain_id, config.starts_seed, attempt,
                             )?;
                             rejected.extend(redrawn.rejected);
                             current = redrawn.start;
@@ -1052,8 +1060,13 @@ pub fn record_chain_starts(
     drawn: &super::chain_starts::DrawnStarts,
 ) {
     let records = drawn.records(config.layout.estimated());
-    if let Err(e) = super::chain_starts::write_chain_starts_tsv(
-        files, config.layout.estimated(), &drawn.rule, &records,
+    if let Err(e) = super::chain_starts::write_chain_starts_tsv_with_provenance(
+        files,
+        config.layout.estimated(),
+        &drawn.rule,
+        &records,
+        drawn.ancestry,
+        drawn.root_fit_id.as_deref(),
     ) {
         out.say(format_args!("warning: could not write chain_starts.tsv: {}", e));
     }
@@ -3680,7 +3693,7 @@ fn parameter_traces_file(chain: ChainIndex) -> String {
 
 /// Write the run's `chain_evaluations.tsv` — the per-chain clean-eval
 /// score table. Schema:
-/// `chain\tloglik\tse\treplicate_ess\tn_collapsed\tn_failed\tess_mean\tess_min\tess_min_step\tn_neg_inf_incr\t<param_1>\t<param_2>\t…`
+/// `chain\torigin\tparent_chain\tloglik\tse\treplicate_ess\tn_collapsed\tn_failed\tess_mean\tess_min\tess_min_step\tn_neg_inf_incr\t<param_1>\t<param_2>\t…`
 /// with one header line + N data rows (one per chain) in chain-id
 /// order. Each row reports the chain's IF2 final-iteration θ̂
 /// re-scored with M high-particle PF replicates and combined via the
@@ -3689,24 +3702,51 @@ fn parameter_traces_file(chain: ChainIndex) -> String {
 /// `ess_min_step` is `-1` when no observations were scored (filter
 /// failed); `n_neg_inf_incr` counts observation steps whose
 /// log-likelihood increment was −∞.
+#[cfg(test)]
 pub fn write_clean_eval_tsv(
     files: &dyn super::output::RunWriter,
     outcome: &loglik_eval::LoglikEvalOutcome,
     est_specs: &[EstimatedSpec],
 ) -> Result<(), String> {
+    write_clean_eval_tsv_with_lineage(files, outcome, est_specs, None)
+}
+
+/// Same as [`write_clean_eval_tsv`], writing each chain's stage-1 `origin` and
+/// immediate `parent_chain` from `drawn` (or defaulting `origin = chain_id`
+/// and empty `parent_chain` when `drawn` is `None`).
+pub fn write_clean_eval_tsv_with_lineage(
+    files: &dyn super::output::RunWriter,
+    outcome: &loglik_eval::LoglikEvalOutcome,
+    est_specs: &[EstimatedSpec],
+    drawn: Option<&super::chain_starts::DrawnStarts>,
+) -> Result<(), String> {
     use std::io::Write;
     let mut f: Vec<u8> = Vec::new();
     writeln!(f, "# {}", crate::version::VERSION_SHORT).unwrap();
-    write!(f, "chain\tloglik\tse\treplicate_ess\tn_collapsed\tn_failed\tess_mean\tess_min\tess_min_step\tn_neg_inf_incr").unwrap();
+    write!(f, "chain\torigin\tparent_chain\tloglik\tse\treplicate_ess\tn_collapsed\tn_failed\tess_mean\tess_min\tess_min_step\tn_neg_inf_incr").unwrap();
     for spec in est_specs { write!(f, "\t{}", spec.name).unwrap(); }
     writeln!(f).unwrap();
     for s in &outcome.per_chain {
+        let (origin, parent_chain) = drawn
+            .and_then(|d| d.starts.get(s.chain_id.0))
+            .map(|cs| {
+                (
+                    cs.origin.as_str(),
+                    cs.parent_chain.map(|p| p.to_string()).unwrap_or_default(),
+                )
+            })
+            .unwrap_or_else(|| ("", String::new()));
+        let origin_str = if origin.is_empty() {
+            s.chain_id.0.to_string()
+        } else {
+            origin.to_string()
+        };
         let ess_min_step_str = s.filter_stats.ess_min_step
             .map(|i| i.to_string()).unwrap_or_else(|| "-1".into());
         let rep_ess_str = s.replicate_ess
             .map(|e| format!("{e:.2}")).unwrap_or_default();
-        write!(f, "{}\t{:.6}\t{:.6}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{}\t{}",
-            s.chain_id, s.loglik, s.se,
+        write!(f, "{}\t{}\t{}\t{:.6}\t{:.6}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{}\t{}",
+            s.chain_id, origin_str, parent_chain, s.loglik, s.se,
             rep_ess_str, s.n_collapsed, s.n_failed,
             s.filter_stats.ess_mean, s.filter_stats.ess_min,
             ess_min_step_str, s.filter_stats.n_neg_inf_increments).unwrap();
@@ -4477,14 +4517,14 @@ mod tests {
         let lines: Vec<&str> = content.lines().filter(|l| !l.starts_with('#')).collect();
         assert_eq!(lines.len(), 1 + 2, "1 header + 2 chain rows");
         assert_eq!(lines[0],
-            "chain\tloglik\tse\treplicate_ess\tn_collapsed\tn_failed\tess_mean\tess_min\tess_min_step\tn_neg_inf_incr\tbeta\tgamma");
-        assert!(lines[1].starts_with("0\t-100.000000\t0.500000"),
+            "chain\torigin\tparent_chain\tloglik\tse\treplicate_ess\tn_collapsed\tn_failed\tess_mean\tess_min\tess_min_step\tn_neg_inf_incr\tbeta\tgamma");
+        assert!(lines[1].starts_with("0\t0\t\t-100.000000\t0.500000"),
             "chain 0 prefix: {}", lines[1]);
         // Params use shortest round-trippable Display (gh#266), not fixed
         // `{:.6}` — so a small-magnitude param can't be truncated to 0.
         assert!(lines[1].ends_with("\t0.1\t0.2"),
             "chain 0 param suffix: {}", lines[1]);
-        assert!(lines[2].starts_with("1\t-50.000000\t0.400000"),
+        assert!(lines[2].starts_with("1\t1\t\t-50.000000\t0.400000"),
             "chain 2 prefix: {}", lines[2]);
         assert!(lines[2].ends_with("\t0.3\t0.4"),
             "chain 2 param suffix: {}", lines[2]);
@@ -4985,6 +5025,7 @@ mod tests {
         let method = super::super::config_v2::Method {
             algorithm: if2.clone(),
             starts: None,
+            starts_seed: None,
             reparameterizations: Vec::new(),
         };
         let steps = crate::fit::steps::resolve_for(&method, fit, &model)?;
@@ -5152,6 +5193,7 @@ dt = 1.0
         let method = super::super::config_v2::Method {
             algorithm: pmmh.clone(),
             starts: None,
+            starts_seed: None,
             reparameterizations: Vec::new(),
         };
         let steps = crate::fit::steps::resolve_for(&method, &fit, &model).expect("resolves");
@@ -5305,6 +5347,12 @@ dt = 1.0
             resolved_loglik_eval: None,
             chain_init_source: None,
             chain_starts_kind: None,
+            chain_origins: Vec::new(),
+            chain_parent_chains: Vec::new(),
+            root_fit_id: None,
+            starts_ancestry: None,
+            from_fit_source_logliks: Vec::new(),
+            from_fit_source_ses: Vec::new(),
             dt_check: None,
             pf_noise: None,
             optimizer_convergence: None,
@@ -7436,6 +7484,8 @@ dt = 1.0
         ];
         let start = |chain_id: usize, rho: f64, kappa: f64, beta: f64| ChainStart {
             chain_id,
+            origin: "0".to_string(),
+            parent_chain: None,
             values: [("rho".to_string(), rho), ("kappa".to_string(), kappa),
                      ("beta".to_string(), beta)].into_iter().collect(),
             source: InitSource::WrittenStart,

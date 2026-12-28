@@ -542,18 +542,23 @@ an uninterrupted fit of the same length (both are valid posterior samples).
 
 **Where the chains begin.** `starts` is one key for one concept. A _spread_ rule
 gives each chain its own start — `from_prior`, `uniform_unconstrained`, `lhs`,
-`uniform`, `{ from_posterior = "<handle>" }`, or `{ from_table = "<tsv>" }` — so
-the between-chain R̂ can say whether the chains found the same posterior. A
-_point_ rule puts every chain at one point — `single`,
-`{ from_mle = "<handle>" }`, `{ from_params = "<toml>" }` — and R̂ is then
-reported as not assessed rather than as a pass. A handle is `@label`, a run-id
-prefix, or the run's folder; a `fit.toml` names no run and is refused.
+`uniform`, `{ from_fit = "<handle>", top, jitter, distinct_origins }`,
+`{ from_posterior = "<handle>" }`, or `{ from_table = "<tsv>" }` — so
+the between-chain R̂ (or origin-level repeated discovery) can say whether
+independent starts found the same region. A _point_ rule puts every chain at
+one point — `single`, `{ from_mle = "<handle>" }`, `{ from_params = "<toml>" }`
+— and R̂ / independent multi-start agreement is then reported as not assessed
+rather than as a pass. Optional `[method] starts_seed` / `--starts-seed`
+decouples stochastic start draws from the fit seed. A handle is `@label`, a
+run-id prefix, or the run's folder; a `fit.toml` names no run and is refused.
 
-A source that did not converge is refused where it is consumed: starting from an
-unconverged fit launders its multi-modality into this one, and
-`--allow-nonconverged-source` records the choice to do it anyway. Every
-multi-chain sampler writes `chain_starts.tsv`, the record of where each chain
-actually began.
+A `from_mle` or `from_posterior` source that did not converge is refused where
+it is consumed: starting from an unconverged fit launders its multi-modality
+into this one, and `--allow-nonconverged-source` records the choice to do it
+anyway (`from_fit` uses structural validation only and reports source
+convergence as an informational note). Every method writes `chain_starts.tsv`,
+the record of where each chain actually began, including its `origin` and
+`parent_chain` columns.
 
 ### Predict from a fixed point
 
