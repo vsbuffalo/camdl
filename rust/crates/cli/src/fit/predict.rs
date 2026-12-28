@@ -6630,13 +6630,15 @@ fn pool_one_step_draws(
             let dead = &preq.dead[obs_idx];
             for (stream_idx, particles) in per_stream.iter().enumerate() {
                 let live: Vec<f64> = particles.iter().zip(dead).filter(|(_, &d)| !d).map(|(&y, _)| y).collect();
-                // Skip only when this stream is not scheduled/scored at this
-                // stop. If it IS scored and every live particle returned NaN
-                // (e.g. every particle hit 0 / 0 against n > 0 trials), do NOT
-                // silently skip the stop (gh#1458).
+                // Skip only when this stream is genuinely unscheduled at this
+                // stop (`SAMPLE_NOT_SCHEDULED` = NaN, not `SAMPLE_UNDEFINED` =
+                // -inf) and not scored here. A scheduled row — whether
+                // assimilated, held-out, or missing (`NA`) — whose observation
+                // kernel is undefined returns `SAMPLE_UNDEFINED` and must fail
+                // loudly rather than being silently skipped.
                 let is_scored = stops.get(obs_idx)
                     .is_some_and(|st| st.streams.iter().any(|n| n == &stream_names[stream_idx]));
-                if !is_scored && live.iter().all(|y| !y.is_finite()) {
+                if !is_scored && live.iter().all(|y| y.is_nan()) {
                     continue;
                 }
                 if let Some(&y) = live.iter().find(|y| !y.is_finite()) {
@@ -8471,10 +8473,9 @@ mod tests {
         assert!(err.contains("stream 'cases' at t = 14 is not finite (NaN) at a live particle"), "{err}");
     }
 
-    /// gh#1458: when EVERY live particle at a scored stop returns `NaN` from
-    /// an undefined observation kernel (e.g. `0 / 0` flow ratio with `n > 0`),
-    /// the pool must fail loudly rather than misclassifying the stop as
-    /// unscheduled and silently skipping it.
+    /// When EVERY live particle at a scored stop returns `NaN` from an
+    /// undefined observation kernel, the pool must fail loudly rather than
+    /// misclassifying the stop as unscheduled and silently skipping it.
     #[test]
     fn the_one_step_pool_refuses_all_particles_undefined_at_scored_stop() {
         let param_sets = vec![vec![0.0]];
@@ -8485,6 +8486,43 @@ mod tests {
         })
         .unwrap_err();
         assert!(err.contains("stream 'cases' at t = 14 is not finite (NaN) at a live particle"), "{err}");
+    }
+
+    /// At a held-out or missing (`NA`) stop (not listed in assimilated `stops`),
+    /// `sample_streams` returns `SAMPLE_UNDEFINED` (`-inf`) when the kernel is
+    /// undefined and `SAMPLE_NOT_SCHEDULED` (`NaN`) when the stream is not
+    /// scheduled. The pool must skip unscheduled rows and refuse all-undefined
+    /// held-out/missing rows.
+    #[test]
+    fn the_one_step_pool_refuses_all_particles_undefined_at_held_out_or_missing_stop() {
+        use sim::inference::multi_stream_obs::{SAMPLE_NOT_SCHEDULED, SAMPLE_UNDEFINED};
+        let param_sets = vec![vec![0.0]];
+        // Stop 1 (t = 14) has no assimilated stream (simulating a held-out or NA row).
+        let stops = vec![
+            FilterStop { time: 7.0, streams: vec!["cases".into()] },
+            FilterStop { time: 14.0, streams: vec![] },
+        ];
+        // Genuine not-scheduled cell (NaN) at unassimilated stop 1 is skipped.
+        let skipped = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &stops, &[true], 42, REWEIGHT, |_, _, _, _| {
+            let mut r = fake_pf_result(10.0);
+            r.prequential.as_mut().unwrap().per_stream_samples[1][0] =
+                vec![SAMPLE_NOT_SCHEDULED, SAMPLE_NOT_SCHEDULED];
+            Ok(r)
+        })
+        .expect("unscheduled cell must be skipped");
+        assert!(skipped.cell(0, 1).is_empty());
+
+        // All-undefined kernel (`SAMPLE_UNDEFINED` = -inf) at held-out/missing
+        // stop 1 must fail loudly with the flow-ratio hint.
+        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &stops, &[true], 42, REWEIGHT, |_, _, _, _| {
+            let mut r = fake_pf_result(10.0);
+            r.prequential.as_mut().unwrap().per_stream_samples[1][0] =
+                vec![SAMPLE_UNDEFINED, SAMPLE_UNDEFINED];
+            Ok(r)
+        })
+        .unwrap_err();
+        assert!(err.contains("stream 'cases' at t = 14 is not finite"), "{err}");
+        assert!(err.contains("flow bindings"), "{err}");
     }
 
     #[test]

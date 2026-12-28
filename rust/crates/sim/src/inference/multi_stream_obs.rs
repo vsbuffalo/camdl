@@ -60,6 +60,17 @@ use super::obs_model::{
     try_sample_obs_resolved_with_flows, eval_obs_mean_resolved_with_flows,
 };
 
+/// Sentinel returned by [`MultiStreamObsModel::sample_streams`] when a stream
+/// is not scheduled at a union observation time (another stream's cadence).
+pub const SAMPLE_NOT_SCHEDULED: f64 = f64::NAN;
+
+/// Sentinel returned by [`MultiStreamObsModel::sample_streams`] when a stream
+/// IS scheduled at a union observation time, but its observation kernel is
+/// undefined at the particle's state (e.g. `0 / 0` flow ratio against `n > 0`).
+/// Distinct from [`SAMPLE_NOT_SCHEDULED`] so callers can distinguish an
+/// unscheduled cell from an undefined kernel on a held-out or missing row.
+pub const SAMPLE_UNDEFINED: f64 = f64::NEG_INFINITY;
+
 /// Collect every design (aux) column name referenced (by `Expr::ObsColumnRef`)
 /// anywhere in a likelihood's argument expressions, returned once each in order
 /// of first appearance. These are the per-observation columns that must be
@@ -2642,14 +2653,14 @@ impl MultiStreamObsModel {
             let s = &self.streams[si];
             let local = match s.at_union[obs_idx] {
                 Some(l) => l,
-                None => return f64::NAN,
+                None => return SAMPLE_NOT_SCHEDULED,
             };
             let (projected, obs_flows) = project(si, t);
             with_scratch_int_from_counts(counts, |int_s| {
                 try_sample_obs_resolved_with_flows(
                     &s.resolved, t, projected, obs_flows.as_deref(), &s.aux[local], params,
                     &self.compiled, int_s, &self.real_s, rng,
-                ).unwrap_or(f64::NAN)
+                ).unwrap_or(SAMPLE_UNDEFINED)
             })
         }).collect()
     }

@@ -951,3 +951,108 @@ fn flow_bindings_non_finite_sqrt_derivative_at_zero_flow_propagates() {
         );
     }
 }
+
+/// `MultiStreamObsModel::sample` distinguishes an unscheduled stream
+/// (`SAMPLE_NOT_SCHEDULED`, NaN) from a scheduled stream whose observation
+/// kernel is undefined (`SAMPLE_UNDEFINED`, `-inf`), including on held-out or
+/// missing (`NA`) rows.
+#[test]
+fn sample_streams_distinguishes_not_scheduled_from_undefined() {
+    use sim::inference::multi_stream_obs::SAMPLE_UNDEFINED;
+    use sim::inference::traits::ObservationModel;
+    use sim::inference::ParticleState;
+    use sim::rng::StatefulRng;
+
+    // Two streams: stream 0 (unregularized 0/0 FlowBindings) scheduled at t=7
+    // with a missing (`NA`) observation and n=10; stream 1 (Poisson) scheduled
+    // only at t=14 (so not scheduled at t=7).
+    let mut model = load_seir_base();
+    let a = Expr::obs_flow_ref("a");
+    let b = Expr::obs_flow_ref("b");
+    let ratio = Expr::bin_op(BinOp::Div, a.clone(), Expr::bin_op(BinOp::Add, a, b));
+    let s0 = IrObs {
+        name: "frac".into(),
+        source: "frac".into(),
+        columns: vec![
+            ObsColumn { name: "time".into(), role: ColumnRole::Time },
+            col("frac", ParamKind::Count),
+            col("n_tested", ParamKind::Count),
+        ],
+        scored: "frac".into(),
+        emit_schedule: Some(ObservationSchedule::AtTimes(vec![])),
+        stratum: vec![],
+        covers: Some(Covers::Until { offset: 0.0, span: 7.0 }),
+        projection: Projection::FlowBindings {
+            bindings: vec![
+                ObsFlowBinding { name: "a".into(), flows: vec!["infection".into()] },
+                ObsFlowBinding { name: "b".into(), flows: vec!["recovery".into()] },
+            ],
+            projected: Some(ratio),
+        },
+        projection_state_grad: Default::default(),
+        projection_flow_grad: Default::default(),
+        likelihood: Likelihood::Binomial(BinomialLikelihood {
+            n: Expr::obs_column_ref("n_tested"),
+            p: Diffable::new(projected()),
+        }),
+    };
+    let s1 = IrObs {
+        name: "later".into(),
+        source: "later".into(),
+        columns: vec![
+            ObsColumn { name: "time".into(), role: ColumnRole::Time },
+            col("later", ParamKind::Count),
+        ],
+        scored: "later".into(),
+        emit_schedule: Some(ObservationSchedule::AtTimes(vec![])),
+        stratum: vec![],
+        covers: Some(Covers::Until { offset: 0.0, span: 7.0 }),
+        projection: Projection::CumulativeFlow("infection".into()),
+        projection_state_grad: Default::default(),
+        projection_flow_grad: Default::default(),
+        likelihood: Likelihood::Poisson(ir::observation::PoissonLikelihood {
+            rate: Diffable::new(projected()),
+        }),
+    };
+    model.observations = vec![s0, s1];
+    let compiled = Arc::new(CompiledModel::new(model).unwrap());
+    let om0 = compiled.model.observations[0].clone();
+    let om1 = compiled.model.observations[1].clone();
+    let proj0 = StreamProjection::from_ir(&om0.projection, &compiled, &om0.name).unwrap();
+    let proj1 = StreamProjection::from_ir(&om1.projection, &compiled, &om1.name).unwrap();
+    let (bound, _) = BoundObs::bind(
+        0.0,
+        vec![
+            StreamSpec {
+                times: StreamTimes::contiguous_for(&proj0, 0.0, vec![7.0]).unwrap(),
+                projection: proj0,
+                ir_model: om0,
+                observations: vec![None], // Missing (NA) row!
+                aux: vec![vec![("n_tested".into(), 10.0)]],
+            },
+            StreamSpec {
+                times: StreamTimes::contiguous_for(&proj1, 0.0, vec![14.0]).unwrap(),
+                projection: proj1,
+                ir_model: om1,
+                observations: dense_cells(vec![5.0]),
+                aux: vec![vec![]],
+            },
+        ],
+    )
+    .unwrap();
+    let obs_model = MultiStreamObsModel::new(bound, compiled.clone()).unwrap();
+    let params = params_vec(&compiled);
+    let state = ParticleState {
+        counts: vec![10000, 0, 0, 0],
+        flow_accumulators: vec![0; compiled.model.transitions.len()],
+        acc: vec![0; obs_model.n_interval_streams()],
+        noise: vec![],
+        determ_carry: vec![],
+    };
+    let mut rng = StatefulRng::new(7);
+    // At obs_idx = 0 (t = 7): stream 0 is scheduled (missing row) with 0/0 -> SAMPLE_UNDEFINED (-inf);
+    // stream 1 is not scheduled -> SAMPLE_NOT_SCHEDULED (NaN).
+    let draws = obs_model.sample(&state, 0, &params, &mut rng);
+    assert_eq!(draws[0], SAMPLE_UNDEFINED, "undefined kernel must return SAMPLE_UNDEFINED (-inf), got {}", draws[0]);
+    assert!(draws[1].is_nan(), "unscheduled stream must return SAMPLE_NOT_SCHEDULED (NaN), got {}", draws[1]);
+}

@@ -128,12 +128,13 @@ pub fn ode_prequential_recorded(
                     acc, counts, obs_idx, params, rng,
                 );
                 for (si, v) in y.into_iter().enumerate() {
-                    if !v.is_finite()
-                        && matches!(
-                            obs_model.cell_state(si, obs_idx),
-                            crate::inference::obs_attempt::ObsCellState::Scored { .. }
-                                | crate::inference::obs_attempt::ObsCellState::HeldOut { .. }
-                        )
+                    if v == crate::inference::multi_stream_obs::SAMPLE_UNDEFINED
+                        || (!v.is_finite()
+                            && matches!(
+                                obs_model.cell_state(si, obs_idx),
+                                crate::inference::obs_attempt::ObsCellState::Scored { .. }
+                                    | crate::inference::obs_attempt::ObsCellState::HeldOut { .. }
+                            ))
                     {
                         let hint = crate::inference::obs_model::flow_ratio_undefined_hint(
                             obs_model.stream_uses_flow_projection(si),
