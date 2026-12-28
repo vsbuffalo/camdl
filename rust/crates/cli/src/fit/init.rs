@@ -11,9 +11,11 @@
 //!   stream, squashed through the logistic sigmoid and mapped onto
 //!   `spec.draw_bounds` on `spec.scale`, so a start never sits on a bound and
 //!   the radius is bounds-independent.
-//! - **`lhs`** — Latin-hypercube stratified sampling. Keeps its single
-//!   sequential stream (shared bit-for-bit with `camdl design lhs`) and maps
-//!   each stratified coordinate onto `spec.draw_bounds` on `spec.scale`.
+//! - **`lhs`** — Latin-hypercube stratified sampling. Each parameter draws its
+//!   stratum permutation and per-stratum jitters from a per-`(rule, seed,
+//!   param_name, n_chains)` SHA-256 → ChaCha8 stream (shared bit-for-bit with
+//!   `camdl design lhs`), so adding, removing, or reordering estimated
+//!   parameters leaves shared parameters' starts bit-for-bit identical.
 //!
 //! The dispatcher that chooses among them, and the sourced rules
 //! (`from_prior`, `from_posterior`, `from_mle`, `from_params`), is
@@ -157,45 +159,40 @@ pub(crate) fn draw_param_uniform_unconstrained(
 ///      Equivalent to LHS in `[ln lo, ln hi]`.
 ///    - [`StartScale::Linear`] → linear `θ = lo + u · (hi - lo)`.
 ///
-/// One RNG seeded from `seed` drives the permutations and the per-stratum
-/// jitters, so adding a parameter or chain shifts later draws — kept unchanged
-/// so `camdl design lhs` and `starts = "lhs"` share one sampler.
+/// Each parameter draws its stratum permutation and per-stratum jitters from
+/// its own keyed RNG stream `start_rng("lhs", seed, param_name, n_chains, 0, 0, 0)`,
+/// so adding, removing, or reordering estimated parameters leaves every shared
+/// parameter's column bit-for-bit identical at the same `(n_chains, seed)`.
+/// `camdl design lhs` and `starts = "lhs"` share this builder.
 pub(crate) fn build_lhs_chain_starts(
     base: &[StartDrawSpec],
     n_chains: usize,
     seed: u64,
 ) -> Vec<HashMap<String, f64>> {
-    let n_params = base.len();
-    let mut rng = StatefulRng::new(seed ^ 0x1f5_beef_u64);
+    let mut rows: Vec<HashMap<String, f64>> = (0..n_chains)
+        .map(|_| HashMap::with_capacity(base.len()))
+        .collect();
+    if n_chains == 0 {
+        return rows;
+    }
 
-    // Step 1+2: per-dim permutation, jitter within each stratum.
-    // u[chain_id][param_id] is the [0,1] LHS coordinate.
-    let mut u: Vec<Vec<f64>> = vec![vec![0.0; n_params]; n_chains];
-    for d in 0..n_params {
+    for spec in base {
+        let mut rng = start_rng("lhs", seed, &spec.name, n_chains, 0, 0, 0);
         let mut perm: Vec<usize> = (0..n_chains).collect();
-        // Fisher-Yates using the same RNG (deterministic given seed).
+        // Fisher-Yates using this parameter's keyed RNG stream.
         for i in (1..n_chains).rev() {
             let j = (rng.uniform() * (i as f64 + 1.0)).floor() as usize;
             perm.swap(i, j.min(i));
         }
-        for k in 0..n_chains {
+        let (lo, hi) = spec.draw_bounds;
+        for (k, &stratum) in perm.iter().enumerate() {
             let jitter = rng.uniform();
-            u[k][d] = (perm[k] as f64 + jitter) / n_chains as f64;
+            let u = (stratum as f64 + jitter) / n_chains as f64;
+            rows[k].insert(spec.name.clone(), map_unit_to_box(lo, hi, spec.scale, u));
         }
     }
 
-    // Step 3: map [0,1] LHS coord to natural-scale θ on spec.scale.
-    (0..n_chains)
-        .map(|chain_id| {
-            base.iter()
-                .enumerate()
-                .map(|(d, spec)| {
-                    let (lo, hi) = spec.draw_bounds;
-                    (spec.name.clone(), map_unit_to_box(lo, hi, spec.scale, u[chain_id][d]))
-                })
-                .collect()
-        })
-        .collect()
+    rows
 }
 
 /// Stan's default initialization radius on the unconstrained scale: each
@@ -354,22 +351,32 @@ mod tests {
         }
     }
 
+    /// C3: `build_lhs_chain_starts` is keyed by parameter name, so adding,
+    /// removing, or reordering estimated parameters leaves every shared
+    /// parameter's column bit-for-bit identical at the same `(n_chains, seed)`.
     #[test]
-    fn lhs_matches_before_change_baseline_bit_for_bit() {
-        let specs = vec![
+    fn lhs_is_keyed_by_parameter_name() {
+        let two = vec![
             ds("beta", 0.05, 1.5, StartScale::Log),
             ds("rho", 0.1, 0.9, StartScale::Linear),
         ];
-        let starts = build_lhs_chain_starts(&specs, 4, 7);
-        let expected: [(u64, u64); 4] = [
-            (0x3fe1817b4105c30c, 0x3fdf67f7bf39b4be),
-            (0x3fbd7a5050a0fa28, 0x3fd2314d4fc6d9e6),
-            (0x3feef360941edaea, 0x3fe5525fd2b6b536),
-            (0x3fd0aa07236f2143, 0x3fea7df15f2f3b60),
+        let three_prefix = vec![
+            ds("alpha", 0.01, 0.5, StartScale::Log),
+            ds("beta", 0.05, 1.5, StartScale::Log),
+            ds("rho", 0.1, 0.9, StartScale::Linear),
         ];
-        for (i, (beta_bits, rho_bits)) in expected.iter().enumerate() {
-            assert_eq!(starts[i]["beta"].to_bits(), *beta_bits, "LHS row {i} beta drifted");
-            assert_eq!(starts[i]["rho"].to_bits(), *rho_bits, "LHS row {i} rho drifted");
+        let reordered = vec![
+            ds("rho", 0.1, 0.9, StartScale::Linear),
+            ds("beta", 0.05, 1.5, StartScale::Log),
+        ];
+        let s_two = build_lhs_chain_starts(&two, 8, 7);
+        let s_three = build_lhs_chain_starts(&three_prefix, 8, 7);
+        let s_reord = build_lhs_chain_starts(&reordered, 8, 7);
+        for i in 0..8 {
+            assert_eq!(s_two[i]["beta"].to_bits(), s_three[i]["beta"].to_bits(), "row {i} beta shifted when adding alpha");
+            assert_eq!(s_two[i]["rho"].to_bits(), s_three[i]["rho"].to_bits(), "row {i} rho shifted when adding alpha");
+            assert_eq!(s_two[i]["beta"].to_bits(), s_reord[i]["beta"].to_bits(), "row {i} beta shifted on reorder");
+            assert_eq!(s_two[i]["rho"].to_bits(), s_reord[i]["rho"].to_bits(), "row {i} rho shifted on reorder");
         }
     }
 

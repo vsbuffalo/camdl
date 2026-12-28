@@ -1833,14 +1833,13 @@ cooling = 0.7
     assert_eq!(outputs["none"], outputs["s1"], "design lhs must ignore written starts (s1)");
     assert_eq!(outputs["none"], outputs["s2"], "design lhs must ignore written starts (s2)");
 
-    // The design this command wrote for this config and seed before estimated
-    // parameters were left unbound (camdl at `cac29c4bc`).
+    // Known-answer pin for parameter-keyed `design lhs` on this config and seed.
     const DESIGN_BEFORE: [(f64, f64); 5] = [
-        (0.1867685185454392, 0.08371689596529791),
-        (1.464554985199934, 0.16484207311665838),
-        (0.054507694040815916, 0.3580598600046637),
-        (0.24268119338981214, 0.07491930752075718),
-        (0.5934930070468694, 0.30105941299685973),
+        (0.3729863759586971, 0.05290666129417905),
+        (0.06387296207895712, 0.4042143817409592),
+        (0.10193769397559789, 0.16939078879881989),
+        (1.0818808018329304, 0.25588716014262064),
+        (0.5124010972682009, 0.10300972714126005),
     ];
     let text = String::from_utf8(outputs["none"].clone()).unwrap();
     let lines: Vec<&str> = text.lines().collect();

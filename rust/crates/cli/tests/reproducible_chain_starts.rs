@@ -1029,17 +1029,17 @@ starts = "single"
     assert_eq!(parse_starts_tsv(&s_tsv).1.len(), 1);
 }
 
-// ── 6. LHS is unchanged ─────────────────────────────────────────────────────
+// ── 6. Parameter-keyed LHS (C3) ─────────────────────────────────────────────
 
 #[test]
-fn design_lhs_and_starts_lhs_match_before_change_baseline_bit_for_bit() {
+fn design_lhs_and_starts_lhs_match_and_are_invariant_to_extra_estimated_param() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     std::fs::write(dir.join("sir.camdl"), sir_model("rho : probability in [0.1, 0.9]", false, false, false)).unwrap();
     std::fs::write(dir.join("obs.tsv"), SIR_OBS).unwrap();
-    let cfg = dir.join("lhs.toml");
+    let cfg_two = dir.join("lhs_two.toml");
     std::fs::write(
-        &cfg,
+        &cfg_two,
         r#"
 [model]
 camdl = "sir.camdl"
@@ -1065,27 +1065,65 @@ starts     = "lhs"
     )
     .unwrap();
 
-    // Baseline captured on `0c4be6459` before this proposal was implemented.
-    let expected: [(u64, u64); 4] = [
-        (0x3fe1817b4105c30c, 0x3fdf67f7bf39b4be),
-        (0x3fbd7a5050a0fa28, 0x3fd2314d4fc6d9e6),
-        (0x3feef360941edaea, 0x3fe5525fd2b6b536),
-        (0x3fd0aa07236f2143, 0x3fea7df15f2f3b60),
-    ];
+    // Second fit.toml estimating one extra parameter (`gamma`).
+    let cfg_three = dir.join("lhs_three.toml");
+    std::fs::write(
+        &cfg_three,
+        r#"
+[model]
+camdl = "sir.camdl"
+[data.observations]
+cases = "obs.tsv"
+[estimate.beta]
+bounds = [0.05, 1.5]
+[estimate.gamma]
+bounds = [0.05, 0.8]
+[estimate.rho]
+bounds = [0.1, 0.9]
+[fixed]
+N0    = 1000
+I0    = 10
+[method]
+algorithm  = "if2"
+backend    = "chain_binomial"
+chains     = 4
+particles  = 20
+iterations = 2
+cooling    = 0.7
+starts     = "lhs"
+"#,
+    )
+    .unwrap();
 
     let (design_tsv, _) = assert_ok(
-        &run_camdl(dir, &["design", "lhs", "sir.camdl", "--fit", "lhs.toml", "--n", "4", "--seed", "7"]),
+        &run_camdl(dir, &["design", "lhs", "sir.camdl", "--fit", "lhs_two.toml", "--n", "4", "--seed", "7"]),
         "design lhs",
     );
-    let (starts_tsv, _) = assert_ok(
-        &run_camdl(dir, &["fit", "starts", "lhs.toml", "--seed", "7"]),
-        "fit starts lhs",
+    let (starts_two_tsv, _) = assert_ok(
+        &run_camdl(dir, &["fit", "starts", "lhs_two.toml", "--seed", "7"]),
+        "fit starts lhs (two params)",
     );
-    assert_eq!(design_tsv, starts_tsv, "design lhs and fit starts lhs with bounds only must be byte-identical");
-    let (_, rows) = parse_starts_tsv(&design_tsv);
-    for (i, (b_bits, r_bits)) in expected.iter().enumerate() {
-        assert_eq!(rows[i]["beta"].to_bits(), *b_bits, "LHS row {i} beta drifted");
-        assert_eq!(rows[i]["rho"].to_bits(), *r_bits, "LHS row {i} rho drifted");
+    let (starts_three_tsv, _) = assert_ok(
+        &run_camdl(dir, &["fit", "starts", "lhs_three.toml", "--seed", "7"]),
+        "fit starts lhs (three params)",
+    );
+    assert_eq!(design_tsv, starts_two_tsv, "design lhs and fit starts lhs with bounds only must be byte-identical");
+
+    let (_, rows_two) = parse_starts_tsv(&starts_two_tsv);
+    let (_, rows_three) = parse_starts_tsv(&starts_three_tsv);
+    assert_eq!(rows_two.len(), 4);
+    assert_eq!(rows_three.len(), 4);
+    for i in 0..4 {
+        assert_eq!(
+            rows_two[i]["beta"].to_bits(),
+            rows_three[i]["beta"].to_bits(),
+            "LHS row {i} `beta` must not change when adding estimated parameter `gamma`"
+        );
+        assert_eq!(
+            rows_two[i]["rho"].to_bits(),
+            rows_three[i]["rho"].to_bits(),
+            "LHS row {i} `rho` must not change when adding estimated parameter `gamma`"
+        );
     }
 }
 

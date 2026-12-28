@@ -5602,8 +5602,12 @@ and `start_scale` are fixed), chain count (`n >= 1`), and model `ParamKind`.
 Off-end redraws move only the single parameter that landed within rounding of a
 search bound; `check_params` and filter retries redraw only the failing chain
 (`camdl fit starts` and `camdl fit run` print a note naming any chain/row
-redrawn whole after `check_params` refused its first draw). `lhs` keeps its
-single sequential stream shared bit-for-bit with `camdl design lhs`. Non-box
+redrawn whole after `check_params` refused its first draw). `lhs` (shared
+bit-for-bit with `camdl design lhs`) keys each parameter's permutation and
+per-stratum jitters on `start_rng("lhs", seed, param_name, n_chains, 0, 0, 0)`,
+so adding, removing, or reordering estimated parameters leaves shared
+parameters' columns identical at a fixed chain count `n` (changing `n` changes
+the `n`-stratum partition). Non-box
 rules (and `from_prior` on parameters with a sampleable prior) ignore `starts`
 and `start_scale` and print an unused-key startup note.
 

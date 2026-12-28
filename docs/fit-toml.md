@@ -716,11 +716,16 @@ As a result, for every chain whose first draw passes `check_params`:
   models declare `<p>` with different parameter kinds (`probability` vs.
   `positive`) or positions.
 
-`lhs` is **not** covered by these guarantees: its Latin-hypercube sampler keeps
-its single sequential stream (shared bit-for-bit with `camdl design lhs`), so
-adding or removing an estimated parameter or changing `chains` shifts its
-points. Use `uniform_unconstrained`, `uniform`, or `from_prior` when aligned
-starts across configs are required.
+**Keyed Latin-hypercube draws (`lhs` and `camdl design lhs`).** `lhs` keys each
+parameter's Fisher-Yates permutation and per-stratum jitters on its own
+SHA-256 → ChaCha8 stream keyed by `("lhs", seed, param_name, n_chains, 0, 0, 0)`
+(shared bit-for-bit with `camdl design lhs`). That gives `lhs` parameter-set,
+parameter-order, range, and kind/domain invariance at a fixed chain count `n`:
+adding, removing, or reordering estimated parameters leaves every shared
+parameter's LHS column bit-for-bit identical. Changing `chains` still changes
+the LHS strata (by definition of `n`-stratum stratification), so use
+`uniform_unconstrained`, `uniform`, or `from_prior` if you also need
+chain-count prefix invariance.
 
 Non-box rules (`single`, `from_mle`, `from_params`, `from_table`,
 `from_posterior`, and `from_prior` for parameters with a sampleable prior)
