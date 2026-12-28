@@ -100,6 +100,18 @@ fn resolve_likelihood_unchecked(
     resolve_likelihood(likelihood, &ctx)
 }
 
+/// Non-empty explanatory hint when an observation draw is undefined on a stream
+/// that projects through a flow ratio or stream-local flow bindings and
+/// evaluated a non-finite argument or draw.
+pub fn flow_ratio_undefined_hint(is_flow_projection: bool, value: f64) -> &'static str {
+    if is_flow_projection && !value.is_finite() {
+        " — for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
+         regularize with stream-local flow bindings"
+    } else {
+        ""
+    }
+}
+
 /// The variance a Normal likelihood's `sd` argument implies: `sd²` for a
 /// non-negative finite `sd` (including the `sd = 0` point-mass limit of the
 /// discretized Normal, `#1459`), and `NaN` for negative, infinite, or `NaN`
@@ -2426,5 +2438,15 @@ mod tests {
                 "sampler frequency at k = {k}: {empirical:.5} vs 0.2 (tol {tol:.5})"
             );
         }
+    }
+
+    #[test]
+    fn flow_ratio_hint_requires_flow_projection_and_non_finite_value() {
+        assert!(!flow_ratio_undefined_hint(true, f64::NAN).is_empty());
+        assert!(!flow_ratio_undefined_hint(true, f64::INFINITY).is_empty());
+        assert_eq!(flow_ratio_undefined_hint(true, 0.0), "");
+        assert_eq!(flow_ratio_undefined_hint(true, -1.0), "");
+        assert_eq!(flow_ratio_undefined_hint(false, f64::NAN), "");
+        assert_eq!(flow_ratio_undefined_hint(false, 0.0), "");
     }
 }

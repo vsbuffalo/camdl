@@ -682,47 +682,10 @@ pub(crate) fn fixed_origin_forecast(
             filters.push(crate::fit::draw_weights::DrawFilter::new(cp.ll_increments.clone(), None));
             let preq = result.prequential
                 .ok_or_else(|| fail(None, "internal error: no prequential record".into()))?;
-            for &i in &after_origin {
-                if preq.log_liks[i].len() != n {
-                    return Err(fail(Some(union_times[i]), format!(
-                        "internal error: the death check has {} of {n} particles' weights at this stop",
-                        preq.log_liks[i].len())));
-                }
-                if let Some(p) = preq.log_liks[i].iter().position(|w| !w.is_finite()) {
-                    return Err(fail(Some(union_times[i]), format!(
-                        "particle {p} died after the forecast origin t = {origin} (a numerical \
-                         failure of the step, such as a negative count, not epidemic extinction)")));
-                }
-            }
-            for (k, &(si, ui)) in at.iter().enumerate() {
-                let ys = &preq.per_stream_samples[ui][si];
-                if let Some(p) = ys.iter().position(|y| !y.is_finite()) {
-                    let hint = if obs_model.stream_uses_flow_projection(si) {
-                        " (for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
-                         regularize with stream-local flow bindings)"
-                    } else {
-                        ""
-                    };
-                    return Err(fail(Some(union_times[ui]), format!(
-                        "particle {p}'s draw for stream '{}' is not finite ({}) — the observation \
-                         kernel is undefined here{hint}",
-                        names[si], ys[p])));
-                }
-                draws[k].extend_from_slice(ys);
-                if let Some(ll) = held_out_log_liks[k].as_mut() {
-                    let lls = preq.per_stream_held_out_log_liks.get(ui).and_then(|v| v.get(si))
-                        .filter(|v| v.len() == n)
-                        .ok_or_else(|| fail(Some(union_times[ui]), format!(
-                            "internal error: the filter kept no held-out log-likelihood for stream '{}' \
-                             at this target", names[si])))?;
-                    if let Some(p) = lls.iter().position(|l| l.is_nan()) {
-                        return Err(fail(Some(union_times[ui]), format!(
-                            "particle {p}'s log-likelihood of the held-out value of stream '{}' is NaN",
-                            names[si])));
-                    }
-                    ll.extend_from_slice(lls);
-                }
-            }
+            collect_forecast_draws(
+                &preq, None, &obs_model, &names, &union_times, &after_origin, &at, origin, n,
+                &mut draws, &mut held_out_log_liks, &mut None, &fail,
+            )?;
             last_assimilation.push(cp.last_assimilation);
             continue;
         }
@@ -740,47 +703,10 @@ pub(crate) fn fixed_origin_forecast(
             filters.push(filters[0].clone());
             let preq = result.prequential
                 .ok_or_else(|| fail(None, "internal error: no prequential record".into()))?;
-            for &i in &after_origin {
-                if preq.log_liks[i].len() != n {
-                    return Err(fail(Some(union_times[i]), format!(
-                        "internal error: the death check has {} of {n} particles' weights at this stop",
-                        preq.log_liks[i].len())));
-                }
-                if let Some(p) = preq.log_liks[i].iter().position(|w| !w.is_finite()) {
-                    return Err(fail(Some(union_times[i]), format!(
-                        "particle {p} died after the forecast origin t = {origin} (a numerical \
-                         failure of the step, such as a negative count, not epidemic extinction)")));
-                }
-            }
-            for (k, &(si, ui)) in at.iter().enumerate() {
-                let ys = &preq.per_stream_samples[ui][si];
-                if let Some(p) = ys.iter().position(|y| !y.is_finite()) {
-                    let hint = if obs_model.stream_uses_flow_projection(si) {
-                        " (for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
-                         regularize with stream-local flow bindings)"
-                    } else {
-                        ""
-                    };
-                    return Err(fail(Some(union_times[ui]), format!(
-                        "particle {p}'s draw for stream '{}' is not finite ({}) — the observation \
-                         kernel is undefined here{hint}",
-                        names[si], ys[p])));
-                }
-                draws[k].extend_from_slice(ys);
-                if let Some(ll) = held_out_log_liks[k].as_mut() {
-                    let lls = preq.per_stream_held_out_log_liks.get(ui).and_then(|v| v.get(si))
-                        .filter(|v| v.len() == n)
-                        .ok_or_else(|| fail(Some(union_times[ui]), format!(
-                            "internal error: the filter kept no held-out log-likelihood for stream '{}' \
-                             at this target", names[si])))?;
-                    if let Some(p) = lls.iter().position(|l| l.is_nan()) {
-                        return Err(fail(Some(union_times[ui]), format!(
-                            "particle {p}'s log-likelihood of the held-out value of stream '{}' is NaN",
-                            names[si])));
-                    }
-                    ll.extend_from_slice(lls);
-                }
-            }
+            collect_forecast_draws(
+                &preq, None, &obs_model, &names, &union_times, &after_origin, &at, origin, n,
+                &mut draws, &mut held_out_log_liks, &mut None, &fail,
+            )?;
             if config.trace_pre_origin {
                 pre_origin.push(pre_origin[0].clone());
             }
@@ -869,60 +795,10 @@ pub(crate) fn fixed_origin_forecast(
         };
         let preq = result.prequential
             .ok_or_else(|| fail(None, "internal error: no prequential record".into()))?;
-        // After the origin every cell is a row with no value the filter
-        // assimilates (a hole or a held-out value), whose joint
-        // log-likelihood is 0 for a live particle; a dead particle's
-        // log-weight is −∞. So any −∞ after the origin is a death.
-        for &i in &after_origin {
-            // An unselected stop's record is empty, and an empty record would
-            // pass this check without looking: refuse rather than go blind.
-            if preq.log_liks[i].len() != n {
-                return Err(fail(Some(union_times[i]), format!(
-                    "internal error: the death check has {} of {n} particles' weights at this stop",
-                    preq.log_liks[i].len())));
-            }
-            if let Some(p) = preq.log_liks[i].iter().position(|w| !w.is_finite()) {
-                return Err(fail(Some(union_times[i]), format!(
-                    "particle {p} died after the forecast origin t = {origin} (a numerical \
-                     failure of the step, such as a negative count, not epidemic extinction)")));
-            }
-        }
-        for (k, &(si, ui)) in at.iter().enumerate() {
-            let ys = &preq.per_stream_samples[ui][si];
-            if let Some(p) = ys.iter().position(|y| !y.is_finite()) {
-                let hint = if obs_model.stream_uses_flow_projection(si) {
-                    " (for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
-                     regularize with stream-local flow bindings)"
-                } else {
-                    ""
-                };
-                return Err(fail(Some(union_times[ui]), format!(
-                    "particle {p}'s draw for stream '{}' is not finite ({}) — the observation \
-                     kernel is undefined here{hint}",
-                    names[si], ys[p])));
-            }
-            draws[k].extend_from_slice(ys);
-            if let Some(ll) = held_out_log_liks[k].as_mut() {
-                // The stop holds this target's held-out value, so the filter
-                // kept its scoring likelihood there for every particle.
-                let lls = preq.per_stream_held_out_log_liks.get(ui).and_then(|v| v.get(si))
-                    .filter(|v| v.len() == n)
-                    .ok_or_else(|| fail(Some(union_times[ui]), format!(
-                        "internal error: the filter kept no held-out log-likelihood for stream '{}' \
-                         at this target", names[si])))?;
-                if let Some(p) = lls.iter().position(|l| l.is_nan()) {
-                    return Err(fail(Some(union_times[ui]), format!(
-                        "particle {p}'s log-likelihood of the held-out value of stream '{}' is NaN",
-                        names[si])));
-                }
-                ll.extend_from_slice(lls);
-            }
-            if let Some(e) = expected.as_mut() {
-                let anc = result.ancestry.as_ref()
-                    .ok_or_else(|| fail(None, "internal error: no ancestry record".into()))?;
-                e[k].extend(anc.projections[ui].iter().map(|per_stream| per_stream[si]));
-            }
-        }
+        collect_forecast_draws(
+            &preq, result.ancestry.as_ref(), &obs_model, &names, &union_times, &after_origin,
+            &at, origin, n, &mut draws, &mut held_out_log_liks, &mut expected, &fail,
+        )?;
         if config.trace_pre_origin {
             pre_origin.push(pre_origin_trace(&before_origin, &union_times, &result.ll_increments,
                 &result.ess_trace, &preq, n).map_err(|e| fail(None, e))?);
@@ -949,6 +825,80 @@ pub(crate) fn fixed_origin_forecast(
         computed, origin_states,
         ratios: OriginRatios { stops: union_times[..n_before].to_vec(), updates, filters },
     })
+}
+
+/// Validate post-origin particle survival, finite predictive draws, and
+/// held-out log-likelihoods for one forecast draw, appending its samples into
+/// `draws`, `held_out_log_liks`, and optional `expected`.
+#[allow(clippy::too_many_arguments)]
+fn collect_forecast_draws(
+    preq: &sim::inference::particle_filter::PrequentialRecorded,
+    ancestry: Option<&sim::inference::ancestor_trace::AncestorTrace>,
+    obs_model: &MultiStreamObsModel,
+    names: &[String],
+    union_times: &[f64],
+    after_origin: &[usize],
+    at: &[(usize, usize)],
+    origin: f64,
+    n: usize,
+    draws: &mut [Vec<f64>],
+    held_out_log_liks: &mut [Option<Vec<f64>>],
+    expected: &mut Option<Vec<Vec<f64>>>,
+    fail: &dyn Fn(Option<f64>, String) -> ForecastFailure,
+) -> Result<(), ForecastFailure> {
+    // After the origin every cell is a row with no value the filter
+    // assimilates (a hole or a held-out value), whose joint log-likelihood is
+    // 0 for a live particle; a dead particle's log-weight is −∞. So any −∞
+    // after the origin is a death.
+    for &i in after_origin {
+        // An unselected stop's record is empty, and an empty record would pass
+        // this check without looking: refuse rather than go blind.
+        if preq.log_liks[i].len() != n {
+            return Err(fail(Some(union_times[i]), format!(
+                "internal error: the death check has {} of {n} particles' weights at this stop",
+                preq.log_liks[i].len())));
+        }
+        if let Some(p) = preq.log_liks[i].iter().position(|w| !w.is_finite()) {
+            return Err(fail(Some(union_times[i]), format!(
+                "particle {p} died after the forecast origin t = {origin} (a numerical \
+                 failure of the step, such as a negative count, not epidemic extinction)")));
+        }
+    }
+    for (k, &(si, ui)) in at.iter().enumerate() {
+        let ys = &preq.per_stream_samples[ui][si];
+        if let Some(p) = ys.iter().position(|y| !y.is_finite()) {
+            let hint = sim::inference::obs_model::flow_ratio_undefined_hint(
+                obs_model.stream_uses_flow_projection(si),
+                ys[p],
+            );
+            return Err(fail(Some(union_times[ui]), format!(
+                "particle {p}'s draw for stream '{}' is not finite ({}) — the observation \
+                 kernel is undefined here{hint}",
+                names[si], ys[p])));
+        }
+        draws[k].extend_from_slice(ys);
+        if let Some(ll) = held_out_log_liks[k].as_mut() {
+            // The stop holds this target's held-out value, so the filter kept
+            // its scoring likelihood there for every particle.
+            let lls = preq.per_stream_held_out_log_liks.get(ui).and_then(|v| v.get(si))
+                .filter(|v| v.len() == n)
+                .ok_or_else(|| fail(Some(union_times[ui]), format!(
+                    "internal error: the filter kept no held-out log-likelihood for stream '{}' \
+                     at this target", names[si])))?;
+            if let Some(p) = lls.iter().position(|l| l.is_nan()) {
+                return Err(fail(Some(union_times[ui]), format!(
+                    "particle {p}'s log-likelihood of the held-out value of stream '{}' is NaN",
+                    names[si])));
+            }
+            ll.extend_from_slice(lls);
+        }
+        if let Some(e) = expected.as_mut() {
+            let anc = ancestry
+                .ok_or_else(|| fail(None, "internal error: no ancestry record".into()))?;
+            e[k].extend(anc.projections[ui].iter().map(|per_stream| per_stream[si]));
+        }
+    }
+    Ok(())
 }
 
 /// Run a single forward particle-filter pass per unique parameter vector across

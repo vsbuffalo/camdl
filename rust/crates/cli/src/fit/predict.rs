@@ -1500,12 +1500,7 @@ impl crate::engine::RunSink for PredictiveSink {
                             ir::observation::Projection::FlowRatio { .. }
                                 | ir::observation::Projection::FlowBindings { .. }
                         );
-                        let hint = if is_flow && !undef.value.is_finite() {
-                            " — for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
-                             regularize with stream-local flow bindings"
-                        } else {
-                            ""
-                        };
+                        let hint = sim::inference::obs_model::flow_ratio_undefined_hint(is_flow, undef.value);
                         format!(
                             "free-forward predictive draw for stream '{}' at t = {} is undefined ({undef}){hint}",
                             obs_ir.name, times[ti]
@@ -6644,13 +6639,11 @@ fn pool_one_step_draws(
                 if !is_scored && live.iter().all(|y| !y.is_finite()) {
                     continue;
                 }
-                if let Some(y) = live.iter().find(|y| !y.is_finite()) {
-                    let hint = if flow_streams.get(stream_idx).copied().unwrap_or(false) {
-                        " (for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
-                         regularize with stream-local flow bindings)"
-                    } else {
-                        ""
-                    };
+                if let Some(&y) = live.iter().find(|y| !y.is_finite()) {
+                    let hint = sim::inference::obs_model::flow_ratio_undefined_hint(
+                        flow_streams.get(stream_idx).copied().unwrap_or(false),
+                        y,
+                    );
                     return Err(format!(
                         "the one-step predictive draw of stream '{}' at t = {} is not finite ({y}) at a live particle \
                          of {} — the observation kernel is undefined here{hint}",

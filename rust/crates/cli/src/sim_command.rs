@@ -679,12 +679,7 @@ fn obs_files(
                     ir::observation::Projection::FlowRatio { .. }
                         | ir::observation::Projection::FlowBindings { .. }
                 );
-                let hint = if is_flow && !undef.value.is_finite() {
-                    " — for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
-                     regularize with stream-local flow bindings"
-                } else {
-                    ""
-                };
+                let hint = sim::inference::obs_model::flow_ratio_undefined_hint(is_flow, undef.value);
                 format!(
                     "simulated observation draw for stream '{}' at t = {} is undefined ({undef}){hint}",
                     obs_ir.name, plan.rows[ti].label

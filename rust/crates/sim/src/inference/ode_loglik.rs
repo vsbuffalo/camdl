@@ -135,12 +135,10 @@ pub fn ode_prequential_recorded(
                                 | crate::inference::obs_attempt::ObsCellState::HeldOut { .. }
                         )
                     {
-                        let hint = if obs_model.stream_uses_flow_projection(si) && !v.is_finite() {
-                            " — for example, an unregularized 0 / 0 flow ratio against n > 0 \
-                             trials; regularize with stream-local flow bindings"
-                        } else {
-                            ""
-                        };
+                        let hint = crate::inference::obs_model::flow_ratio_undefined_hint(
+                            obs_model.stream_uses_flow_projection(si),
+                            v,
+                        );
                         sample_err = Some(crate::error::SimError::Validation(format!(
                             "ODE prequential draw for stream '{}' at t = {} is undefined ({v}){hint}",
                             recorded.stream_names[si], obs_times[obs_idx]
