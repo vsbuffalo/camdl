@@ -303,9 +303,9 @@ let rec names ~(binders : string list) (e : expr)
   | ERange (a, b)     -> names ~binders a @ names ~binders b
 
 (* The expressions this test covers, each with its declaration's binders, the
-   auxiliary columns in scope (likelihood arguments only) and a label. *)
+   auxiliary columns and stream-local flow bindings in scope, and a label. *)
 let covered_exprs (decls : declaration list)
-    : (string * string list * string list * expr) list =
+    : (string * string list * string list * string list * (string * string list) list * expr) list =
   List.concat_map (function
       | DTransitions trs ->
         List.concat_map (fun (tr : transition_decl) ->
@@ -314,20 +314,30 @@ let covered_exprs (decls : declaration list)
             let weights = match tr.trdst with
               | DstSum _       -> []
               | DstBranch arms -> List.map snd arms in
-            List.map (fun e -> ("transition " ^ tr.trname, binders, [], e))
+            List.map (fun e -> ("transition " ^ tr.trname, binders, [], [], [], e))
               (rate @ weights)) trs
       | DLet lb ->
-        [ ("let " ^ lb.lname, binder_vars lb.lindices, [], lb.lbody) ]
+        [ ("let " ^ lb.lname, binder_vars lb.lindices, [], [], [], lb.lbody) ]
       | DInit entries ->
         List.concat_map (fun (ie : init_entry) ->
             let binders = binder_vars ie.ibindings in
             let exprs = match ie.ivalue with
               | IVExpr e      -> [e]
               | IVLaw (l, _, _) -> List.map snd (likelihood_kwargs l) in
-            List.map (fun e -> ("init " ^ ie.icomp, binders, [], e)) exprs)
+            List.map (fun e -> ("init " ^ ie.icomp, binders, [], [], [], e)) exprs)
           entries
       | DObservations obs ->
         List.concat_map (fun (od : obs_decl) ->
+            let obs_flows = List.filter_map (fun (fl : obs_flow_let) ->
+                if fl.ofl_indices = [] then Some fl.ofl_name else None) od.oflow_lets in
+            let obs_indexed_flows = List.filter_map (fun (fl : obs_flow_let) ->
+                if fl.ofl_indices = [] then None
+                else
+                  let dims = List.filter_map (function
+                    | IBind (_, d) | IConsec (_, _, d) -> Some d
+                    | IComp _ | IStages _ -> None) fl.ofl_indices in
+                  Some (fl.ofl_name, dims)) od.oflow_lets in
+            let binders = binder_vars od.oindices in
             match od.omeasurement with
             | None -> []
             | Some m ->
@@ -339,7 +349,7 @@ let covered_exprs (decls : declaration list)
                   | _ -> None)
                   (Option.value ~default:[] od.ocolumns) in
               List.map (fun (_, e) ->
-                  ("observation " ^ od.oname, binder_vars od.oindices, aux, e))
+                  ("observation " ^ od.oname, binders, aux, obs_flows, obs_indexed_flows, e))
                 (likelihood_kwargs m.om_lik)) obs
       | _ -> []) decls
 
@@ -369,7 +379,7 @@ let test_golden file () =
     Alcotest.failf "%s does not compile through expand_detail" file;
   let declared = declared_compartments decls in
   let n_checked = ref 0 in
-  List.iter (fun (where, binders, aux, e) ->
+  List.iter (fun (where, binders, aux, obs_flows, obs_indexed_flows, e) ->
       List.iter (fun (shape, name, binders) ->
           (* A binder is an index token, substituted before resolution. *)
           if not (List.mem name binders) then begin
@@ -377,6 +387,8 @@ let test_golden file () =
             match shape with
             | `Bare ->
               (match Expander.classify_name ctx ~obs_aux_cols:aux
+                       ~obs_flow_bindings:obs_flows
+                       ~obs_indexed_flow_bindings:obs_indexed_flows
                        ~suppress_hoist:false name with
                | Name_unresolved ->
                  (* The context `expand_detail` returns is the one after `via`
@@ -393,7 +405,8 @@ let test_golden file () =
                      file where name
                | _ -> ())
             | `Head ->
-              (match Expander.classify_indexed_name ctx name with
+              (match Expander.classify_indexed_name ctx
+                       ~obs_indexed_flow_bindings:obs_indexed_flows name with
                | Indexed_cell ->
                  (* The catch-all case: a declared model reaches it only for
                     an indexed compartment. *)
@@ -412,7 +425,7 @@ let test_golden file () =
 let test_walk_is_not_vacuous () =
   let total = List.fold_left (fun acc file ->
       let decls = parse (read_file (Filename.concat (golden_dir ()) file)) in
-      acc + List.fold_left (fun n (_, binders, _, e) ->
+      acc + List.fold_left (fun n (_, binders, _, _, _, e) ->
           n + List.length (names ~binders e)) 0 (covered_exprs decls))
       0 (golden_models ()) in
   Alcotest.(check bool)

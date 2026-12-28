@@ -104,12 +104,19 @@ let text env (l : Ast.loc) : D.source_text =
 type pos = {
   binders  : string list;   (* index-binder and enclosing `sum` variables *)
   aux_cols : string list;   (* a likelihood's auxiliary data columns *)
+  obs_flows : string list;  (* scalar stream-local flow bindings in scope *)
+  obs_indexed_flows : (string * string list) list;
+                            (* indexed stream-local flow bindings in scope *)
   reporting : bool;         (* where a quantity, stream or flow is named: a
                                quantity or contrast body, a projection, a
                                reactive trigger *)
 }
 
-let top = { binders = []; aux_cols = []; reporting = false }
+let top = {
+  binders = []; aux_cols = [];
+  obs_flows = []; obs_indexed_flows = [];
+  reporting = false;
+}
 
 let binders_of (bs : index_binding list) : string list =
   List.concat_map (function
@@ -207,6 +214,8 @@ let kind_of_bare env pos (name : string) : D.name_kind =
   else
     match kind_of_class
             (Expander.classify_name env.ctx ~obs_aux_cols:pos.aux_cols
+               ~obs_flow_bindings:pos.obs_flows
+               ~obs_indexed_flow_bindings:pos.obs_indexed_flows
                ~suppress_hoist:false name) with
     | Some k -> k
     | None ->
@@ -229,7 +238,8 @@ let kind_of_bare env pos (name : string) : D.name_kind =
 let kind_of_head env pos (name : string) : D.name_kind =
   if List.mem name pos.binders then KIndexVar
   else
-    match Expander.classify_indexed_name env.ctx name with
+    match Expander.classify_indexed_name env.ctx
+            ~obs_indexed_flow_bindings:pos.obs_indexed_flows name with
     | Indexed_obs_flow _ -> KDefinition
     | Indexed_table _ -> KTable
     | Indexed_let_cyclic | Indexed_let _ | Indexed_shaped_let _ -> KDefinition
@@ -501,9 +511,19 @@ let observation env (o : obs_decl) : D.observation_decl =
       match c.oc_role with
       | ColValue _ when c.oc_name <> meas.om_scored -> Some c.oc_name
       | _ -> None) columns in
-  let flow_let_names = List.map (fun (fl : Ast.obs_flow_let) -> fl.ofl_name) o.oflow_lets in
-  let lik_pos = { pos with aux_cols = aux_cols @ flow_let_names } in
-  let proj_pos = { pos with aux_cols = flow_let_names; reporting = true } in
+  let obs_flows =
+    List.filter_map (fun (fl : Ast.obs_flow_let) ->
+      if fl.ofl_indices = [] then Some fl.ofl_name else None) o.oflow_lets in
+  let obs_indexed_flows =
+    List.filter_map (fun (fl : Ast.obs_flow_let) ->
+      if fl.ofl_indices = [] then None
+      else
+        let dims = List.filter_map (function
+          | IBind (_, d) | IConsec (_, _, d) -> Some d
+          | IComp _ | IStages _ -> None) fl.ofl_indices in
+        Some (fl.ofl_name, dims)) o.oflow_lets in
+  let lik_pos = { pos with aux_cols; obs_flows; obs_indexed_flows } in
+  let proj_pos = { pos with obs_flows; obs_indexed_flows; reporting = true } in
   { ob_name = o.oname; ob_indices = bindings o.oindices; ob_source = o.osource;
     ob_columns = List.map (fun (c : Ast.obs_column) ->
       { D.oc_name = c.oc_name;

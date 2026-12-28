@@ -103,7 +103,11 @@ let check_names file (d : D.declared_model) =
   let j = D.to_json d in
   let comps = List.map (fun (c : D.compartment_decl) -> c.cd_name) d.dm_compartments in
   let params = List.map (fun (p : D.parameter_decl) -> p.pd_name) d.dm_parameters in
-  let defs = List.map (fun (l : D.definition_decl) -> l.df_name) d.dm_definitions in
+  let defs =
+    List.map (fun (l : D.definition_decl) -> l.df_name) d.dm_definitions
+    @ List.concat_map (fun (o : D.observation_decl) ->
+        List.map (fun (fl : D.obs_flow_let) -> fl.ofl_name) o.ob_flow_lets)
+      d.dm_observations in
   let tables = List.map (fun (t : D.table_decl) -> t.tb_name) d.dm_tables in
   let inputs = List.map (fun (f : D.time_input_decl) -> f.ti_name) d.dm_time_inputs in
   let noises = List.map (fun (n : D.noise_decl) -> n.nd_name) d.dm_noise in

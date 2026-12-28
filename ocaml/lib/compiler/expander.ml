@@ -5367,8 +5367,10 @@ type indexed_name_class =
 
 (** Classify the head of an indexed reference. [base_name] is the head after
     any binder substitution. Emits no diagnostic and builds no IR. *)
-let classify_indexed_name ctx (base_name : string) : indexed_name_class =
-  match List.assoc_opt base_name ctx.obs_indexed_flow_bindings with
+let classify_indexed_name ctx
+    ?(obs_indexed_flow_bindings : (string * string list) list = ctx.obs_indexed_flow_bindings)
+    (base_name : string) : indexed_name_class =
+  match List.assoc_opt base_name obs_indexed_flow_bindings with
   | Some dims -> Indexed_obs_flow dims
   | None ->
   match find_table_decl ctx base_name with
