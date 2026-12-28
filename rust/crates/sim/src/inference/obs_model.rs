@@ -114,10 +114,10 @@ pub fn flow_ratio_undefined_hint(is_flow_projection: bool, value: f64) -> &'stat
 
 /// The variance a Normal likelihood's `sd` argument implies: `sd²` for a
 /// non-negative finite `sd` (including the `sd = 0` point-mass limit of the
-/// discretized Normal, `#1459`), and `NaN` for negative, infinite, or `NaN`
+/// discretized Normal), and `NaN` for negative, infinite, or `NaN`
 /// `sd`. Squaring a negative `sd` would make the likelihood even in `sd` —
 /// `sd = -3` scoring as `sd = 3`, a mirror mode at the negative reflection —
-/// so strictly negative `sd` remains out of the domain (`gh#651`). One helper
+/// so strictly negative `sd` remains out of the domain. One helper
 /// for the value, the classifier, the sampler and all gradient arms, so they
 /// cannot disagree about it.
 fn normal_variance(sd: f64) -> f64 {
@@ -1283,9 +1283,9 @@ pub(crate) fn try_sample_obs_resolved_with_flows(
                 return Err(SampleUndefined { arg: "sd", value: s });
             }
             if var == 0.0 {
-                // Degenerate point-mass limit at sd = 0 (#1459): deterministic
-                // count max(0, round(mean)) with zero RNG consumed, using the
-                // same half-away-from-zero rule as `discretized_normal_logpmf_tol`.
+                // Degenerate point-mass limit at sd = 0: deterministic count
+                // max(0, round(mean)) with zero RNG consumed, using the same
+                // half-away-from-zero rule as `discretized_normal_logpmf_tol`.
                 return Ok(m.round().max(0.0));
             }
             let draw = Normal::new(m, s.max(1e-10)).unwrap().sample(rng.inner_mut());
@@ -1635,7 +1635,7 @@ mod tests {
         assert_eq!(g, 0.0, "NaN p must accumulate nothing, got {}", g);
     }
 
-    // ── gh#651: a non-positive Normal sd is out of domain, not |sd| ──
+    // ── Normal sd domain: sd = 0 point-mass limit, negative/non-finite rejected ──
 
     /// `(value, ∂/∂θ, ∂/∂projected, −∞ cause)` for `Normal(mean = 10, sd)` at
     /// `observed`, with `∂sd/∂θ = ∂sd/∂projected = 1` and a constant mean, so
@@ -1672,10 +1672,10 @@ mod tests {
         (value, grad[0], d_proj, cause)
     }
 
-    /// gh#651 / #1459: negative, infinite, and NaN `sd` remain out of domain
-    /// (`-inf`, zero gradients on both arms, classifier names `sd`), while
-    /// `sd = 0.0` (and `-0.0`) is the in-domain point-mass limit of the
-    /// discretized Normal (`0.0` on a hit, `ln(tol)` on a miss, `(0, 0)` grad).
+    /// Negative, infinite, and NaN `sd` remain out of domain (`-inf`, zero
+    /// gradients on both arms, classifier names `sd`), while `sd = 0.0` (and
+    /// `-0.0`) is the in-domain point-mass limit of the discretized Normal
+    /// (`0.0` on a hit, `ln(tol)` on a miss, `(0, 0)` grad).
     #[test]
     fn normal_rejects_a_negative_sd_instead_of_squaring_it() {
         // Non-vacuity control: sd = 3 scores a finite density with a nonzero
@@ -1708,12 +1708,12 @@ mod tests {
         assert!(matches!(cause, NegInfCause::ArgumentNaN { ref arg } if arg == "sd"), "{cause:?}");
     }
 
-    /// #1459: `normal(mean, sd = 0)` sampling returns `max(0, round(mean))`
-    /// with zero RNG consumed (matching `discretized_normal_logpmf_tol` at
-    /// every finite mean including half-integers), refuses invalid `sd` and
-    /// non-finite `mean`, and all three gradient paths in `obs_model.rs`
-    /// return finite `0.0` at `sd = 0` even when `∂sd/∂θ`, `∂sd/∂projected`,
-    /// or `∂sd/∂flow` evaluates to `+∞` (e.g. `d/dx sqrt(x)` at `x = 0`).
+    /// `normal(mean, sd = 0)` sampling returns `max(0, round(mean))` with zero
+    /// RNG consumed (matching `discretized_normal_logpmf_tol` at every finite
+    /// mean including half-integers), refuses invalid `sd` and non-finite
+    /// `mean`, and all three gradient paths in `obs_model.rs` return finite
+    /// `0.0` at `sd = 0` even when `∂sd/∂θ`, `∂sd/∂projected`, or `∂sd/∂flow`
+    /// evaluates to `+∞` (e.g. `d/dx sqrt(x)` at `x = 0`).
     #[test]
     fn normal_zero_sd_point_mass_sampling_scoring_and_zero_grad() {
         let compiled = compiled_bernoulli_fixture();

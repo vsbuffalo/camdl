@@ -2669,7 +2669,7 @@ impl MultiStreamObsModel {
 
     /// Whether stream `stream_idx` projects through a flow ratio or stream-local
     /// flow bindings (where an empty window can produce `0 / 0 = NaN`). Used to
-    /// attach the flow-ratio regularization hint only when relevant (#1459).
+    /// attach the flow-ratio regularization hint only when relevant.
     pub fn stream_uses_flow_projection(&self, stream_idx: usize) -> bool {
         self.streams.get(stream_idx).is_some_and(|s| {
             matches!(

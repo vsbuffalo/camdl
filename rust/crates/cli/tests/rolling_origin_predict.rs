@@ -553,7 +553,7 @@ starts = "single"
     }
 }
 
-/// gh#1460: `camdl score --from-manifest` scores every prediction in a
+/// `camdl score --from-manifest` scores every prediction in a
 /// multi-origin `--origins` manifest in one invocation, writes a single score
 /// manifest, and under `-o DIR` writes combined stacked TSVs (with a leading
 /// `prediction` column) plus `scores.tsv`. Output columns depend on the

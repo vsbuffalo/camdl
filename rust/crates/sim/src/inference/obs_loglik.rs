@@ -443,15 +443,16 @@ pub fn discretized_normal_logpmf(y: f64, mean: f64, variance: f64) -> f64 {
 ///    continuous density.
 /// 2. A continuous Normal density is unbounded as `σ → 0⁺` (its height scales
 ///    as `1/σ`), which is why continuous-Normal implementations must either
-///    reject `σ = 0` (Stan Math `stan/math/prim/prob/normal_lpdf.hpp` and
-///    `normal_rng.hpp` enforce strict positivity via `check_positive` /
-///    `check_positive_finite`) or return `+∞` at `y = μ` (R `src/nmath/dnorm.c`
-///    `dnorm4`, while `src/nmath/rnorm.c` returns `μ`; pomp's discretized
-///    Normal in `tests/external/cases/he2010_forward/reference/reference.R`,
-///    pomp 6.4, adds `+ 1e-18` to `sqrt(v)` in both `dmeasure` and `rmeasure`).
-///    By contrast, a probability mass is bounded by 1 and has a well-defined
-///    limit as `σ → 0⁺`: a point mass on the non-negative integer nearest `μ`,
-///    with every miss floored at `tol` (`ln(tol) ≈ −41.4` at `tol = 1e-18`).
+///    reject `σ = 0` (Stan Math v5.1.0 `stan/math/prim/prob/normal_lpdf.hpp`
+///    `normal_lpdf` calls `check_positive` and `normal_rng.hpp` `normal_rng`
+///    calls `check_positive_finite`) or return `+∞` at `y = μ` (R 4.6.1
+///    `src/nmath/dnorm.c` `dnorm4`, while `src/nmath/rnorm.c` `rnorm` returns
+///    `μ` without calling `norm_rand()`; pomp 6.4's discretized Normal in
+///    `tests/external/cases/he2010_forward/reference/reference.R` adds
+///    `+ 1e-18` to `sqrt(v)` in both `dmeasure` and `rmeasure`). By contrast, a
+///    probability mass is bounded by 1 and has a well-defined limit as
+///    `σ → 0⁺`: a point mass on the non-negative integer nearest `μ`, with
+///    every miss floored at `tol` (`ln(tol) ≈ −41.4` at `tol = 1e-18`).
 /// 3. Excluding `σ = 0` does not stop an optimizer from shrinking the scale:
 ///    any arbitrarily small `σ > 0` already scores `0.0` whenever every count
 ///    lies within `0.5` of `μ`, and shrinking `σ` is not rewarded when the
@@ -1016,8 +1017,8 @@ mod tests {
         assert_eq!(discretized_normal_logpmf(0.0, f64::NEG_INFINITY, 0.0), f64::NEG_INFINITY);
     }
 
-    /// gh#645 / #1459: an invalid variance (NaN, negative, infinite) must NOT
-    /// be floored into the domain or score finitely.
+    /// An invalid variance (NaN, negative, infinite) must NOT be floored into
+    /// the domain or score finitely.
     #[test]
     fn gh645_invalid_variance_does_not_score_as_perfect_fit() {
         let (y, mean) = (5.0, 5.2);

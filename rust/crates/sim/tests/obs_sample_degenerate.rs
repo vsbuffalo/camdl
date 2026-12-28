@@ -332,14 +332,14 @@ fn nb_valid_arguments_unchanged() {
     assert!(draws.iter().any(|&y| y > 0.0), "healthy NB must draw non-zero values");
 }
 
-/// gh#651 / #1459: scoring and sampling share one domain for Normal `sd`:
+/// Scoring and sampling share one domain for Normal `sd`:
 /// - `sd < 0`, `NaN`, or infinite is out of domain (`-inf` in scoring; draw 0
 ///   and increment `obs_sample_nan` in legacy sampling; `Err(SampleUndefined)`
 ///   in fallible sampling).
 /// - `sd == 0.0` is the in-domain point-mass limit of the discretized Normal
 ///   (`max(0, round(mean))` with zero RNG consumed).
 #[test]
-fn normal_non_positive_sd_draws_zero_and_counts() {
+fn normal_sd_domain_point_mass_at_zero_and_invalid_rejected() {
     let lik = || Likelihood::Normal(NormalLikelihood {
         mean: Diffable::new(const_expr(10.0)),
         sd: Diffable::new(projected()),

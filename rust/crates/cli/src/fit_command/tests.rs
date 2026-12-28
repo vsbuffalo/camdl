@@ -1581,7 +1581,7 @@ fn start_scale_keeps_its_identity_class() {
     assert_eq!(r_b_imp.files, r_b_exp.files, "explicit kind-derived scale on bounds must produce identical stored files");
 }
 
-/// C1: `nl-sbplx` (and the other `nl-*` optimizers) write `chain_starts.tsv`
+/// `nl-sbplx` (and the other `nl-*` optimizers) write `chain_starts.tsv`
 /// to the run store with the same columns and values as `camdl fit starts`
 /// for the same `fit.toml` and seed.
 #[test]

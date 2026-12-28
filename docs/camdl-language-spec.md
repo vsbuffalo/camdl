@@ -4604,14 +4604,14 @@ non-negative integers (bounded in `[0, 1]`) rather than a continuous density,
 
 - A continuous Normal density is unbounded as `σ → 0⁺` (its height scales as
   `1/σ`), which is why continuous implementations either reject `σ = 0` (Stan
-  Math `stan/math/prim/prob/normal_lpdf.hpp` and `normal_rng.hpp`, which enforce
-  strict positivity via `check_positive` / `check_positive_finite`) or return
-  `+∞` at `y = μ` (R `src/nmath/dnorm.c` `dnorm4`, while `src/nmath/rnorm.c`
-  returns `μ` without consuming RNG; pomp's discretized Normal in
-  `tests/external/cases/he2010_forward/reference/reference.R`, pomp 6.4, adds
-  `+ 1e-18` to `sqrt(v)` in both `dmeasure` and `rmeasure`). A probability mass
-  is bounded by 1 and converges as `σ → 0⁺` to a point mass on the integer
-  nearest `μ`.
+  Math v5.1.0 `stan/math/prim/prob/normal_lpdf.hpp` `normal_lpdf` calls
+  `check_positive`, and `stan/math/prim/prob/normal_rng.hpp` `normal_rng` calls
+  `check_positive_finite`) or return `+∞` at `y = μ` (R 4.6.1
+  `src/nmath/dnorm.c` `dnorm4`, while `src/nmath/rnorm.c` `rnorm` returns `μ`
+  without calling `norm_rand()`; pomp 6.4's discretized Normal in
+  `tests/external/cases/he2010_forward/reference/reference.R` adds `+ 1e-18` to
+  `sqrt(v)` in both `dmeasure` and `rmeasure`). A probability mass is bounded by
+  1 and converges as `σ → 0⁺` to a point mass on the integer nearest `μ`.
 - Excluding exactly `σ = 0` would not stop an optimizer from shrinking the
   scale: any arbitrarily small `σ > 0` already scores `0` whenever every count
   is within `0.5` of `μ`, and shrinking `σ` is not rewarded when the model
