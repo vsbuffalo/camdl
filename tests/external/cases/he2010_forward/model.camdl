@@ -128,7 +128,8 @@ balance {
 
 # He et al. observe C = cumulative I→R recoveries per week.
 # The E→I→R pipeline (~24 day residence) low-pass filters the Gamma noise.
-# Observation model: discretized Normal (He et al. 2010, eq. 6)
+# Observation model: discretized Normal (He et al. 2010, eq. 6), matching
+# reference.R (`sd = sqrt(v) + 1e-18` so zero-recovery weeks stay in-domain):
 #   mean = rho * C
 #   var  = rho * C * (1 - rho + psi^2 * rho * C)
 observations {
@@ -139,7 +140,7 @@ observations {
     emit_schedule = every 7 'days
     weekly_cases  ~ normal(
       mean = rho * projected,
-      sd   = sqrt(rho * projected * (1.0 - rho + psi * psi * rho * projected))
+      sd   = sqrt(rho * projected * (1.0 - rho + psi * psi * rho * projected)) + 1e-18
     )
   }
 }
