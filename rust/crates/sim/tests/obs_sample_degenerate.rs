@@ -332,11 +332,12 @@ fn nb_valid_arguments_unchanged() {
     assert!(draws.iter().any(|&y| y > 0.0), "healthy NB must draw non-zero values");
 }
 
-/// gh#651: a non-positive Normal `sd` is out of the likelihood's domain — the
-/// value path scores it `-inf` — so it has no defined draw either. Pre-fix the
-/// sampler drew `Normal(m, s.max(1e-10))`, emitting the rounded mean (10 here)
-/// for parameters the scorer calls impossible. Same contract as a NaN
-/// argument: draw 0 and count it.
+/// gh#651 / #1459: scoring and sampling share one domain for Normal `sd`:
+/// - `sd < 0`, `NaN`, or infinite is out of domain (`-inf` in scoring; draw 0
+///   and increment `obs_sample_nan` in legacy sampling; `Err(SampleUndefined)`
+///   in fallible sampling).
+/// - `sd == 0.0` is the in-domain point-mass limit of the discretized Normal
+///   (`max(0, round(mean))` with zero RNG consumed).
 #[test]
 fn normal_non_positive_sd_draws_zero_and_counts() {
     let lik = || Likelihood::Normal(NormalLikelihood {
@@ -347,11 +348,35 @@ fn normal_non_positive_sd_draws_zero_and_counts() {
     let y = draw_one(lik(), 1.0, 42);
     assert!((y - 10.0).abs() <= 5.0, "sd = 1 must draw near 10, got {y}");
 
-    for sd in [-3.0, 0.0] {
+    // sd = 0.0 is in-domain: deterministic point mass at max(0, round(mean))
+    // with zero RNG consumed.
+    let compiled = model_with_likelihood(lik());
+    let obs = &compiled.model.observations[0];
+    let sampler = sim::inference::obs_model::compile_obs_try_sample_pf(
+        obs,
+        compiled.clone(),
+        &compiled.default_params,
+    )
+    .expect("compile_obs_try_sample_pf");
+    let counts = vec![0i64; compiled.int_local_to_global.len()];
+    let mut rng = StatefulRng::new(42);
+    let mut fresh = StatefulRng::new(42);
+    assert_eq!(
+        sampler(0.0, None, 1.0, &counts, &[], &mut rng),
+        Ok(10.0),
+        "sd = 0 must return rounded mean 10.0"
+    );
+    assert_eq!(rng.uniform(), fresh.uniform(), "sd = 0 must consume no RNG");
+
+    for sd in [-3.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let before = nan_counter();
         let y = draw_one(lik(), sd, 42);
         assert_eq!(y, 0.0, "sd = {sd} must draw 0, got {y}");
         assert!(nan_counter() > before, "sd = {sd} must increment obs_sample_nan");
+        assert!(
+            sampler(sd, None, 1.0, &counts, &[], &mut rng).is_err(),
+            "fallible sampler must refuse invalid sd = {sd}"
+        );
     }
 }
 

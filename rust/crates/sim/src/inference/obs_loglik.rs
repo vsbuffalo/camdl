@@ -128,11 +128,20 @@ pub fn normal_logpdf_grad(y: f64, mu: f64, sigma: f64) -> (f64, f64) {
 /// FD against the value function would compute, keeping the two symmetric in
 /// the regime where the value is at the floor.
 ///
-/// Domain: `variance` outside `(0, ∞)` returns `(0.0, 0.0)`, the gradient of
-/// the constant `NEG_INFINITY` that [`discretized_normal_logpmf_tol`] returns
-/// there. Without the guard `variance.sqrt().max(1e-10)` would swallow a NaN,
-/// and the `2·variance` denominator below would produce a NaN `d_var` for a
-/// NaN or zero variance: a NaN entering a NUTS momentum update.
+/// Domain:
+/// - `variance` strictly negative, infinite, or `NaN` (or `y`/`mu` `NaN`)
+///   returns `(0.0, 0.0)`, the gradient of the constant `NEG_INFINITY` that
+///   [`discretized_normal_logpmf_tol`] returns there.
+/// - `variance == 0.0` is an in-domain boundary (point-mass limit of the
+///   discretized PMF): off the measure-zero half-integer jump points the
+///   log-PMF is locally constant in `mu` (`∂/∂mu = 0`) and its right-hand
+///   derivative w.r.t. `variance` decays super-exponentially to `0` while
+///   being undefined at `0` itself. Returning `(0.0, 0.0)` matches the
+///   boundary gradient convention of `poisson_logpmf_grad` at `lambda = 0`
+///   and `negbin_logpmf_grad` at `mu = 0`, and prevents `0 / 0` NaNs in
+///   gradient-based optimizers and samplers. Callers in `obs_model.rs` also
+///   short-circuit before multiplying by `∂sd/∂θ` or `∂sd/∂projected`, which
+///   may be `±∞` at `sd = 0` (e.g. `d/dx sqrt(x)` at `x = 0`).
 pub fn discretized_normal_logpmf_grad(
     y: f64, mu: f64, variance: f64, tol: f64,
 ) -> (f64, f64) {
@@ -426,39 +435,65 @@ pub fn discretized_normal_logpmf(y: f64, mean: f64, variance: f64) -> f64 {
 /// For small-population models where observing 3 vs 0 is informative,
 /// a tighter tolerance (e.g., 1e-30) preserves that signal.
 ///
-/// # Domain
+/// # Domain and `sd = 0` limit
 ///
-/// `variance` must be finite and strictly positive. Anything else —
-/// NaN, ±∞, zero, negative — is a domain violation and returns
-/// `NEG_INFINITY`, matching how every other likelihood in this module
-/// treats an out-of-domain parameter (`negbin_logpmf` on `k ≤ 0`,
-/// `beta_binomial_logpmf` on `α ≤ 0`, `beta_logpdf` outside `(0,1)`).
-///
-/// Flooring the variance instead (`variance.max(1e-30)`) would map every
-/// invalid variance *into* the domain. `f64::max` returns the non-NaN
-/// operand, so a NaN variance would become `sd = 1e-15`, as would zero and
-/// negative ones — a point mass at the mean, scoring log-prob **exactly
-/// 0.0** whenever `|y − mean| < 0.5`. 0.0 is the supremum of a log-PMF, so
-/// the invalid region would beat every valid variance and the likelihood
-/// surface would reward driving the scale out of its domain. Both shipped
-/// heteroscedastic forms reach an invalid variance: the He et al. variance
-/// documented above is NaN for `rho > 1` (√negative), and an
-/// `sd = sigma_rel · projected` form (`ocaml/golden/surveillance_
-/// likelihoods.camdl`) is exactly zero at zero projected incidence.
+/// 1. `normal(mean, sd)` in camdl is a **probability mass function** on
+///    non-negative integers — `P(y) = Φ((y + 0.5 − μ)/σ) − Φ((y − 0.5 − μ)/σ)`
+///    for `y > 0` and `P(0) = Φ((0.5 − μ)/σ)`, floored at `tol` — not a
+///    continuous density.
+/// 2. A continuous Normal density is unbounded as `σ → 0⁺` (its height scales
+///    as `1/σ`), which is why continuous-Normal implementations must either
+///    reject `σ = 0` (Stan Math `stan/math/prim/prob/normal_lpdf.hpp` and
+///    `normal_rng.hpp` enforce strict positivity via `check_positive` /
+///    `check_positive_finite`) or return `+∞` at `y = μ` (R `src/nmath/dnorm.c`
+///    `dnorm4`, while `src/nmath/rnorm.c` returns `μ`; pomp's discretized
+///    Normal in `tests/external/cases/he2010_forward/reference/reference.R`,
+///    pomp 6.4, adds `+ 1e-18` to `sqrt(v)` in both `dmeasure` and `rmeasure`).
+///    By contrast, a probability mass is bounded by 1 and has a well-defined
+///    limit as `σ → 0⁺`: a point mass on the non-negative integer nearest `μ`,
+///    with every miss floored at `tol` (`ln(tol) ≈ −41.4` at `tol = 1e-18`).
+/// 3. Excluding `σ = 0` does not stop an optimizer from shrinking the scale:
+///    any arbitrarily small `σ > 0` already scores `0.0` whenever every count
+///    lies within `0.5` of `μ`, and shrinking `σ` is not rewarded when the
+///    model misses because each miss costs `ln(tol)`. Excluding `σ = 0`
+///    therefore protected nothing and made the log-PMF discontinuous at its
+///    boundary (`σ = 1e-20` gave `ln(tol)` on a miss while `σ = 0` gave
+///    `−∞`).
+/// 4. Invalid scales (`NaN`, negative, or infinite `sd`/`variance`) and `NaN`
+///    (or non-finite at `variance = 0`) means remain strictly refused
+///    (`NEG_INFINITY` here, `SampleUndefined` in sampling): those are
+///    modelling or numerical errors, not a boundary of the distribution. Do
+///    not floor an invalid variance into the domain.
+/// 5. **Half-integer means & gradients.** At `variance == 0.0`, the target
+///    count is `max(0, round(mean))` (half away from zero, Rust `f64::round`),
+///    matching both the positive-`sd` sampler (`draw.round().max(0.0)`) and
+///    count-observation rounding (`y.round().max(0.0)`). Scoring gives `0.0`
+///    when `y == target` and `tol.ln()` otherwise, and sampling returns
+///    `target` with zero RNG consumed, so scoring and sampling share the
+///    exact same rule everywhere. The derivative w.r.t. variance is undefined
+///    at `0`; [`discretized_normal_logpmf_grad`] returns `(0.0, 0.0)` there
+///    and callers in `obs_model.rs` short-circuit before multiplying by
+///    `∂sd/∂θ` or `∂sd/∂projected`.
 pub fn discretized_normal_logpmf_tol(y: f64, mean: f64, variance: f64, tol: f64) -> f64 {
     // The `p.max(tol)` floor below would launder a NaN mean — `f64::max`
     // returns the non-NaN operand, so an invalid mean would score a finite
-    // `ln(tol)` rather than rejecting. That is worse than a NaN: it is a
-    // plausible number. Reject here, before the floor can see it.
+    // `ln(tol)` rather than rejecting. Reject here, before any floor can see it.
     if y.is_nan() || mean.is_nan() { return f64::NEG_INFINITY; }
-    if !variance.is_finite() || variance <= 0.0 {
+    if !variance.is_finite() || variance < 0.0 {
         return f64::NEG_INFINITY;
     }
-    // Past the guard `variance` is finite and positive, so this floor only
-    // clamps a *valid* sub-1e-30 variance; it cannot swallow a NaN, and the
-    // sd it produces is positive by construction.
-    let sd = variance.max(1e-30).sqrt();
     let y = y.round().max(0.0);
+    if variance == 0.0 {
+        if !mean.is_finite() {
+            return f64::NEG_INFINITY;
+        }
+        let target = mean.round().max(0.0);
+        return if y == target { 0.0 } else { tol.ln() };
+    }
+    // Past the guard `variance` is finite and strictly positive, so this floor
+    // only clamps a *valid* sub-1e-30 variance; it cannot swallow a NaN or
+    // negative variance, and the sd it produces is positive by construction.
+    let sd = variance.max(1e-30).sqrt();
 
     // An erfc-based interval that subtracts two *small* values rather than
     // two *near-1* values:
@@ -943,29 +978,48 @@ mod tests {
     }
 
     #[test]
-    fn test_discretized_normal_zero_variance_safe() {
-        // Zero variance is outside the domain — the discretized normal has no
-        // scale equal to 0. It must not panic and must not return NaN (this
-        // test's original intent), but it must also not return a *score*,
-        // which is what flooring the variance produced: gh#645, the floor made
-        // this exactly 0.0, the supremum of a log-PMF.
-        let ll = discretized_normal_logpmf(5.0, 5.0, 0.0);
-        assert!(!ll.is_nan(), "zero variance must not produce NaN; got {ll}");
-        assert_eq!(ll, f64::NEG_INFINITY, "zero variance must not score");
+    fn test_discretized_normal_zero_variance_matches_small_sd_limit() {
+        let tiny_var = 1e-24; // sd = 1e-12
+        // Hits and misses at mean = 0 and at non-zero means equal the sd = 1e-12 limit.
+        for &(y, mean, is_hit) in &[
+            (0.0, 0.0, true),
+            (1.0, 0.0, false),
+            (5.0, 0.0, false),
+            (0.0, -2.3, true),
+            (1.0, -2.3, false),
+            (5.0, 5.0, true),
+            (5.0, 5.2, true),
+            (6.0, 5.2, false),
+            (4.0, 5.2, false),
+        ] {
+            let at_zero = discretized_normal_logpmf(y, mean, 0.0);
+            let at_tiny = discretized_normal_logpmf(y, mean, tiny_var);
+            assert_eq!(
+                at_zero,
+                if is_hit { 0.0 } else { DEFAULT_TOL.ln() },
+                "y={y}, mean={mean}: unexpected sd=0 score {at_zero}"
+            );
+            assert!(
+                (at_zero - at_tiny).abs() < 1e-12,
+                "y={y}, mean={mean}: sd=0 ({at_zero}) must match sd=1e-12 ({at_tiny})"
+            );
+        }
+
+        // Half-integer means follow the deterministic rounding rule
+        // `target = mean.round().max(0.0)` (half away from zero).
+        assert_eq!(discretized_normal_logpmf(1.0, 0.5, 0.0), 0.0);
+        assert_eq!(discretized_normal_logpmf(0.0, 0.5, 0.0), DEFAULT_TOL.ln());
+        assert_eq!(discretized_normal_logpmf(3.0, 2.5, 0.0), 0.0);
+        assert_eq!(discretized_normal_logpmf(2.0, 2.5, 0.0), DEFAULT_TOL.ln());
+        // Non-finite mean at zero variance is still refused.
+        assert_eq!(discretized_normal_logpmf(0.0, f64::INFINITY, 0.0), f64::NEG_INFINITY);
+        assert_eq!(discretized_normal_logpmf(0.0, f64::NEG_INFINITY, 0.0), f64::NEG_INFINITY);
     }
 
-    /// gh#645: an invalid variance must NOT score better than a valid one.
-    ///
-    /// `variance.max(1e-30)` returns the non-NaN operand, so a NaN variance
-    /// collapsed to `sd = 1e-15`; zero and negative variances floored to the
-    /// same thing. That is a point mass at the mean, and it scores log-prob
-    /// EXACTLY 0.0 whenever the observation rounds to within ±0.5 of the mean.
-    /// 0.0 is the supremum of a log-PMF, so the out-of-domain region beat every
-    /// valid variance and the likelihood surface rewarded driving the scale out
-    /// of its domain.
+    /// gh#645 / #1459: an invalid variance (NaN, negative, infinite) must NOT
+    /// be floored into the domain or score finitely.
     #[test]
     fn gh645_invalid_variance_does_not_score_as_perfect_fit() {
-        // |y - mean| < 0.5 — the regime where the collapsed point mass scored 0.0.
         let (y, mean) = (5.0, 5.2);
         let valid = discretized_normal_logpmf(y, mean, 4.0);
         assert!(
@@ -973,7 +1027,7 @@ mod tests {
             "control: a valid variance must score finitely and below 0; got {valid}"
         );
 
-        for bad in [f64::NAN, -4.0, 0.0] {
+        for bad in [f64::NAN, -4.0, f64::INFINITY, f64::NEG_INFINITY] {
             let ll = discretized_normal_logpmf(y, mean, bad);
             assert!(
                 !ll.is_nan(),

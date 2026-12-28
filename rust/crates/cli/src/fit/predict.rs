@@ -1494,12 +1494,23 @@ impl crate::engine::RunSink for PredictiveSink {
                 let proj_val = proj_rows.projected_at(ti);
                 let obs_flows = proj_rows.obs_flows_at(ti);
                 let y = sampler(proj_val, obs_flows, at, &snap.int_state.counts, aux, &mut obs_rng)
-                    .map_err(|undef| format!(
-                        "free-forward predictive draw for stream '{}' at t = {} is undefined ({undef}) — \
-                         for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
-                         regularize with stream-local flow bindings",
-                        obs_ir.name, times[ti]
-                    ))?;
+                    .map_err(|undef| {
+                        let is_flow = matches!(
+                            obs_ir.projection,
+                            ir::observation::Projection::FlowRatio { .. }
+                                | ir::observation::Projection::FlowBindings { .. }
+                        );
+                        let hint = if is_flow && !undef.value.is_finite() {
+                            " — for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
+                             regularize with stream-local flow bindings"
+                        } else {
+                            ""
+                        };
+                        format!(
+                            "free-forward predictive draw for stream '{}' at t = {} is undefined ({undef}){hint}",
+                            obs_ir.name, times[ti]
+                        )
+                    })?;
                 stream_vals.push(y);
                 stream_means.push(meaner(proj_val, obs_flows, at, &snap.int_state.counts, aux));
                 if let (Some(density), Some(o)) = (&density, &self.outcomes) {
@@ -6509,10 +6520,28 @@ pub(crate) enum AfterTraining {
 /// before that stop is read from the record the second run returns (its
 /// computation before the stop is the same). A draw that stopped with no such
 /// zero before it fails as a loss of the particles.
+#[cfg(test)]
 fn pool_one_step_draws(
     param_sets: &[Vec<f64>],
     draws: &[PoolDraw],
     stops: &[FilterStop],
+    base_seed: u64,
+    zero: ZeroLikelihood,
+    run_filter: impl FnMut(
+        usize,
+        &[f64],
+        u64,
+        Option<usize>,
+    ) -> Result<sim::inference::particle_filter::PFilterResult, sim::SimError>,
+) -> Result<PooledOneStep, String> {
+    pool_one_step_draws_with_flow_streams(param_sets, draws, stops, &[], base_seed, zero, run_filter)
+}
+
+fn pool_one_step_draws_with_flow_streams(
+    param_sets: &[Vec<f64>],
+    draws: &[PoolDraw],
+    stops: &[FilterStop],
+    flow_streams: &[bool],
     base_seed: u64,
     zero: ZeroLikelihood,
     mut run_filter: impl FnMut(
@@ -6633,10 +6662,15 @@ fn pool_one_step_draws(
                     continue;
                 }
                 if let Some(y) = live.iter().find(|y| !y.is_finite()) {
+                    let hint = if flow_streams.get(stream_idx).copied().unwrap_or(false) {
+                        " (for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
+                         regularize with stream-local flow bindings)"
+                    } else {
+                        ""
+                    };
                     return Err(format!(
                         "the one-step predictive draw of stream '{}' at t = {} is not finite ({y}) at a live particle \
-                         of {} — the observation kernel is undefined here (for example, an unregularized 0 / 0 flow \
-                         ratio against n > 0 trials; regularize with stream-local flow bindings)",
+                         of {} — the observation kernel is undefined here{hint}",
                         stream_names[stream_idx], obs_times[obs_idx], draws[draw_idx].name
                     ));
                 }
@@ -6982,7 +7016,10 @@ fn one_step_bands(
             }
         },
     };
-    let pool = pool_one_step_draws(&param_sets, &pooled_draws, &stops, base_seed, zero, |d, params, seed, withheld| {
+    let flow_streams: Vec<bool> = (0..obs_model.n_streams())
+        .map(|si| obs_model.stream_uses_flow_projection(si))
+        .collect();
+    let pool = pool_one_step_draws_with_flow_streams(&param_sets, &pooled_draws, &stops, &flow_streams, base_seed, zero, |d, params, seed, withheld| {
         let result = match withheld {
             None => bootstrap_filter(&process, &obs_model, params, &smc_config, seed),
             Some(b) => {

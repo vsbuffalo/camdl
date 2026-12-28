@@ -674,10 +674,19 @@ fn obs_files(
             let proj_val = proj_rows.projected_at(ti);
             let obs_flows = proj_rows.obs_flows_at(ti);
             let y = sampler(proj_val, obs_flows, at, &snap.int_state.counts, &[], &mut obs_rng).map_err(|undef| {
+                let is_flow = matches!(
+                    obs_ir.projection,
+                    ir::observation::Projection::FlowRatio { .. }
+                        | ir::observation::Projection::FlowBindings { .. }
+                );
+                let hint = if is_flow && !undef.value.is_finite() {
+                    " — for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
+                     regularize with stream-local flow bindings"
+                } else {
+                    ""
+                };
                 format!(
-                    "simulated observation draw for stream '{}' at t = {} is undefined ({undef}) — \
-                     for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
-                     regularize with stream-local flow bindings",
+                    "simulated observation draw for stream '{}' at t = {} is undefined ({undef}){hint}",
                     obs_ir.name, plan.rows[ti].label
                 )
             })?;

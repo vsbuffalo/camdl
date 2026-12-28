@@ -697,10 +697,15 @@ pub(crate) fn fixed_origin_forecast(
             for (k, &(si, ui)) in at.iter().enumerate() {
                 let ys = &preq.per_stream_samples[ui][si];
                 if let Some(p) = ys.iter().position(|y| !y.is_finite()) {
+                    let hint = if obs_model.stream_uses_flow_projection(si) {
+                        " (for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
+                         regularize with stream-local flow bindings)"
+                    } else {
+                        ""
+                    };
                     return Err(fail(Some(union_times[ui]), format!(
                         "particle {p}'s draw for stream '{}' is not finite ({}) — the observation \
-                         kernel is undefined here (for example, an unregularized 0 / 0 flow ratio \
-                         against n > 0 trials; regularize with stream-local flow bindings)",
+                         kernel is undefined here{hint}",
                         names[si], ys[p])));
                 }
                 draws[k].extend_from_slice(ys);
@@ -750,10 +755,15 @@ pub(crate) fn fixed_origin_forecast(
             for (k, &(si, ui)) in at.iter().enumerate() {
                 let ys = &preq.per_stream_samples[ui][si];
                 if let Some(p) = ys.iter().position(|y| !y.is_finite()) {
+                    let hint = if obs_model.stream_uses_flow_projection(si) {
+                        " (for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
+                         regularize with stream-local flow bindings)"
+                    } else {
+                        ""
+                    };
                     return Err(fail(Some(union_times[ui]), format!(
                         "particle {p}'s draw for stream '{}' is not finite ({}) — the observation \
-                         kernel is undefined here (for example, an unregularized 0 / 0 flow ratio \
-                         against n > 0 trials; regularize with stream-local flow bindings)",
+                         kernel is undefined here{hint}",
                         names[si], ys[p])));
                 }
                 draws[k].extend_from_slice(ys);
@@ -880,10 +890,15 @@ pub(crate) fn fixed_origin_forecast(
         for (k, &(si, ui)) in at.iter().enumerate() {
             let ys = &preq.per_stream_samples[ui][si];
             if let Some(p) = ys.iter().position(|y| !y.is_finite()) {
+                let hint = if obs_model.stream_uses_flow_projection(si) {
+                    " (for example, an unregularized 0 / 0 flow ratio against n > 0 trials; \
+                     regularize with stream-local flow bindings)"
+                } else {
+                    ""
+                };
                 return Err(fail(Some(union_times[ui]), format!(
                     "particle {p}'s draw for stream '{}' is not finite ({}) — the observation \
-                     kernel is undefined here (for example, an unregularized 0 / 0 flow ratio \
-                     against n > 0 trials; regularize with stream-local flow bindings)",
+                     kernel is undefined here{hint}",
                     names[si], ys[p])));
             }
             draws[k].extend_from_slice(ys);

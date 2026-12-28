@@ -2667,6 +2667,18 @@ impl MultiStreamObsModel {
 
     // ── The failure-path diagnostic (what the model managed here) ──────────
 
+    /// Whether stream `stream_idx` projects through a flow ratio or stream-local
+    /// flow bindings (where an empty window can produce `0 / 0 = NaN`). Used to
+    /// attach the flow-ratio regularization hint only when relevant (#1459).
+    pub fn stream_uses_flow_projection(&self, stream_idx: usize) -> bool {
+        self.streams.get(stream_idx).is_some_and(|s| {
+            matches!(
+                s.projection,
+                StreamProjection::FlowRatio { .. } | StreamProjection::FlowBindings { .. }
+            )
+        })
+    }
+
     /// Whether stream `stream_idx` had an observation at union index
     /// `obs_idx`, and if so whether it carried an observed or a held-out value.
     ///

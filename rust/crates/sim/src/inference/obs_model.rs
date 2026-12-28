@@ -101,14 +101,15 @@ fn resolve_likelihood_unchecked(
 }
 
 /// The variance a Normal likelihood's `sd` argument implies: `sd²` for a
-/// positive sd, NaN otherwise. Squaring a negative sd would make the
-/// likelihood even in sd — `sd = -3` scoring as `sd = 3`, a mirror mode at the
-/// negative reflection — so a non-positive sd is out of the domain instead,
-/// and the NaN routes it to the discretized-Normal domain guard (`-inf`, and
-/// the zero gradient on both gradient arms). One helper for the value, the
-/// classifier and both gradient arms, so they cannot disagree about it.
+/// non-negative finite `sd` (including the `sd = 0` point-mass limit of the
+/// discretized Normal, `#1459`), and `NaN` for negative, infinite, or `NaN`
+/// `sd`. Squaring a negative `sd` would make the likelihood even in `sd` —
+/// `sd = -3` scoring as `sd = 3`, a mirror mode at the negative reflection —
+/// so strictly negative `sd` remains out of the domain (`gh#651`). One helper
+/// for the value, the classifier, the sampler and all gradient arms, so they
+/// cannot disagree about it.
 fn normal_variance(sd: f64) -> f64 {
-    if sd > 0.0 { sd * sd } else { f64::NAN }
+    if sd >= 0.0 && sd.is_finite() { sd * sd } else { f64::NAN }
 }
 
 /// Evaluate a resolved likelihood at (projected, observed, params).
@@ -408,14 +409,18 @@ pub(crate) fn explain_likelihood_neg_inf_with_flows(
         ResolvedLikelihood::Normal { mean, sd, .. } => {
             let m = eval_resolved(mean, &ctx(projected));
             let s = eval_resolved(sd, &ctx(projected));
+            let var = normal_variance(s);
             if m.is_nan() {
                 nan("mean")
             } else if s.is_nan() {
                 nan("sd")
-            } else if !normal_variance(s).is_finite() || normal_variance(s) <= 0.0 {
+            } else if !var.is_finite() || var < 0.0 {
                 domain("sd", s)
+            } else if var == 0.0 && !m.is_finite() {
+                domain("mean", m)
             } else {
-                // Past the domain guard the discretized-Normal probability is
+                // Past the domain guard (sd >= 0 with finite variance; finite
+                // mean at sd == 0), the discretized-Normal probability is
                 // floored at `tol`, so it never reaches `-inf`.
                 NegInfCause::Unclassified
             }
@@ -595,14 +600,20 @@ pub(crate) fn eval_likelihood_resolved_grad_with_override(
             let s = eval_resolved(sd, &ctx);
             let var = normal_variance(s);
             let (d_mu, d_var) = discretized_normal_logpmf_grad(observed, m, var, DEFAULT_TOL);
-            // d(log L)/d(sd) = d(log L)/d(var) · d(var)/d(sd) = d_var · 2·sd.
-            // The `2·sd` Jacobian stays in this runtime factor — the emitted
-            // `sd_grad` is ∂sd/∂θ, not ∂var/∂θ.
-            let d_sd = d_var * 2.0 * s;
-            for (i, &model_idx) in estimated_to_model.iter().enumerate() {
-                let dm = eval_emitted_grad(mean_grad, model_idx, &ctx);
-                let ds = eval_emitted_grad(sd_grad, model_idx, &ctx);
-                grad[i] += d_mu * dm + d_sd * ds;
+            // Short-circuit when both partials are 0 (including the sd == 0
+            // boundary, the tol floor, and out-of-domain guards): `sd_grad`
+            // itself can be ±∞ at sd = 0 (e.g. d/dx sqrt(x) at x = 0), and
+            // `0.0 * inf` would produce NaN.
+            if d_mu != 0.0 || d_var != 0.0 {
+                // d(log L)/d(sd) = d(log L)/d(var) · d(var)/d(sd) = d_var · 2·sd.
+                // The `2·sd` Jacobian stays in this runtime factor — the emitted
+                // `sd_grad` is ∂sd/∂θ, not ∂var/∂θ.
+                let d_sd = d_var * 2.0 * s;
+                for (i, &model_idx) in estimated_to_model.iter().enumerate() {
+                    let dm = if d_mu != 0.0 { eval_emitted_grad(mean_grad, model_idx, &ctx) } else { 0.0 };
+                    let ds = if d_sd != 0.0 { eval_emitted_grad(sd_grad, model_idx, &ctx) } else { 0.0 };
+                    grad[i] += d_mu * dm + d_sd * ds;
+                }
             }
         }
         ResolvedLikelihood::Poisson { rate, rate_grad, .. } => {
@@ -808,8 +819,13 @@ pub(crate) fn dlogp_dprojected_with_flows(
             let s = eval_resolved(sd, &ctx);
             let var = normal_variance(s);
             let (d_mu, d_var) = discretized_normal_logpmf_grad(observed, m, var, DEFAULT_TOL);
+            if d_mu == 0.0 && d_var == 0.0 {
+                return 0.0;
+            }
             let d_sd = d_var * 2.0 * s;
-            d_mu * eval_proj_grad(mean_proj, &ctx) + d_sd * eval_proj_grad(sd_proj, &ctx)
+            let term_mu = if d_mu != 0.0 { d_mu * eval_proj_grad(mean_proj, &ctx) } else { 0.0 };
+            let term_sd = if d_sd != 0.0 { d_sd * eval_proj_grad(sd_proj, &ctx) } else { 0.0 };
+            term_mu + term_sd
         }
         ResolvedLikelihood::Poisson { rate, rate_proj, .. } => {
             let r = eval_resolved(rate, &ctx);
@@ -937,9 +953,15 @@ pub(crate) fn dlogp_dobs_flow(
             let s = eval_resolved(sd, &ctx);
             let var = normal_variance(s);
             let (d_mu, d_var) = discretized_normal_logpmf_grad(observed, m, var, DEFAULT_TOL);
-            let d_sd = d_var * 2.0 * s;
-            accum_flow_grad(d_mu, mean_flow, &ctx, &mut out);
-            accum_flow_grad(d_sd, sd_flow, &ctx, &mut out);
+            if d_mu != 0.0 || d_var != 0.0 {
+                let d_sd = d_var * 2.0 * s;
+                if d_mu != 0.0 {
+                    accum_flow_grad(d_mu, mean_flow, &ctx, &mut out);
+                }
+                if d_sd != 0.0 {
+                    accum_flow_grad(d_sd, sd_flow, &ctx, &mut out);
+                }
+            }
         }
         ResolvedLikelihood::Poisson { rate, rate_flow, .. } => {
             if rate_flow.0.is_empty() { return out; }
@@ -1243,10 +1265,16 @@ pub(crate) fn try_sample_obs_resolved_with_flows(
         ResolvedLikelihood::Normal { mean, sd, .. } => {
             let m = eval_resolved(mean, &ctx(projected));
             let s = eval_resolved(sd, &ctx(projected));
-            if m.is_nan() { return Err(SampleUndefined { arg: "mean", value: m }); }
+            if !m.is_finite() { return Err(SampleUndefined { arg: "mean", value: m }); }
             let var = normal_variance(s);
-            if !var.is_finite() || var <= 0.0 {
+            if !var.is_finite() || var < 0.0 {
                 return Err(SampleUndefined { arg: "sd", value: s });
+            }
+            if var == 0.0 {
+                // Degenerate point-mass limit at sd = 0 (#1459): deterministic
+                // count max(0, round(mean)) with zero RNG consumed, using the
+                // same half-away-from-zero rule as `discretized_normal_logpmf_tol`.
+                return Ok(m.round().max(0.0));
             }
             let draw = Normal::new(m, s.max(1e-10)).unwrap().sample(rng.inner_mut());
             Ok(draw.round().max(0.0))
@@ -1632,10 +1660,10 @@ mod tests {
         (value, grad[0], d_proj, cause)
     }
 
-    /// gh#651: the arms squared `sd`, so `sd = -3` scored exactly as `sd = 3`
-    /// (a mirror mode at the negative reflection). A non-positive sd is out of
-    /// the domain: `-inf`, the zero gradient of `-inf` on both gradient arms,
-    /// and the classifier names `sd`.
+    /// gh#651 / #1459: negative, infinite, and NaN `sd` remain out of domain
+    /// (`-inf`, zero gradients on both arms, classifier names `sd`), while
+    /// `sd = 0.0` (and `-0.0`) is the in-domain point-mass limit of the
+    /// discretized Normal (`0.0` on a hit, `ln(tol)` on a miss, `(0, 0)` grad).
     #[test]
     fn normal_rejects_a_negative_sd_instead_of_squaring_it() {
         // Non-vacuity control: sd = 3 scores a finite density with a nonzero
@@ -1645,7 +1673,7 @@ mod tests {
         assert!(d_theta != 0.0 && d_proj != 0.0,
             "sd = 3 must carry an sd-gradient, got {d_theta}, {d_proj}");
 
-        for sd in [-3.0, -0.0, 0.0] {
+        for sd in [-3.0, f64::INFINITY, f64::NEG_INFINITY] {
             let (v, d_theta, d_proj, cause) = normal_arms(sd, 13.0);
             assert_eq!(v, f64::NEG_INFINITY, "sd = {sd} must score -inf, got {v}");
             assert_eq!((d_theta, d_proj), (0.0, 0.0),
@@ -1653,9 +1681,105 @@ mod tests {
             assert!(matches!(cause, NegInfCause::ArgumentOutOfDomain { ref arg, .. } if arg == "sd"),
                 "sd = {sd} must be classified as sd out of domain, got {cause:?}");
         }
+        // sd = 0.0 and -0.0: in-domain point mass at mean = 10; y = 13 misses -> ln(tol),
+        // y = 10 hits -> 0.0; both carry zero gradients.
+        for sd in [0.0, -0.0] {
+            let (v_miss, d_theta, d_proj, _) = normal_arms(sd, 13.0);
+            assert_eq!(v_miss, DEFAULT_TOL.ln(), "sd = {sd} miss must score ln(tol), got {v_miss}");
+            assert_eq!((d_theta, d_proj), (0.0, 0.0), "sd = {sd} must carry zero gradients");
+            let (v_hit, d_theta_h, d_proj_h, _) = normal_arms(sd, 10.0);
+            assert_eq!(v_hit, 0.0, "sd = {sd} hit must score 0.0, got {v_hit}");
+            assert_eq!((d_theta_h, d_proj_h), (0.0, 0.0), "sd = {sd} hit must carry zero gradients");
+        }
         let (v, _, _, cause) = normal_arms(f64::NAN, 13.0);
         assert_eq!(v, f64::NEG_INFINITY, "a NaN sd must score -inf, got {v}");
         assert!(matches!(cause, NegInfCause::ArgumentNaN { ref arg } if arg == "sd"), "{cause:?}");
+    }
+
+    /// #1459: `normal(mean, sd = 0)` sampling returns `max(0, round(mean))`
+    /// with zero RNG consumed (matching `discretized_normal_logpmf_tol` at
+    /// every finite mean including half-integers), refuses invalid `sd` and
+    /// non-finite `mean`, and all three gradient paths in `obs_model.rs`
+    /// return finite `0.0` at `sd = 0` even when `∂sd/∂θ`, `∂sd/∂projected`,
+    /// or `∂sd/∂flow` evaluates to `+∞` (e.g. `d/dx sqrt(x)` at `x = 0`).
+    #[test]
+    fn normal_zero_sd_point_mass_sampling_scoring_and_zero_grad() {
+        let compiled = compiled_bernoulli_fixture();
+        let int_s = IntState::from_vec(vec![0; compiled.int_local_to_global.len()]);
+        let real_s = RealState::new(compiled.real_local_to_global.len());
+        let params = vec![0.0; compiled.param_index.len()];
+
+        let mk_normal = |m: f64, s: f64| ResolvedLikelihood::Normal {
+            mean: ResolvedExpr::Const(m),
+            mean_grad: vec![(0, ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0)))],
+            mean_proj: Some(ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0))),
+            mean_flow: ResolvedFlowGradMap(vec![(0, ResolvedDerivEntry::Grad(ResolvedExpr::Const(1.0)))]),
+            sd: ResolvedExpr::Const(s),
+            // Infinite sd-derivatives simulate `d/dx sqrt(x)` at `x = 0`.
+            sd_grad: vec![(0, ResolvedDerivEntry::Grad(ResolvedExpr::Const(f64::INFINITY)))],
+            sd_proj: Some(ResolvedDerivEntry::Grad(ResolvedExpr::Const(f64::INFINITY))),
+            sd_flow: ResolvedFlowGradMap(vec![(0, ResolvedDerivEntry::Grad(ResolvedExpr::Const(f64::INFINITY)))]),
+        };
+
+        for &(mean, expected) in &[
+            (0.0, 0.0),
+            (-3.4, 0.0),
+            (0.5, 1.0),
+            (2.5, 3.0),
+            (5.2, 5.0),
+            (5.8, 6.0),
+        ] {
+            let lik = mk_normal(mean, 0.0);
+            let mut rng = StatefulRng::new(123);
+            let mut fresh = StatefulRng::new(123);
+            let draw = try_sample_obs_resolved(
+                &lik, 0.0, 0.0, &[], &params, &compiled, &int_s, &real_s, &mut rng,
+            );
+            assert_eq!(draw, Ok(expected), "mean={mean}, sd=0 must draw {expected}");
+            assert_eq!(rng.uniform(), fresh.uniform(), "mean={mean}, sd=0 must consume no RNG");
+
+            // Scoring agrees with the deterministic draw.
+            assert_eq!(
+                eval_likelihood_resolved(&lik, 0.0, 0.0, expected, &[], &params, &compiled, &int_s, &real_s),
+                0.0,
+                "mean={mean}, y={expected} hit must score 0.0"
+            );
+            assert_eq!(
+                eval_likelihood_resolved(&lik, 0.0, 0.0, expected + 1.0, &[], &params, &compiled, &int_s, &real_s),
+                DEFAULT_TOL.ln(),
+                "mean={mean}, miss must score ln(tol)"
+            );
+
+            // All three gradient paths return finite 0.0 (no `0.0 * inf = NaN`).
+            let mut grad = vec![0.0];
+            eval_likelihood_resolved_grad_with_override(
+                &lik, 0.0, 0.0, Some(&[0.0]), expected, &[], &params, &compiled, &int_s, &real_s, None, &[0], &mut grad,
+            );
+            assert_eq!(grad[0], 0.0, "param grad at sd=0 must be 0.0, not NaN");
+            let d_proj = dlogp_dprojected_with_flows(
+                &lik, 0.0, 0.0, Some(&[0.0]), expected, &[], &params, &compiled, &int_s, &real_s, None,
+            );
+            assert_eq!(d_proj, 0.0, "proj grad at sd=0 must be 0.0, not NaN");
+            let d_flows = dlogp_dobs_flow(
+                &lik, 0.0, 0.0, &[0.0], expected, &[], &params, &compiled, &int_s, &real_s, None,
+            );
+            assert_eq!(d_flows, vec![0.0], "flow grad at sd=0 must be 0.0, not NaN");
+        }
+
+        // Refusals: negative/NaN/inf sd and NaN/inf mean.
+        let mut rng = StatefulRng::new(7);
+        for bad_sd in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = try_sample_obs_resolved(
+                &mk_normal(5.0, bad_sd), 0.0, 0.0, &[], &params, &compiled, &int_s, &real_s, &mut rng,
+            ).unwrap_err();
+            assert_eq!(err.arg, "sd", "bad_sd={bad_sd}");
+        }
+        for bad_mean in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = try_sample_obs_resolved(
+                &mk_normal(bad_mean, 0.0), 0.0, 0.0, &[], &params, &compiled, &int_s, &real_s, &mut rng,
+            ).unwrap_err();
+            assert_eq!(err.arg, "mean", "bad_mean={bad_mean}");
+        }
     }
 
     // ── gh#925: a probability outside [0, 1] is out of domain, not clamped ──

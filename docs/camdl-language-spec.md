@@ -4587,15 +4587,52 @@ is therefore a prior on the quadratic excess variance `μ²/r`.
 
 `normal(mean = μ, sd = σ)` is a **discretized normal for counts** (He et al.
 2010), not a continuous density. Inference scores an observed count `y` as the
-probability that a normal variable rounds to it,
-`P(y − 0.5 < X < y + 0.5)` with `X ~ Normal(μ, σ²)`, and `y = 0` as
-`P(X < 0.5)`; an observation is rounded to the nearest non-negative integer
-before scoring, and the probability is floored at `1e-18`. Simulated
-observations are a normal draw rounded to the nearest integer and floored at
-0. A non-integer observation is scored as its rounded value, with a run note
-saying so once. This holds on a `real` column too (§2.2.1): there is no
-continuous normal density, so a real-valued series is scored after rounding,
-and a negative value is scored as 0.
+probability mass that a normal variable rounds to it,
+`P(y) = Φ((y + 0.5 − μ)/σ) − Φ((y − 0.5 − μ)/σ)` for `y > 0` and
+`P(0) = Φ((0.5 − μ)/σ)` for `y = 0`; an observation is rounded to the nearest
+non-negative integer before scoring, and the probability is floored at
+`tol = 1e-18`. Simulated observations are a normal draw rounded to the nearest
+integer and floored at 0. A non-integer observation is scored as its rounded
+value, with a run note saying so once. This holds on a `real` column too
+(§2.2.1): there is no continuous normal density, so a real-valued series is
+scored after rounding, and a negative value is scored as 0.
+
+**Boundary `sd = 0` and domain.** Because `normal` here is a probability mass on
+non-negative integers (bounded in `[0, 1]`) rather than a continuous density,
+`σ = 0` is an in-domain boundary defined by the `σ → 0⁺` limit for any finite
+`μ`, with scoring and sampling consistent:
+
+- A continuous Normal density is unbounded as `σ → 0⁺` (its height scales as
+  `1/σ`), which is why continuous implementations either reject `σ = 0` (Stan
+  Math `stan/math/prim/prob/normal_lpdf.hpp` and `normal_rng.hpp`, which enforce
+  strict positivity via `check_positive` / `check_positive_finite`) or return
+  `+∞` at `y = μ` (R `src/nmath/dnorm.c` `dnorm4`, while `src/nmath/rnorm.c`
+  returns `μ` without consuming RNG; pomp's discretized Normal in
+  `tests/external/cases/he2010_forward/reference/reference.R`, pomp 6.4, adds
+  `+ 1e-18` to `sqrt(v)` in both `dmeasure` and `rmeasure`). A probability mass
+  is bounded by 1 and converges as `σ → 0⁺` to a point mass on the integer
+  nearest `μ`.
+- Excluding exactly `σ = 0` would not stop an optimizer from shrinking the
+  scale: any arbitrarily small `σ > 0` already scores `0` whenever every count
+  is within `0.5` of `μ`, and shrinking `σ` is not rewarded when the model
+  misses because each miss costs `ln(tol)` (about `−41.4` at `tol = 1e-18`).
+  Keeping `σ = 0` in domain makes the log-PMF continuous at its boundary.
+- **Scoring and sampling at `sd = 0` (half-integer rule).** The point-mass
+  target is `y* = max(0, round(μ))` (half away from zero, matching the
+  positive-`sd` rounding rule). Scoring returns `0` when the rounded count
+  equals `y*` and `ln(tol)` otherwise; sampling returns `y*` deterministically
+  without consuming RNG.
+- **Refused values.** `NaN` mean (or infinite mean at `sd = 0`) and `NaN`,
+  negative, or infinite `sd` (or overflowing `sd²`) are invalid parameters, not
+  a boundary of the distribution, and are refused in both scoring (`−∞`) and
+  sampling (an error).
+- **Gradients at `sd = 0`.** The log-PMF is locally constant in `μ` off the
+  measure-zero half-integer jump points and its derivative with respect to
+  variance is undefined at `0` (while the right-hand derivative decays
+  super-exponentially to `0` off half-integers). All observation gradient paths
+  return `0` for both `∂/∂μ` and `∂/∂sd` at `sd = 0`, short-circuiting before
+  multiplying by expression derivatives such as `d/dx sqrt(x)` so `0 · ∞` never
+  produces `NaN`.
 
 **Count arguments.** `neg_binomial`'s `mean`, `poisson`'s `rate`, and
 `binomial`'s and `beta_binomial`'s `n` carry the count dimension `[P]`: each is
