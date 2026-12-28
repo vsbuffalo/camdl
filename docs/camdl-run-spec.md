@@ -2329,189 +2329,353 @@ below.
 
 <!-- The result-file contract below is generated from the file enums of rust/crates/cli/src/result_files; run `make update-result-file-contract` after changing them. -->
 
-Each kind's files, by logical name: the stored name, the format, when a result holds the file, what it holds and, for a table, its header row. A provenance file is recorded with its digest and not compared when a result is computed again. `chain_N` stands for each chain, numbered from 0. A run that holds any other file, or lacks one it declared, is not stored.
+Each kind's files, by logical name: the stored name, the format, when a result
+holds the file, what it holds and, for a table, its header row. A provenance
+file is recorded with its digest and not compared when a result is computed
+again. `chain_N` stands for each chain, numbered from 0. A run that holds any
+other file, or lacks one it declared, is not stored.
 
-Each kind's contract version, which an output manifest records with each result (§2.10), is given with its files; it is bumped when a file is added, removed or renamed, or a column changes. Each of the three single-file content artifacts has a contract version of its own: `compiled_model` 1, `quantities` 1 and `data_table` 1. The logical name of each one's file is its stored name up to the first `.`: `model`, `quantities` and `table`.
+Each kind's contract version, which an output manifest records with each result
+(§2.10), is given with its files; it is bumped when a file is added, removed or
+renamed, or a column changes. Each of the three single-file content artifacts
+has a contract version of its own: `compiled_model` 1, `quantities` 1 and
+`data_table` 1. The logical name of each one's file is its stored name up to the
+first `.`: `model`, `quantities` and `table`.
 
 #### `fit_run`
 
-One fit run of a problem. Its files depend on its method and on how each chain ended, as `chain_starts.tsv` records it: `accepted` (ran to the end), `skipped` (ran and was dropped, IF2) or `refused` (never ran). Contract version 3.
+One fit run of a problem. Its files depend on its method and on how each chain
+ended, as `chain_starts.tsv` records it: `accepted` (ran to the end), `skipped`
+(ran and was dropped, IF2) or `refused` (never ran). Contract version 3.
 
-- `method`: `method.toml`, TOML (every method). The run's `[method]` table as merged, with its resolved step tables.
-- `summary`: `summary.json`, JSON (every method). `camdl.fit-run-summary/v1`: the run's fit summary, without times, paths or a baseline.
-- `inputs/starts`: `inputs/starts.<ext>`, TSV (a starts file named directly). A starts file named directly, as read.
-- `draws`: `draws.tsv`, TSV (mh, pmmh, pgas). The thinned post-warm-up draws of every chain, with every parameter, estimated and fixed. Header: `chain`, `draw`, every parameter, estimated and fixed.
-- `chain_N/trace`: `chain_N/trace.tsv`, TSV (mh, pmmh, each chain; a refused chain's holds no row). One chain's every step: the log densities, whether it was accepted, and the parameters. Header: `step`, `log_likelihood`, `log_posterior`, `accepted`, each estimated parameter.
-- `chain_N/trace`: `chain_N/trace.tsv`, TSV (pgas, each chain; a refused chain's holds no row). One chain's every sweep: the log densities, the sampler's diagnostics and the parameters. Header: `sweep`, `log_complete_data_ll`, `log_posterior`, the sampler's per-sweep diagnostics, then each estimated parameter.
-- `chain_N/resume_state`: `chain_N/resume_state.bin`, binary (mh, pmmh, pgas, each chain that ran). One chain's internal state for `--resume`.
-- `sampler_summary`: `mh_summary.json`, JSON (mh; pmmh and pgas as `pmmh_summary.json` and `pgas_summary.json`). The sampler's summary: the convergence and acceptance figures.
-- `chain_starts`: `chain_starts.tsv`, TSV (every method). Each chain's starting point, and every start a chain tried and was refused. Header after `#` comment lines: `chain_id`, `attempt`, `status`, `source`, `origin`, `parent_chain`, each estimated parameter, `ess`, `reason`.
-- `diagnostics`: `diagnostics.json`, JSON (every method). An array of findings, each with `kind`, `severity`, `message` and `method`.
-- `fit_state`: `fit_state.toml`, TOML (every method). The run's state: its method, chains and verdict.
-- `chain_N/trajectories`: `chain_N/trajectories.tsv`, TSV (pgas, each chain that ran to the end and saved paths (`n_trajectories` above zero, `trajectories.n_saved` above zero in the summary)). One chain's saved posterior paths, stacked, one row per draw and time. Header after `#` comment lines: `chain`, `draw`, `time`, the step's bounds or date, each compartment, each `flow_<name>` and each projection.
-- `chain_N/trajectories_meta`: `chain_N/trajectories.json`, JSON (as `chain_N/trajectories`). What one chain's `trajectories.tsv` holds: its draws, columns and granularity.
-- `cross_chain_compat`: `cross_chain_compat.json`, JSON (pgas, when two or more chains ran to the end). The log density of each chain's final path under every other chain's parameters.
-- `filter_ess`: `filter_ess.tsv`, TSV (pgas, when its summary holds the `filter_ess` block). The conditional filter's effective sample size at every observation, pooled over sweeps. Header: `chain`, `obs`, `time`, `ess_mean`, `ess_min`, `n_sweeps`.
-- `latent_convergence`: `latent_convergence.tsv`, TSV (pgas, when its summary holds the `latent_convergence` block). Whether the chains agree about the latent states, per cell of the paths.
-- `chain_N/parameter_traces`: `chain_N/parameter_traces.tsv`, TSV (if2, each chain: IF2 runs a chain whose every start was refused from its last one). One chain's estimate at every iteration, with its log-likelihoods. Header after `#` comment lines: `iteration`, `loglik`, `if2_perturbed_loglik`, each estimated parameter.
-- `chain_N/final_params`: `chain_N/final_params.toml`, TOML (if2, each chain that produced a result, as its row in `chain_evaluations.tsv` records). One chain's final estimate.
-- `final_params`: `final_params.toml`, TOML (if2). The winning chain's estimate: the same values as `mle_params`.
-- `mle_params`: `mle_params.toml`, TOML (if2, nl-sbplx, nl-bobyqa, nl-lbfgs). The point estimate, parameters at the top level and a `[provenance]` table; read by `--params`.
-- `chain_evaluations`: `chain_evaluations.tsv`, TSV (if2). Each chain's final estimate, evaluated by a fresh filter, with its standard error and ESS. Header after `#` comment lines: `chain`, `origin`, `parent_chain`, `loglik`, `se`, `replicate_ess`, `n_collapsed`, `n_failed`, `ess_mean`, `ess_min`, `ess_min_step`, `n_neg_inf_incr`, each estimated parameter.
-- `iteration_diagnostics`: `diagnostics.tsv`, TSV (if2). Each chain's log-likelihoods at every iteration. Header after `#` comment lines: `chain`, `iteration`, `loglik`, `if2_perturbed_loglik`.
-- `chain_results`: `chain_results.tsv`, TSV (nl-sbplx, nl-bobyqa, nl-lbfgs). Each search's end: its log-likelihood, status, evaluations and estimate. Header: `chain`, `origin`, `parent_chain`, `loglik`, `status`, `n_evals`, each estimated parameter.
-- `fit_config`: `fit.toml`, TOML, provenance (every method). The fit configuration file as given.
-- `run_inputs`: `run_inputs.json`, JSON, provenance (every method). What the run was asked to do and its best log-likelihood and chain.
-- `fit_meta`: `fit.meta.json`, JSON, provenance (every method). The run's sidecar: the data digests, the roles and the training partition.
-- `execution`: `execution.json`, JSON, provenance (every method). The attempt's wall times, process and cost.
-- `opt_trace`: `opt_trace.tsv`, TSV, provenance (nl-sbplx, nl-bobyqa, nl-lbfgs). Each search's every evaluation and its running best. Header: `chain`, `eval`, `loglik`, `best_loglik`, each estimated parameter.
+- `method`: `method.toml`, TOML (every method). The run's `[method]` table as
+  merged, with its resolved step tables.
+- `summary`: `summary.json`, JSON (every method). `camdl.fit-run-summary/v1`:
+  the run's fit summary, without times, paths or a baseline.
+- `inputs/starts`: `inputs/starts.<ext>`, TSV (a starts file named directly). A
+  starts file named directly, as read.
+- `draws`: `draws.tsv`, TSV (mh, pmmh, pgas). The thinned post-warm-up draws of
+  every chain, with every parameter, estimated and fixed. Header: `chain`,
+  `draw`, every parameter, estimated and fixed.
+- `chain_N/trace`: `chain_N/trace.tsv`, TSV (mh, pmmh, each chain; a refused
+  chain's holds no row). One chain's every step: the log densities, whether it
+  was accepted, and the parameters. Header: `step`, `log_likelihood`,
+  `log_posterior`, `accepted`, each estimated parameter.
+- `chain_N/trace`: `chain_N/trace.tsv`, TSV (pgas, each chain; a refused chain's
+  holds no row). One chain's every sweep: the log densities, the sampler's
+  diagnostics and the parameters. Header: `sweep`, `log_complete_data_ll`,
+  `log_posterior`, the sampler's per-sweep diagnostics, then each estimated
+  parameter.
+- `chain_N/resume_state`: `chain_N/resume_state.bin`, binary (mh, pmmh, pgas,
+  each chain that ran). One chain's internal state for `--resume`.
+- `sampler_summary`: `mh_summary.json`, JSON (mh; pmmh and pgas as
+  `pmmh_summary.json` and `pgas_summary.json`). The sampler's summary: the
+  convergence and acceptance figures.
+- `chain_starts`: `chain_starts.tsv`, TSV (every method). Each chain's starting
+  point, and every start a chain tried and was refused. Header after `#` comment
+  lines: `chain_id`, `attempt`, `status`, `source`, `origin`, `parent_chain`,
+  each estimated parameter, `ess`, `reason`.
+- `diagnostics`: `diagnostics.json`, JSON (every method). An array of findings,
+  each with `kind`, `severity`, `message` and `method`.
+- `fit_state`: `fit_state.toml`, TOML (every method). The run's state: its
+  method, chains and verdict.
+- `chain_N/trajectories`: `chain_N/trajectories.tsv`, TSV (pgas, each chain that
+  ran to the end and saved paths (`n_trajectories` above zero,
+  `trajectories.n_saved` above zero in the summary)). One chain's saved
+  posterior paths, stacked, one row per draw and time. Header after `#` comment
+  lines: `chain`, `draw`, `time`, the step's bounds or date, each compartment,
+  each `flow_<name>` and each projection.
+- `chain_N/trajectories_meta`: `chain_N/trajectories.json`, JSON (as
+  `chain_N/trajectories`). What one chain's `trajectories.tsv` holds: its draws,
+  columns and granularity.
+- `cross_chain_compat`: `cross_chain_compat.json`, JSON (pgas, when two or more
+  chains ran to the end). The log density of each chain's final path under every
+  other chain's parameters.
+- `filter_ess`: `filter_ess.tsv`, TSV (pgas, when its summary holds the
+  `filter_ess` block). The conditional filter's effective sample size at every
+  observation, pooled over sweeps. Header: `chain`, `obs`, `time`, `ess_mean`,
+  `ess_min`, `n_sweeps`.
+- `latent_convergence`: `latent_convergence.tsv`, TSV (pgas, when its summary
+  holds the `latent_convergence` block). Whether the chains agree about the
+  latent states, per cell of the paths.
+- `chain_N/parameter_traces`: `chain_N/parameter_traces.tsv`, TSV (if2, each
+  chain: IF2 runs a chain whose every start was refused from its last one). One
+  chain's estimate at every iteration, with its log-likelihoods. Header after
+  `#` comment lines: `iteration`, `loglik`, `if2_perturbed_loglik`, each
+  estimated parameter.
+- `chain_N/final_params`: `chain_N/final_params.toml`, TOML (if2, each chain
+  that produced a result, as its row in `chain_evaluations.tsv` records). One
+  chain's final estimate.
+- `final_params`: `final_params.toml`, TOML (if2). The winning chain's estimate:
+  the same values as `mle_params`.
+- `mle_params`: `mle_params.toml`, TOML (if2, nl-sbplx, nl-bobyqa, nl-lbfgs).
+  The point estimate, parameters at the top level and a `[provenance]` table;
+  read by `--params`.
+- `chain_evaluations`: `chain_evaluations.tsv`, TSV (if2). Each chain's final
+  estimate, evaluated by a fresh filter, with its standard error and ESS. Header
+  after `#` comment lines: `chain`, `origin`, `parent_chain`, `loglik`, `se`,
+  `replicate_ess`, `n_collapsed`, `n_failed`, `ess_mean`, `ess_min`,
+  `ess_min_step`, `n_neg_inf_incr`, each estimated parameter.
+- `iteration_diagnostics`: `diagnostics.tsv`, TSV (if2). Each chain's
+  log-likelihoods at every iteration. Header after `#` comment lines: `chain`,
+  `iteration`, `loglik`, `if2_perturbed_loglik`.
+- `chain_results`: `chain_results.tsv`, TSV (nl-sbplx, nl-bobyqa, nl-lbfgs).
+  Each search's end: its log-likelihood, status, evaluations and estimate.
+  Header: `chain`, `origin`, `parent_chain`, `loglik`, `status`, `n_evals`, each
+  estimated parameter.
+- `fit_config`: `fit.toml`, TOML, provenance (every method). The fit
+  configuration file as given.
+- `run_inputs`: `run_inputs.json`, JSON, provenance (every method). What the run
+  was asked to do and its best log-likelihood and chain.
+- `fit_meta`: `fit.meta.json`, JSON, provenance (every method). The run's
+  sidecar: the data digests, the roles and the training partition.
+- `execution`: `execution.json`, JSON, provenance (every method). The attempt's
+  wall times, process and cost.
+- `opt_trace`: `opt_trace.tsv`, TSV, provenance (nl-sbplx, nl-bobyqa, nl-lbfgs).
+  Each search's every evaluation and its running best. Header: `chain`, `eval`,
+  `loglik`, `best_loglik`, each estimated parameter.
 
 #### `model_source`
 
-The model file one command compiled, with its name, what the compiler shows of it, and the quantities its compile produced, on which it depends. No simulation or fit depends on it; the compiled model's listing in each invocation record names, as its `source`, the model source of the file that invocation compiled. A command that stores a result from a stored one (`predict RUN`, `score`, `profile MODEL --fit RUN`) lists the stored compiled model in its own record with the source of the file it was given or, when it was given none, the one the stored result's invocation recorded, and lists that source too. Contract version 1.
+The model file one command compiled, with its name, what the compiler shows of
+it, and the quantities its compile produced, on which it depends. No simulation
+or fit depends on it; the compiled model's listing in each invocation record
+names, as its `source`, the model source of the file that invocation compiled. A
+command that stores a result from a stored one (`predict RUN`, `score`,
+`profile MODEL --fit RUN`) lists the stored compiled model in its own record
+with the source of the file it was given or, when it was given none, the one the
+stored result's invocation recorded, and lists that source too. Contract
+version 1.
 
-- `source`: `source.camdl`, camdl (always; `source.ir.json` for a compiled model). The model file as written.
-- `docs`: `docs.json`, JSON (always). The model's `description` and its `#'` documentation, by declaration.
-- `declared`: `declared.json`, JSON (always). The model as its author declared it.
-- `render`: `model.render.json`, JSON (a `.camdl` model that camdlc rendered). The model's mathematics as KaTeX strings, as `camdlc render --format json` writes them.
-- `graph`: `model.graph.json`, JSON (a `.camdl` model that camdlc rendered). The compartment flow graph, as `camdlc render --format graph` writes it.
+- `source`: `source.camdl`, camdl (always; `source.ir.json` for a compiled
+  model). The model file as written.
+- `docs`: `docs.json`, JSON (always). The model's `description` and its `#'`
+  documentation, by declaration.
+- `declared`: `declared.json`, JSON (always). The model as its author declared
+  it.
+- `render`: `model.render.json`, JSON (a `.camdl` model that camdlc rendered).
+  The model's mathematics as KaTeX strings, as `camdlc render --format json`
+  writes them.
+- `graph`: `model.graph.json`, JSON (a `.camdl` model that camdlc rendered). The
+  compartment flow graph, as `camdlc render --format graph` writes it.
 
 #### `fit`
 
 A fit problem: the model, the data and the rows that train. Contract version 1.
 
-- `problem`: `problem.toml`, TOML (always). The problem in fit-file syntax: the model, the data, the estimated and fixed parameters.
-- `partition`: `partition.json`, JSON (always). Which rows of each stream train, and where training ends.
-- `inputs/<source>`: `inputs/<source>.<ext>`, TSV (each stream source). One stream source's training lines, as read.
-- `inputs/tables/<name>`: `inputs/tables/<name>.<ext>`, TSV (each external table). One external table, as read.
-- `held_out/<stream>`: `held_out/<stream>.tsv`, TSV (each stream with held-out rows). One stream's held-out rows, without their values.
-- `synthetic/truth`: `synthetic/truth.toml`, TOML (a problem on a generated dataset). The true parameters the dataset was generated at.
-- `synthetic/truth`: `synthetic/truth.toml`, TOML, provenance (a real-data fit with a `[synthetic]` table). The true parameters `fit recovery` compares estimates with.
-- `synthetic`: `synthetic.toml`, TOML, provenance (a real-data fit with a `[synthetic]` table). The fit file's `[synthetic]` table.
-- `model`: `model.camdl`, camdl, provenance (always; `model.ir.json` for a compiled model). A model file that compiles to the problem's model: the one the command that first stored the problem was given. Each invocation's own model file is its model source's `source`.
+- `problem`: `problem.toml`, TOML (always). The problem in fit-file syntax: the
+  model, the data, the estimated and fixed parameters.
+- `partition`: `partition.json`, JSON (always). Which rows of each stream train,
+  and where training ends.
+- `inputs/<source>`: `inputs/<source>.<ext>`, TSV (each stream source). One
+  stream source's training lines, as read.
+- `inputs/tables/<name>`: `inputs/tables/<name>.<ext>`, TSV (each external
+  table). One external table, as read.
+- `held_out/<stream>`: `held_out/<stream>.tsv`, TSV (each stream with held-out
+  rows). One stream's held-out rows, without their values.
+- `synthetic/truth`: `synthetic/truth.toml`, TOML (a problem on a generated
+  dataset). The true parameters the dataset was generated at.
+- `synthetic/truth`: `synthetic/truth.toml`, TOML, provenance (a real-data fit
+  with a `[synthetic]` table). The true parameters `fit recovery` compares
+  estimates with.
+- `synthetic`: `synthetic.toml`, TOML, provenance (a real-data fit with a
+  `[synthetic]` table). The fit file's `[synthetic]` table.
+- `model`: `model.camdl`, camdl, provenance (always; `model.ir.json` for a
+  compiled model). A model file that compiles to the problem's model: the one
+  the command that first stored the problem was given. Each invocation's own
+  model file is its model source's `source`.
 
 #### `prediction`
 
-A prediction from a fit run's posterior or from a fixed point. A name carries a suffix when chains were excluded. Contract version 4.
+A prediction from a fit run's posterior or from a fixed point. A name carries a
+suffix when chains were excluded. Contract version 4.
 
-- `predictive`: `predictive.json`, JSON (always). A part's manifest: its schema, its tables and how they were made.
-- `predictive/<stream>`: `predictive/<stream>.tsv`, TSV (each stream predicted). One stream's predictive or forecast bands, per time, mode and quantity.
-- `observed`: `observed.json`, JSON (when observations are bound). A part's manifest: its schema, its tables and how they were made.
-- `observed/<stream>`: `observed/<stream>.tsv`, TSV (each stream observed). One stream's observed values: `time`, a column per dimension of the stream, and `value`.
-- `forecast`: `forecast.json`, JSON (a forecast). A part's manifest: its schema, its tables and how they were made.
-- `forecast/<stream>`: `forecast/<stream>.tsv`, TSV (a forecast, each stream). One stream's predictive or forecast bands, per time, mode and quantity.
-- `forecast_samples`: `forecast-samples.tsv`, TSV (a forecast). One row per forecast sample and target: its draw, particle, weight, stream, time and value; the weights of an arm's samples sum to one.
-- `forecast_contrasts`: `forecast-contrasts.tsv`, TSV (a forecast with contrasts). Each forecast contrast's samples.
-- `quantities`: `quantities.json`, JSON (when the model has quantities). A part's manifest: its schema, its tables and how they were made.
-- `quantities-model/<quantity>`: `quantities-model/<quantity>.tsv`, TSV (each quantity). One quantity's bands, per time.
-- `contrasts`: `contrasts.json`, JSON (a fit run's prediction when the model has contrasts). A part's manifest: its schema, its tables and how they were made.
-- `contrasts/<contrast>`: `contrasts/<contrast>.tsv`, TSV (each contrast forked). One contrast's bands, per time.
-- `report`: `report.json`, JSON (always). What failed while the prediction was made, and which streams were skipped.
-- `target_rows/<stream>`: `target_rows/<stream>.tsv`, TSV (a prediction from a stored fit, each stream with supplied rows it predicts and does not condition on; a fixed point given `--holdout-after`, each stream with rows after the cut). One stream's target rows, without their values: `position`, `label`, `measures`, `start`, `end`, and an `aux.<name>` column per design column.
-- `weights`: `weights.tsv`, TSV (a one-step prediction, or a forecast from a later origin, whose draws are reweighted by rows after the training rows). One row per origin whose draws are reweighted and per draw: `origin`, `chain`, `draw`, `log_ratio` and the Pareto-smoothed `weight`.
+- `predictive`: `predictive.json`, JSON (always). A part's manifest: its schema,
+  its tables and how they were made.
+- `predictive/<stream>`: `predictive/<stream>.tsv`, TSV (each stream predicted).
+  One stream's predictive or forecast bands, per time, mode and quantity.
+- `observed`: `observed.json`, JSON (when observations are bound). A part's
+  manifest: its schema, its tables and how they were made.
+- `observed/<stream>`: `observed/<stream>.tsv`, TSV (each stream observed). One
+  stream's observed values: `time`, a column per dimension of the stream, and
+  `value`.
+- `forecast`: `forecast.json`, JSON (a forecast). A part's manifest: its schema,
+  its tables and how they were made.
+- `forecast/<stream>`: `forecast/<stream>.tsv`, TSV (a forecast, each stream).
+  One stream's predictive or forecast bands, per time, mode and quantity.
+- `forecast_samples`: `forecast-samples.tsv`, TSV (a forecast). One row per
+  forecast sample and target: its draw, particle, weight, stream, time and
+  value; the weights of an arm's samples sum to one.
+- `forecast_contrasts`: `forecast-contrasts.tsv`, TSV (a forecast with
+  contrasts). Each forecast contrast's samples.
+- `quantities`: `quantities.json`, JSON (when the model has quantities). A
+  part's manifest: its schema, its tables and how they were made.
+- `quantities-model/<quantity>`: `quantities-model/<quantity>.tsv`, TSV (each
+  quantity). One quantity's bands, per time.
+- `contrasts`: `contrasts.json`, JSON (a fit run's prediction when the model has
+  contrasts). A part's manifest: its schema, its tables and how they were made.
+- `contrasts/<contrast>`: `contrasts/<contrast>.tsv`, TSV (each contrast
+  forked). One contrast's bands, per time.
+- `report`: `report.json`, JSON (always). What failed while the prediction was
+  made, and which streams were skipped.
+- `target_rows/<stream>`: `target_rows/<stream>.tsv`, TSV (a prediction from a
+  stored fit, each stream with supplied rows it predicts and does not condition
+  on; a fixed point given `--holdout-after`, each stream with rows after the
+  cut). One stream's target rows, without their values: `position`, `label`,
+  `measures`, `start`, `end`, and an `aux.<name>` column per design column.
+- `weights`: `weights.tsv`, TSV (a one-step prediction, or a forecast from a
+  later origin, whose draws are reweighted by rows after the training rows). One
+  row per origin whose draws are reweighted and per draw: `origin`, `chain`,
+  `draw`, `log_ratio` and the Pareto-smoothed `weight`.
 
 #### `score`
 
 A stored prediction scored against its outcomes. Contract version 2.
 
-- `scored_rows`: `scored_rows.tsv`, TSV (a free-forward or one-step score). One row per scored data row.
-- `summary_rows`: `summary_rows.tsv`, TSV (a free-forward or one-step score). One row per stream, mode and role.
-- `joint_rows`: `joint_rows.tsv`, TSV (a free-forward or one-step score). One row per stop of a one-step prediction: every stream's row ending there, scored together.
-- `joint_summary_rows`: `joint_summary_rows.tsv`, TSV (a free-forward or one-step score). One row per role of the joint rows.
-- `scored_targets`: `scored_targets.tsv`, TSV (a forecast score). One row per scored forecast target.
-- `summary_targets`: `summary_targets.tsv`, TSV (a forecast score). One row per stream, role and lead.
-- `joint_targets`: `joint_targets.tsv`, TSV (a forecast score). One row per target end time, every stream's target ending then scored together, and one row for every target together.
-- `joint_summary_targets`: `joint_summary_targets.tsv`, TSV (a forecast score). One row per role and lead of the joint targets.
-- `score`: `score.json`, JSON (always). The parameter source, the basis, the conditioning and the notes.
+- `scored_rows`: `scored_rows.tsv`, TSV (a free-forward or one-step score). One
+  row per scored data row.
+- `summary_rows`: `summary_rows.tsv`, TSV (a free-forward or one-step score).
+  One row per stream, mode and role.
+- `joint_rows`: `joint_rows.tsv`, TSV (a free-forward or one-step score). One
+  row per stop of a one-step prediction: every stream's row ending there, scored
+  together.
+- `joint_summary_rows`: `joint_summary_rows.tsv`, TSV (a free-forward or
+  one-step score). One row per role of the joint rows.
+- `scored_targets`: `scored_targets.tsv`, TSV (a forecast score). One row per
+  scored forecast target.
+- `summary_targets`: `summary_targets.tsv`, TSV (a forecast score). One row per
+  stream, role and lead.
+- `joint_targets`: `joint_targets.tsv`, TSV (a forecast score). One row per
+  target end time, every stream's target ending then scored together, and one
+  row for every target together.
+- `joint_summary_targets`: `joint_summary_targets.tsv`, TSV (a forecast score).
+  One row per role and lead of the joint targets.
+- `score`: `score.json`, JSON (always). The parameter source, the basis, the
+  conditioning and the notes.
 
 #### `pfilter`
 
 A particle filter run at one parameter point. Contract version 2.
 
-- `loglik`: `loglik.toml`, TOML (always). Schema `camdl.pfilter-loglik/2`: `loglik` (log-mean-exp), `n_replicates`, `n_particles`, `loglik_se` (jackknife SE), `replicate_loglik_sd`, `replicate_ess`, `n_collapsed`, `n_failed`, and `failure`.
-- `replicates`: `replicates.tsv`, TSV (with `--replicates` above 1). Each replicate filter's seed, log-likelihood, and status (`ok`, `collapsed`, or `failed`). Header: `seed`, `loglik`, `status`.
-- `provenance`: `provenance.json`, JSON, provenance (always). The parameter values as resolved, with where each came from.
+- `loglik`: `loglik.toml`, TOML (always). Schema `camdl.pfilter-loglik/2`:
+  `loglik` (log-mean-exp), `n_replicates`, `n_particles`, `loglik_se` (jackknife
+  SE), `replicate_loglik_sd`, `replicate_ess`, `n_collapsed`, `n_failed`, and
+  `failure`.
+- `replicates`: `replicates.tsv`, TSV (with `--replicates` above 1). Each
+  replicate filter's seed, log-likelihood, and status (`ok`, `collapsed`, or
+  `failed`). Header: `seed`, `loglik`, `status`.
+- `provenance`: `provenance.json`, JSON, provenance (always). The parameter
+  values as resolved, with where each came from.
 
 #### `trace`
 
 `--trace`, a by-product of a filter run. Contract version 1.
 
-- `trace`: `trace.tsv`, TSV (always). Per observation, the log-likelihood increment, the ESS and the one-step predictive quantiles.
+- `trace`: `trace.tsv`, TSV (always). Per observation, the log-likelihood
+  increment, the ESS and the one-step predictive quantiles.
 
 #### `pf_health`
 
 `--pf-health`, a by-product of a filter run. Contract version 1.
 
-- `pf_health`: `pf_health.tsv`, TSV (always). Per observation: `time`, `ESS`, `ESS_frac`, `tau2`.
+- `pf_health`: `pf_health.tsv`, TSV (always). Per observation: `time`, `ESS`,
+  `ESS_frac`, `tau2`.
 
 #### `filtering`
 
 `--save-filtering`, a by-product of a filter run. Contract version 1.
 
-- `filtering`: `filtering.tsv`, TSV (always). Every particle's state and log-weight at every step.
+- `filtering`: `filtering.tsv`, TSV (always). Every particle's state and
+  log-weight at every step.
 
 #### `filtered_streams`
 
 `--save-filtered-streams`, a by-product of a filter run. Contract version 1.
 
-- `filtered_streams`: `filtered_streams.tsv`, TSV (always). Each stream's conditional mean, summarised over the swarm before and after each step is scored.
+- `filtered_streams`: `filtered_streams.tsv`, TSV (always). Each stream's
+  conditional mean, summarised over the swarm before and after each step is
+  scored.
 
 #### `final_state`
 
 `--save-final-state`, a by-product of a filter run. Contract version 1.
 
-- `final_state`: `final_state.tsv`, TSV (always). The swarm after the last observation.
+- `final_state`: `final_state.tsv`, TSV (always). The swarm after the last
+  observation.
 
 #### `saved_paths`
 
 `--save-paths`, a by-product of a filter run. Contract version 2.
 
-- `paths`: `paths.tsv`, TSV (always). Sample paths from the smoothing distribution, traced through the ancestry: at each filter stop the compartments, each transition's flow and each overdispersed transition's rate noise over the interval since the previous stop, and each stream's projection.
+- `paths`: `paths.tsv`, TSV (always). Sample paths from the smoothing
+  distribution, traced through the ancestry: at each filter stop the
+  compartments, each transition's flow and each overdispersed transition's rate
+  noise over the interval since the previous stop, and each stream's projection.
 
 #### `prequential`
 
 `--save-prequential`, a by-product of a filter run. Contract version 1.
 
-- `joint`: `prequential.tsv`, TSV (always). At each observation time, the joint one-step-ahead log score and the ESS.
-- `streams`: `prequential.streams.tsv`, TSV (always). At each observation time and stream, the predictive quantiles and the scores.
-- `record`: `prequential.json`, JSON (always). The prequential record: the scores and, unless `--no-save-samples`, each stream's predictive samples.
+- `joint`: `prequential.tsv`, TSV (always). At each observation time, the joint
+  one-step-ahead log score and the ESS.
+- `streams`: `prequential.streams.tsv`, TSV (always). At each observation time
+  and stream, the predictive quantiles and the scores.
+- `record`: `prequential.json`, JSON (always). The prequential record: the
+  scores and, unless `--no-save-samples`, each stream's predictive samples.
 
 #### `sim`
 
 One simulated cell. Contract version 2.
 
-- `traj`: `traj.tsv`, TSV (when the engine ran). The trajectory at the output times: `time`, `t_start`, `t_stop`, each compartment and each `flow_<name>`.
-- `reactive_log`: `reactive_log.tsv`, TSV (when the run kept a reactive policy's firings). Each firing of a reactive policy.
-- `failure`: `failure.toml`, TOML (in place of `traj` when the engine stopped with an error). The operation and the error the engine stopped with.
-- `provenance`: `provenance.json`, JSON, provenance (always). Where each parameter value came from, and the notices of the resolution.
+- `traj`: `traj.tsv`, TSV (when the engine ran). The trajectory at the output
+  times: `time`, `t_start`, `t_stop`, each compartment and each `flow_<name>`.
+- `reactive_log`: `reactive_log.tsv`, TSV (when the run kept a reactive policy's
+  firings). Each firing of a reactive policy.
+- `failure`: `failure.toml`, TOML (in place of `traj` when the engine stopped
+  with an error). The operation and the error the engine stopped with.
+- `provenance`: `provenance.json`, JSON, provenance (always). Where each
+  parameter value came from, and the notices of the resolution.
 
 #### `obs`
 
-`--obs`, a cell's simulated observations, a by-product of the cell. Contract version 1.
+`--obs`, a cell's simulated observations, a by-product of the cell. Contract
+version 1.
 
-- `<stream>`: `<stream>.tsv`, TSV (each stream). One stream's simulated observations: `time` and the stream's columns.
-- `failure`: `failure.toml`, TOML (in place of the streams when they could not be drawn). The error that kept the observations from being drawn.
+- `<stream>`: `<stream>.tsv`, TSV (each stream). One stream's simulated
+  observations: `time` and the stream's columns.
+- `failure`: `failure.toml`, TOML (in place of the streams when they could not
+  be drawn). The error that kept the observations from being drawn.
 
 #### `event_log`
 
 `--event-log`, a by-product of the cell. Contract version 1.
 
-- `event_log`: `event_log.tsv`, TSV (when it was recorded). Every event of the cell's run under the recorder.
-- `failure`: `failure.toml`, TOML (in its place when it could not be). The error that kept the event log from being recorded.
+- `event_log`: `event_log.tsv`, TSV (when it was recorded). Every event of the
+  cell's run under the recorder.
+- `failure`: `failure.toml`, TOML (in its place when it could not be). The error
+  that kept the event log from being recorded.
 
 #### `sim_quantities`
 
 `--quantities-out`, a by-product of the cell. Contract version 1.
 
-- `quantities`: `quantities.json`, JSON (when they were evaluated). The model's quantities evaluated on the cell.
-- `failure`: `failure.toml`, TOML (in their place when they could not be). The error that kept the quantities from being evaluated.
+- `quantities`: `quantities.json`, JSON (when they were evaluated). The model's
+  quantities evaluated on the cell.
+- `failure`: `failure.toml`, TOML (in their place when they could not be). The
+  error that kept the quantities from being evaluated.
 
 #### `profile_point`
 
 One point of a profile. Contract version 1.
 
-- `mle`: `mle.toml`, TOML (always). `final_loglik`, a `[focal]` table with the profiled parameter's value, and an `[mle]` table with the other estimates. `final_loglik` is `-inf` for a point with no finite log-likelihood; a point a structural error stopped is failed and stores no file.
-- `provenance`: `provenance.json`, JSON, provenance (always). The point's settings and starts as resolved. `non_finite_cause` is null, or for a point at `-inf` that an error depending on the parameter values stopped, the `stage` (`if2_run`, `estimate_evaluation` or `optimizer`) and the `error`.
+- `mle`: `mle.toml`, TOML (always). `final_loglik`, a `[focal]` table with the
+  profiled parameter's value, and an `[mle]` table with the other estimates.
+  `final_loglik` is `-inf` for a point with no finite log-likelihood; a point a
+  structural error stopped is failed and stores no file.
+- `provenance`: `provenance.json`, JSON, provenance (always). The point's
+  settings and starts as resolved. `non_finite_cause` is null, or for a point at
+  `-inf` that an error depending on the parameter values stopped, the `stage`
+  (`if2_run`, `estimate_evaluation` or `optimizer`) and the `error`.
 
 <!-- End of the generated result-file contract. -->
 
@@ -5372,7 +5536,8 @@ statistical object, appropriate for equilibrium or large-population models.
 `gillespie` is a forward-simulation backend with no inference interface and is
 rejected at parse.
 
-Keys common to every method: `algorithm`, `backend`, `starts` (§6.6), and optional `starts_seed` (§6.6).
+Keys common to every method: `algorithm`, `backend`, `starts` (§6.6), and
+optional `starts_seed` (§6.6).
 
 **Step tables.** `[method.perturbation]` (`if2`) and `[method.proposal]`
 (`pmmh`, `mh`) hold each estimated parameter's step in z, the unconstrained
@@ -5579,37 +5744,39 @@ is refused with the runs it made listed (§2.2.1). The source is resolved before
 the model is loaded, and its stored convergence verdict is checked where it is
 consumed: a `from_mle` or `from_posterior` source whose verdict is not converged
 is refused, naming the verdict, unless `--allow-nonconverged-source` is passed
-(§7.3). `from_fit` performs structural validation only (refusing sampler
-sources or missing parameters/endpoints) and prints an informational note about
-source convergence status and eligible/dropped chains rather than gating on
-source convergence.
+(§7.3). `from_fit` performs structural validation only (refusing sampler sources
+or missing parameters/endpoints) and prints an informational note about source
+convergence status and eligible/dropped chains rather than gating on source
+convergence.
 
-**`from_fit` fan-out, origins, and ancestry.** `{ from_fit = "<handle>", top,
-jitter, distinct_origins }` ranks finite chain endpoints from a stored optimizer
-or IF2 fit (`if2`, `nl-sbplx`, `nl-bobyqa`, `nl-lbfgs`) by final log-likelihood
-with deterministic `chain_id` tie-breaking. When `distinct_origins = true`
-(default `false`), only the best eligible endpoint per stage-1 `origin` is
-retained before applying `top`. The effective parent count is
-`k = min(requested_top_or_all, eligible_after_dedup, n_chains)`: chains
-`0..k-1` receive exact bit-equal copies of the selected endpoints (refused with
-a clear error naming parameter, source chain, value, and bounds if any exact
-copy lies outside target resolved bounds), and chains `k..n_chains-1` cycle
-through `i mod k` with parameter-keyed Gaussian jitter (`jitter`, default
+**`from_fit` fan-out, origins, and ancestry.**
+`{ from_fit = "<handle>", top,
+jitter, distinct_origins }` ranks finite chain
+endpoints from a stored optimizer or IF2 fit (`if2`, `nl-sbplx`, `nl-bobyqa`,
+`nl-lbfgs`) by final log-likelihood with deterministic `chain_id` tie-breaking.
+When `distinct_origins = true` (default `false`), only the best eligible
+endpoint per stage-1 `origin` is retained before applying `top`. The effective
+parent count is `k = min(requested_top_or_all, eligible_after_dedup, n_chains)`:
+chains `0..k-1` receive exact bit-equal copies of the selected endpoints
+(refused with a clear error naming parameter, source chain, value, and bounds if
+any exact copy lies outside target resolved bounds), and chains `k..n_chains-1`
+cycle through `i mod k` with parameter-keyed Gaussian jitter (`jitter`, default
 `0.0`, i.e., exact copies when omitted) applied via the canonical
-`Transform::forward`/`inverse` map and clipped strictly inside bounds. When `n_chains <= top`, all chains are exact
-copies and no jittered offspring are produced. Each chain carries plain
-0-based integer `origin` (preserved across chained `from_fit` stages),
-immediate `parent_chain`, and root stage-1 `root_fit_id` plus `StartAncestry`
-(`independent`, `point_shared`, or `unknown_external`). Point-start fits
-(`single`, `from_mle`, `from_params`) record `point_shared` and propagate it
-through `from_fit` so fanning out a point start cannot manufacture independent
-multi-start agreement. `fit summary` and convergence gating evaluate repeated
-discovery at both origin level (using each origin's best finite endpoint) and
-chain level; a single-origin or `point_shared` fan-out cannot establish
-independent multi-start agreement. For IF2 sources, selected source
-log-likelihoods and Monte Carlo SEs are retained in `fit_state.toml`
-(`from_fit_source_logliks`, `from_fit_source_ses`); note that ranking noisy MC
-log-likelihood estimates introduces positive selection bias (winner's curse).
+`Transform::forward`/`inverse` map and clipped strictly inside bounds. When
+`n_chains <= top`, all chains are exact copies and no jittered offspring are
+produced. Each chain carries plain 0-based integer `origin` (preserved across
+chained `from_fit` stages), immediate `parent_chain`, and root stage-1
+`root_fit_id` plus `StartAncestry` (`independent`, `point_shared`, or
+`unknown_external`). Point-start fits (`single`, `from_mle`, `from_params`)
+record `point_shared` and propagate it through `from_fit` so fanning out a point
+start cannot manufacture independent multi-start agreement. `fit summary` and
+convergence gating evaluate repeated discovery at both origin level (using each
+origin's best finite endpoint) and chain level; a single-origin or
+`point_shared` fan-out cannot establish independent multi-start agreement. For
+IF2 sources, selected source log-likelihoods and Monte Carlo SEs are retained in
+`fit_state.toml` (`from_fit_source_logliks`, `from_fit_source_ses`); note that
+ranking noisy MC log-likelihood estimates introduces positive selection bias
+(winner's curse).
 
 **`starts_seed`.** Optional `[method] starts_seed` (or `--starts-seed N`)
 controls the RNG seed for stochastic start generation (`uniform`,
@@ -5621,14 +5788,14 @@ to prior builds. Under stochastic preflight filters, changing the inference
 is accepted for a chain if preflight rejects an initial draw and triggers a
 redraw.
 
-`starts` is identity-bearing (`StartSource`, `fit_starts` v5): the resolved
-rule (including `from_fit` options and any distinct `starts_seed` for
-stochastic start rules), any sourced input, written `start` values, `starts`
-boxes, and resolved `start_scale` values (`scales`, populated only for
-parameters drawn from a box under the active rule, so spelling a `bounds`
-default explicitly hashes identically to omitting it and changing `start_scale`
-under a non-box rule does not re-key) enter the run's identity. A sourced rule's
-consumed file (the source run's `fit_state.toml`, `chain_evaluations.tsv`,
+`starts` is identity-bearing (`StartSource`, `fit_starts` v5): the resolved rule
+(including `from_fit` options and any distinct `starts_seed` for stochastic
+start rules), any sourced input, written `start` values, `starts` boxes, and
+resolved `start_scale` values (`scales`, populated only for parameters drawn
+from a box under the active rule, so spelling a `bounds` default explicitly
+hashes identically to omitting it and changing `start_scale` under a non-box
+rule does not re-key) enter the run's identity. A sourced rule's consumed file
+(the source run's `fit_state.toml`, `chain_evaluations.tsv`,
 `chain_results.tsv`, or `draws.tsv`, a params TOML) is a dependency of the run
 on that file, so two runs differing only in `starts` are two results and a
 regenerated source re-keys its consumer. A sourced rule enters the identity by
@@ -5653,9 +5820,9 @@ bit-for-bit with `camdl design lhs`) keys each parameter's permutation and
 per-stratum jitters on `start_rng("lhs", seed, param_name, n_chains, 0, 0, 0)`,
 so adding, removing, or reordering estimated parameters leaves shared
 parameters' columns identical at a fixed chain count `n` (changing `n` changes
-the `n`-stratum partition). Non-box
-rules (and `from_prior` on parameters with a sampleable prior) ignore `starts`
-and `start_scale` and print an unused-key startup note.
+the `n`-stratum partition). Non-box rules (and `from_prior` on parameters with a
+sampleable prior) ignore `starts` and `start_scale` and print an unused-key
+startup note.
 
 `camdl fit starts <FIT_TOML> [--seed N] [--starts-seed N] [-o|--output PATH] [--chains N] [--starts RULE] [--starts-chains IDS] [--starts-top N] [--starts-jitter SD] [--starts-distinct-origins] [--store DIR] [--allow-nonconverged-source]`
 materializes the exact start table through the same `PreparedStartInputs` seam
@@ -5690,27 +5857,29 @@ Skip-and-continue after a refusal is unchanged (§10.7).
 `nl-bobyqa`, `nl-lbfgs`) writes `chain_starts.tsv` — the point every chain
 actually began at, before any perturbation, and every attempt a retry rejected
 on the way there — under header comments naming the rule, rejected draw count,
-ancestry, and root fit id (`# camdl chain_starts; starts=from_mle @scout;
-chains=4; kind=point; retried=0` and `# ancestry=point_shared; root_fit=...`).
-Its columns are `chain_id` (the number of the `chain_N/` directory beside it and
-the number every stderr refusal and `bad_init` record uses), `attempt`
-(0-based), `status` (`accepted` — the start the chain ran from; `rejected` — a
-draw the filter could not score, a redraw followed; `refused` — the last
-attempt, also unscoreable, the chain did not run; `skipped` — the chain ran from
-this start and was dropped before the end, so the fit's results do not include
-it), `source`, `origin` (plain 0-based integer stage-1 start identifier),
-`parent_chain` (immediate source chain id for `from_fit`, blank otherwise), one
-column per estimated parameter, then `ess` (the filter's ESS at refusal, blank
-otherwise) and `reason` (blank for an accepted row; for a skipped row, why the
-chain was dropped); one row per attempt in (chain, attempt) order, so a healthy
-run has one `accepted` row per chain at attempt 0. The file is written before
-the method runs and, when IF2 skips a chain mid-run (its particle-filter
-degeneracy watchdog fired), written again with that chain's row marked
-`skipped`. That file, not the config, is the authority on what a run did.
-`fit_state.toml` records the count as `n_chains` (started) and `n_good_chains`
-(reached the end); an IF2 run whose `n_good_chains` is below `n_chains` has the
-gate verdict `incomplete` (§13.1), not `not_assessed`, even when one chain is
-left. `fit_state.toml` carries the same rule as `chain_init_source` beside
+ancestry, and root fit id
+(`# camdl chain_starts; starts=from_mle @scout;
+chains=4; kind=point; retried=0`
+and `# ancestry=point_shared; root_fit=...`). Its columns are `chain_id` (the
+number of the `chain_N/` directory beside it and the number every stderr refusal
+and `bad_init` record uses), `attempt` (0-based), `status` (`accepted` — the
+start the chain ran from; `rejected` — a draw the filter could not score, a
+redraw followed; `refused` — the last attempt, also unscoreable, the chain did
+not run; `skipped` — the chain ran from this start and was dropped before the
+end, so the fit's results do not include it), `source`, `origin` (plain 0-based
+integer stage-1 start identifier), `parent_chain` (immediate source chain id for
+`from_fit`, blank otherwise), one column per estimated parameter, then `ess`
+(the filter's ESS at refusal, blank otherwise) and `reason` (blank for an
+accepted row; for a skipped row, why the chain was dropped); one row per attempt
+in (chain, attempt) order, so a healthy run has one `accepted` row per chain at
+attempt 0. The file is written before the method runs and, when IF2 skips a
+chain mid-run (its particle-filter degeneracy watchdog fired), written again
+with that chain's row marked `skipped`. That file, not the config, is the
+authority on what a run did. `fit_state.toml` records the count as `n_chains`
+(started) and `n_good_chains` (reached the end); an IF2 run whose
+`n_good_chains` is below `n_chains` has the gate verdict `incomplete` (§13.1),
+not `not_assessed`, even when one chain is left. `fit_state.toml` carries the
+same rule as `chain_init_source` beside
 `chain_starts_kind = "spread" | "point"`, and `fit summary` prints both under
 the leaf's identity line, with the run id the handle resolved to when the run
 started (`run_inputs.json`'s `starts_source.run_id`):
@@ -6176,17 +6345,17 @@ $ camdl fit run fit_pmmh_40.toml --resume @post
 **Chain starts.** `--starts <SPEC>` overrides the file's `starts` with the same
 rules §6.6 lists — a bare name, or `name=source` for a sourced rule:
 
-| `--starts`                | where the chains start                                                                           |
-| ------------------------- | ------------------------------------------------------------------------------------------------ |
-| `from_prior`              | one draw per chain from each parameter's resolved prior (the default when every one has a prior) |
-| `uniform_unconstrained`   | i.i.d. U(−2, 2) on the unconstrained scale, mapped inward (the default otherwise)                |
-| `lhs`                     | Latin-hypercube stratified inside bounds                                                         |
-| `uniform`                 | per-chain uniform draw inside `[estimate]` bounds                                                |
+| `--starts`                | where the chains start                                                                                                |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `from_prior`              | one draw per chain from each parameter's resolved prior (the default when every one has a prior)                      |
+| `uniform_unconstrained`   | i.i.d. U(−2, 2) on the unconstrained scale, mapped inward (the default otherwise)                                     |
+| `lhs`                     | Latin-hypercube stratified inside bounds                                                                              |
+| `uniform`                 | per-chain uniform draw inside `[estimate]` bounds                                                                     |
 | `from_fit=<handle>`       | top-`k` endpoints of an optimizer/IF2 fit fanned out (`--starts-top`, `--starts-jitter`, `--starts-distinct-origins`) |
-| `from_posterior=<handle>` | one row per chain from a fit's `draws.tsv` (or a draws TSV path)                                 |
-| `single`                  | every chain at the written `[estimate].start` values                                             |
-| `from_mle=<handle>`       | every chain at a fit's estimate                                                                  |
-| `from_params=<toml>`      | every chain at the point in a flat params TOML                                                   |
+| `from_posterior=<handle>` | one row per chain from a fit's `draws.tsv` (or a draws TSV path)                                                      |
+| `single`                  | every chain at the written `[estimate].start` values                                                                  |
+| `from_mle=<handle>`       | every chain at a fit's estimate                                                                                       |
+| `from_params=<toml>`      | every chain at the point in a flat params TOML                                                                        |
 
 The override is keyed into the run's identity like the file's own `starts`.
 `--starts-seed N` overrides `[method] starts_seed` (defaulting to the fit seed).
