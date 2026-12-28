@@ -3100,19 +3100,15 @@ impl MultiStreamObsModel {
                             let pv = eval_resolved(proj_expr, &ctx);
                             for (slot, dproj_dflow) in &s.projection_flow_grad {
                                 let g = eval_resolved(dproj_dflow, &ctx);
-                                if g.is_finite() {
-                                    let bin_idx = b.first + *slot;
-                                    for k in 0..d {
-                                        dp[k] += g * acc_sens[bin_idx * d + k];
-                                    }
+                                let bin_idx = b.first + *slot;
+                                for k in 0..d {
+                                    dp[k] += g * acc_sens[bin_idx * d + k];
                                 }
                             }
                             for (j, dproj_dcomp) in &s.projection_state_grad {
                                 let g = eval_resolved(dproj_dcomp, &ctx);
-                                if g.is_finite() {
-                                    for k in 0..d {
-                                        dp[k] += g * rec.state_sens[j * d + k];
-                                    }
+                                for k in 0..d {
+                                    dp[k] += g * rec.state_sens[j * d + k];
                                 }
                             }
                             pv
@@ -3190,7 +3186,7 @@ impl MultiStreamObsModel {
                 }
                 if let (Some(b), Some(dl_df)) = (obs_flows_range, dl_dflow) {
                     for (slot, &g_flow) in dl_df.iter().enumerate() {
-                        if g_flow != 0.0 && g_flow.is_finite() {
+                        if g_flow != 0.0 {
                             let bin_idx = b.first + slot;
                             for k in 0..d {
                                 grad[k] += g_flow * acc_sens[bin_idx * d + k];

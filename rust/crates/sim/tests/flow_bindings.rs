@@ -862,3 +862,92 @@ fn flow_bindings_direct_compartment_in_likelihood_refused_and_projected_matches_
         assert!(grad[i].abs() > 1e-3, "∂/∂{} must be nonzero, got {}", names[i], grad[i]);
     }
 }
+
+/// Non-finite flow derivatives (such as `d/dc sqrt(c) = 0.5 / sqrt(c)` at
+/// zero accumulated flow) must propagate to the ODE gradient rather than being
+/// silently dropped to `0.0`, matching the `StreamProjection::Expr` arm.
+#[test]
+fn flow_bindings_non_finite_sqrt_derivative_at_zero_flow_propagates() {
+    use ir::expr::UnOp;
+    use ir::observation::PoissonLikelihood;
+
+    let mul = |l: Expr, r: Expr| Expr::bin_op(BinOp::Mul, l, r);
+    let add = |l: Expr, r: Expr| Expr::bin_op(BinOp::Add, l, r);
+    let div = |l: Expr, r: Expr| Expr::bin_op(BinOp::Div, l, r);
+    let c_ref = Expr::obs_flow_ref("c");
+    let sqrt_c = Expr::un_op(UnOp::Sqrt, c_ref.clone());
+    let dsqrt_dc = div(Expr::const_(0.5), sqrt_c.clone());
+    let rho_e = Expr::param("rho");
+
+    for with_projected in [true, false] {
+        // Zero initial infecteds -> infection flow c == 0 over the window, so
+        // `sqrt(c) = 0` (rate = 1.0, finite loglik) while `d(sqrt(c))/dc = +inf`.
+        let mut model = load_seir_base();
+        model.initial_conditions = InitialConditions::constants(HashMap::from([
+            ("S".to_string(), 10000.0),
+            ("E".to_string(), 0.0),
+            ("I".to_string(), 0.0),
+            ("R".to_string(), 0.0),
+        ]));
+        let (projection, proj_flow_grad, rate_diff) = if with_projected {
+            (
+                Projection::FlowBindings {
+                    bindings: vec![ObsFlowBinding { name: "c".into(), flows: vec!["infection".into()] }],
+                    projected: Some(sqrt_c.clone()),
+                },
+                FlowGradMap(HashMap::from([("c".into(), DerivEntry::Grad(dsqrt_dc.clone()))])),
+                Diffable {
+                    expr: add(mul(rho_e.clone(), projected()), Expr::const_(1.0)),
+                    grad: HashMap::from([("rho".into(), DerivEntry::Grad(projected()))]),
+                    proj_grad: Some(DerivEntry::Grad(rho_e.clone())),
+                    flow_grad: Default::default(),
+                },
+            )
+        } else {
+            (
+                Projection::FlowBindings {
+                    bindings: vec![ObsFlowBinding { name: "c".into(), flows: vec!["infection".into()] }],
+                    projected: None,
+                },
+                Default::default(),
+                Diffable {
+                    expr: add(mul(rho_e.clone(), sqrt_c.clone()), Expr::const_(1.0)),
+                    grad: HashMap::from([("rho".into(), DerivEntry::Grad(sqrt_c.clone()))]),
+                    proj_grad: None,
+                    flow_grad: FlowGradMap(HashMap::from([(
+                        "c".into(),
+                        DerivEntry::Grad(mul(rho_e.clone(), dsqrt_dc.clone())),
+                    )])),
+                },
+            )
+        };
+        model.observations = vec![IrObs {
+            name: "cases".into(),
+            source: "cases".into(),
+            columns: vec![
+                ObsColumn { name: "time".into(), role: ColumnRole::Time },
+                col("cases", ParamKind::Count),
+            ],
+            scored: "cases".into(),
+            emit_schedule: Some(ObservationSchedule::AtTimes(vec![])),
+            stratum: vec![],
+            covers: Some(Covers::Until { offset: 0.0, span: 7.0 }),
+            projection,
+            projection_state_grad: Default::default(),
+            projection_flow_grad: proj_flow_grad,
+            likelihood: Likelihood::Poisson(PoissonLikelihood { rate: rate_diff }),
+        }];
+        let compiled = Arc::new(CompiledModel::new(model).unwrap());
+        let params = params_vec(&compiled);
+        let obs_times = vec![7.0];
+        let obs_model = bind_one(compiled.clone(), obs_times.clone(), vec![2.0], vec![vec![]]);
+        let est = vec![compiled.param_index["beta"]];
+        let (ll, grad) = det_grad(&compiled, &obs_model, &obs_times, 1.0, 1.0, &params, &est).unwrap();
+        assert!(ll.is_finite(), "rate = 1.0 must score finitely, got {ll}");
+        assert!(
+            !grad[0].is_finite(),
+            "with_projected={with_projected}: non-finite d(sqrt(c))/dc at c=0 must propagate, got grad={}",
+            grad[0]
+        );
+    }
+}
