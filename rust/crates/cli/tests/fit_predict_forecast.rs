@@ -970,3 +970,223 @@ fn realised_design_is_not_a_flag() {
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     assert!(stderr(&out).contains("unexpected argument '--realised-design' found"), "{}", stderr(&out));
 }
+
+/// A `window_start`/`window_stop` observation stream with no `emit_schedule`
+/// forecasts its explicit target windows from `--design SOURCE=FILE` on a
+/// fixed-point `--horizon` prediction and scores cleanly with `camdl score`.
+/// Without `--design`, a design-reading window-column stream is still refused
+/// for its missing design column; a non-design window-column stream takes its
+/// post-cut `--holdout-after` windows as forecast targets.
+#[test]
+fn window_column_stream_with_design_and_holdout_after_forecasts_and_scores() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+
+    let model = r#"
+time_unit = 'days
+
+compartments { S, I, R }
+
+parameters {
+  beta  : rate
+  gamma : rate
+  rho   : probability
+  p_sch : probability
+  N0    : count
+  I0    : count
+}
+
+transitions {
+  infection : S --> I @ beta * S * I / N0
+  recovery  : I --> R @ gamma * I
+}
+
+observations {
+  cases {
+    columns       { time : time, cases : count }
+    covers        = closing_at(time, 7 'days)
+    projected     = incidence(infection)
+    emit_schedule = every 7 'days
+    cases         ~ poisson(rate = rho * projected + 0.1)
+  }
+
+  age_school {
+    columns       { window_start : window_start, window_stop : window_stop, n_5_14 : count, n_stated : count }
+    projected     = incidence(infection)
+    n_5_14        ~ binomial(n = n_stated, p = p_sch)
+  }
+
+  irregular_deaths {
+    columns       { window_start : window_start, window_stop : window_stop, deaths : count }
+    projected     = incidence(recovery)
+    deaths        ~ poisson(rate = 0.1 * projected + 0.1)
+  }
+}
+
+init {
+  S = N0 - I0
+  I = I0
+}
+
+simulate {
+  from = 0 'days
+  to   = 84 'days
+  dt   = 1 'days
+}
+"#;
+    std::fs::write(dir.join("model.camdl"), model).unwrap();
+    std::fs::write(
+        dir.join("params.toml"),
+        "beta = 0.14\ngamma = 0.12\nrho = 0.5\np_sch = 0.4\nN0 = 5000\nI0 = 20\n",
+    )
+    .unwrap();
+
+    // Weekly cases over days 7..84, irregular 4-week windows for age_school and
+    // irregular_deaths over [0, 28), [28, 56) (conditioning) and [56, 70),
+    // [70, 84) (held out past --holdout-after 56).
+    let mut cases_tsv = String::from("time\tcases\n");
+    for w in 1..=12 {
+        cases_tsv.push_str(&format!("{}\t15\n", w * 7));
+    }
+    std::fs::write(dir.join("cases.tsv"), cases_tsv).unwrap();
+
+    std::fs::write(
+        dir.join("age_school.tsv"),
+        "window_start\twindow_stop\tn_5_14\tn_stated\n\
+         0\t28\t20\t50\n\
+         28\t56\t24\t60\n\
+         56\t70\t18\t45\n\
+         70\t84\t22\t55\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        dir.join("age_school_design.tsv"),
+        "window_start\twindow_stop\tn_stated\n\
+         56\t70\t45\n\
+         70\t84\t55\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        dir.join("irregular_deaths.tsv"),
+        "window_start\twindow_stop\tdeaths\n\
+         0\t28\t5\n\
+         28\t56\t6\n\
+         56\t70\t4\n\
+         70\t84\t5\n",
+    )
+    .unwrap();
+
+    // 1. With --design for age_school (and post-cut --holdout-after windows
+    //    for irregular_deaths), all three streams forecast cleanly and score.
+    let manifest = dir.join("pred.json");
+    let out = run(
+        dir,
+        &[
+            "predict",
+            "model.camdl",
+            "--params",
+            "params.toml",
+            "--data",
+            "cases=cases.tsv",
+            "--data",
+            "age_school=age_school.tsv",
+            "--data",
+            "irregular_deaths=irregular_deaths.tsv",
+            "--holdout-after",
+            "56",
+            "--horizon",
+            "28 days",
+            "--particles",
+            "50",
+            "--design",
+            "age_school=age_school_design.tsv",
+            "--design-provenance",
+            "age_school=realised",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "-o",
+            "pred_out",
+        ],
+    );
+    assert!(out.status.success(), "predict failed:\n{}", stderr(&out));
+
+    let fc_json = read_json(&dir.join("pred_out/forecast.json"));
+    let age_targets: Vec<(f64, f64, f64)> = fc_json["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["stream"] == "age_school")
+        .map(|t| {
+            (
+                t["start"]["t"].as_f64().unwrap(),
+                t["end"]["t"].as_f64().unwrap(),
+                t["design"]["n_stated"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(age_targets, vec![(56.0, 70.0, 45.0), (70.0, 84.0, 55.0)]);
+
+    let death_targets: Vec<(f64, f64)> = fc_json["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["stream"] == "irregular_deaths")
+        .map(|t| (t["start"]["t"].as_f64().unwrap(), t["end"]["t"].as_f64().unwrap()))
+        .collect();
+    assert_eq!(death_targets, vec![(56.0, 70.0), (70.0, 84.0)]);
+    assert_eq!(fc_json["design"]["sources"][0]["provenance"], "realised");
+
+    let score_out = run(
+        dir,
+        &[
+            "score",
+            "--from-manifest",
+            manifest.to_str().unwrap(),
+            "--data",
+            "cases=cases.tsv",
+            "--data",
+            "age_school=age_school.tsv",
+            "--data",
+            "irregular_deaths=irregular_deaths.tsv",
+            "-o",
+            "score_out",
+        ],
+    );
+    assert!(score_out.status.success(), "score failed:\n{}", stderr(&score_out));
+    let summary = std::fs::read_to_string(dir.join("score_out/summary_targets.tsv")).unwrap();
+    assert!(summary.contains("age_school"), "missing age_school in score summary:\n{summary}");
+    assert!(summary.contains("irregular_deaths"), "missing irregular_deaths in score summary:\n{summary}");
+    assert!(summary.contains("cases"), "missing cases in score summary:\n{summary}");
+
+    // 2. Without --design, explicitly requesting age_school is still refused
+    //    because its likelihood reads design column `n_stated`.
+    let refused = run(
+        dir,
+        &[
+            "predict",
+            "model.camdl",
+            "--params",
+            "params.toml",
+            "--data",
+            "cases=cases.tsv",
+            "--data",
+            "age_school=age_school.tsv",
+            "--holdout-after",
+            "56",
+            "--horizon",
+            "28 days",
+            "--particles",
+            "20",
+            "--stream",
+            "age_school",
+        ],
+    );
+    assert!(!refused.status.success(), "expected refusal without --design");
+    assert!(
+        stderr(&refused).contains("n_stated") && stderr(&refused).contains("--design"),
+        "expected missing-design refusal:\n{}",
+        stderr(&refused)
+    );
+}

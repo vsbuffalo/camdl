@@ -414,19 +414,20 @@ _held-out_ rows) only select which of those targets have an observed value; they
 never renumber them. A held-out row within the reach whose period is not one of
 the stream's targets is refused, not skipped, and so are two held-out rows
 naming one target. A stream with window columns and no `emit_schedule` takes its
-held-out rows' windows within the reach as its targets, which must be in order,
-distinct and disjoint, and must not overlap its training rows; their
-`periods_ahead` counts the held-out rows, not declared periods, so compare such
+explicit target windows within the reach from `--design SOURCE=FILE` when
+supplied (in order, distinct and disjoint, not overlapping conditioning rows),
+or from its held-out rows when no `--design` is supplied; their `periods_ahead`
+counts those rows within the reach, not declared periods, so compare such
 targets by `lead`. A stream whose rows and `emit_schedule` give different
 periods over the same reporting interval is refused, with both periods and where
-each comes from. A stream with no declared rhythm and no held-out rows is
-refused. A refused stream is left out of the forecast with a warning, recorded
-in `report.json` as skipped with the reason `forecast_refused`, and the exit
-status stays 0; its rows still condition the filter. A stream none of whose
-periods ends within the reach is skipped with the reason
-`no_target_within_horizon`. A stream named by `--stream`, or given a design file
-by `--design`, that is refused or has no target within the reach refuses the
-request instead, and nothing is written.
+each comes from. A stream with no declared rhythm, no `--design` rows, and no
+held-out rows is refused. A refused stream is left out of the forecast with a
+warning, recorded in `report.json` as skipped with the reason
+`forecast_refused`, and the exit status stays 0; its rows still condition the
+filter. A stream none of whose periods ends within the reach is skipped with the
+reason `no_target_within_horizon`. A stream named by `--stream`, or given a
+design file by `--design`, that is refused or has no target within the reach
+refuses the request instead, and nothing is written.
 
 A stream whose likelihood reads a design column, such as a binomial's
 `n = tested`, needs that column's value at every target. `--design SOURCE=FILE`

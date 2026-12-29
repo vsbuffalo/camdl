@@ -1050,9 +1050,12 @@ changes the compiled model and so re-keys it. A posterior flag (`--by-chain`,
 model file, and a fixed-point flag with a handle. A held-out one-step score of a
 fixed point is refused (§2.2.4): a one-step prediction of a row is conditioned
 on the rows before it, and a fixed point assimilates no row after its cut. A
-window-column stream with no emit schedule has no forecast target, since no
-held-out row's value is kept, and is refused for a forecast. Contrasts, which
-fork from a fit's saved smoothing paths, are skipped with a notice.
+window-column stream with no `emit_schedule` takes its target windows within the
+reach from `--design SOURCE=FILE` when supplied (validated as ordered, distinct,
+disjoint, and non-overlapping with conditioning rows) or, for a stream that
+reads no design column, from its post-cut target rows; with neither, it is
+refused for a forecast. Contrasts, which fork from a fit's saved smoothing
+paths, are skipped with a notice.
 
 Both forms take `--store DIR` (the store a fixed-point prediction is stored in
 and a run handle is looked up in, over `CAMDL_STORE`; a folder handle names its

@@ -3940,6 +3940,38 @@ fn run_predict_with_checkpoints(
 
     // The forecast request: the fixed-origin forecast and nothing else.
     if let Some(reach) = forecast_reach {
+        // On a fixed point with `--holdout-after` (or `--origin` cutting the
+        // data), `source.target_rows(&supplied)` already records each stream's
+        // post-cut rows without outcome values. Pass their dates/windows as
+        // `held_out` so window-column streams with no `emit_schedule` (and no
+        // design column) can forecast those post-cut windows just as a stored
+        // fit with `holdout_after` does.
+        let fixed_point_held_out: BTreeMap<String, Vec<u8>> =
+            if matches!(source, PredictSource::FixedPoint(_)) && held_out.is_empty() {
+                let mut out_map = BTreeMap::new();
+                for (stream, record) in source.target_rows(&supplied)? {
+                    let rows = record.get().rows()?;
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    let mut tsv = String::from("file\tposition\tlabel\tmeasures\tstart\tend\n");
+                    for r in rows {
+                        let (kind, start, end) = match r.measures {
+                            crate::fit::observed_rows::Measures::Instant(t) => ("instant", t, t),
+                            crate::fit::observed_rows::Measures::Period(p) => ("period", p.start(), p.stop()),
+                        };
+                        tsv.push_str(&format!(
+                            "training\t{}\t{}\t{kind}\t{}\t{}\n",
+                            r.position, r.label, start, end
+                        ));
+                    }
+                    out_map.insert(stream, tsv.into_bytes());
+                }
+                out_map
+            } else {
+                BTreeMap::new()
+            };
+        let forecast_held_out = if held_out.is_empty() { &fixed_point_held_out } else { &held_out };
         let crate::fit::forecast_output::ForecastRun {
             out_dir, mut written, skipped, options: forecast_options, scored,
         } = crate::fit::forecast_output::run_forecast(
@@ -3954,7 +3986,7 @@ fn run_predict_with_checkpoints(
                 posterior: &posterior,
                 partition: &partition,
                 out_dir: scratch.path(),
-                held_out: &held_out,
+                held_out: forecast_held_out,
                 run_id: &run_id,
                 options: &options,
                 reach,

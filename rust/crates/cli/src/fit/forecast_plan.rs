@@ -106,6 +106,12 @@ pub(crate) enum TargetSource {
     /// a target's `periods_ahead` counts only the held-out rows, so it is not
     /// comparable with a tiled stream's; compare such targets by lead.
     HeldOutRows,
+    /// A window-column stream with no `emit_schedule`, given a `--design` file:
+    /// the periods of its `--design` rows within the reach. Nothing is
+    /// extrapolated, and a target's `periods_ahead` counts only those design
+    /// rows, so it is not comparable with a tiled stream's; compare such
+    /// targets by lead.
+    DesignRows,
 }
 
 impl TargetSource {
@@ -116,14 +122,20 @@ impl TargetSource {
             TargetSource::HeldOutRows => "held_out_rows (each target's periods_ahead is its position, \
                 from 1, among the held-out rows, not a count of declared periods; compare by lead)"
                 .to_string(),
+            TargetSource::DesignRows => "design_rows (each target's periods_ahead is its position, \
+                from 1, among the --design rows within the reach, not a count of declared periods; \
+                compare by lead)"
+                .to_string(),
         }
     }
 
-    /// Whether the stream declares a cadence of its own (§1.6), so
-    /// held-out rows only select its targets.
-    fn is_declared_cadence(&self) -> bool {
+    /// Whether held-out rows only select targets defined by another source
+    /// rather than defining the targets themselves.
+    fn checks_held_out_against_targets(&self) -> bool {
         match self {
-            TargetSource::DeclaredTiling { .. } | TargetSource::EmitSchedule => true,
+            TargetSource::DeclaredTiling { .. }
+            | TargetSource::EmitSchedule
+            | TargetSource::DesignRows => true,
             TargetSource::HeldOutRows => false,
         }
     }
@@ -182,6 +194,10 @@ pub(crate) enum StreamRefusal {
     MissingDesign { stream: String, column: String, start: f64, end: f64, why: String },
     /// A row of a `--design` file within the reach names no target (D81).
     DesignOffTarget { stream: String, start: f64, end: f64, row: usize },
+    /// The `--design` rows within the reach of a window-column stream with no
+    /// `emit_schedule` are out of order, repeat a period, overlap each other,
+    /// or overlap the conditioning rows.
+    InvalidDesign { stream: String, row: usize, why: String },
     /// A target begins before the origin, after the start of the run, at a
     /// time where no row of any bound stream ends
     /// ([`no_target_starts_between_boundaries`]). `before` and `after` are
@@ -207,6 +223,7 @@ impl StreamRefusal {
             | StreamRefusal::ScheduleConflict { stream, .. }
             | StreamRefusal::MissingDesign { stream, .. }
             | StreamRefusal::DesignOffTarget { stream, .. }
+            | StreamRefusal::InvalidDesign { stream, .. }
             | StreamRefusal::TargetStartsBetweenBoundaries { stream, .. } => stream,
         }
     }
@@ -226,12 +243,20 @@ impl std::fmt::Display for StreamRefusal {
                          rule that says which instant comes next"
                     }
                 };
+                let how = match kind {
+                    TemporalKind::Interval => {
+                        "Declare the rhythm either with a uniform `covers` form (an interval \
+                         stream, e.g. `covers = ending_on(time, 7 'days)`), with `emit_schedule` \
+                         (e.g. `emit_schedule = every 7 'days`), or supply explicit target \
+                         windows via `--design SOURCE=FILE`."
+                    }
+                    TemporalKind::Instant => {
+                        "Declare the rhythm with `emit_schedule` (e.g. `emit_schedule = every 7 'days`)."
+                    }
+                };
                 write!(f,
                     "stream '{stream}' is refused a forecast: {what}. The spacing between \
-                     past rows is not a declaration. Declare the rhythm either with a \
-                     uniform `covers` form (an interval stream, e.g. \
-                     `covers = ending_on(time, 7 'days)`) or with `emit_schedule` \
-                     (e.g. `emit_schedule = every 7 'days`).")
+                     past rows is not a declaration. {how}")
             }
             StreamRefusal::NoBoundRows { stream } => write!(f,
                 "stream '{stream}' is refused a forecast: it binds no rows, so its periods \
@@ -252,6 +277,8 @@ impl std::fmt::Display for StreamRefusal {
                  covers [{start}, {end}), which is not one of its targets within the reach. \
                  A design row names the target it is for; one that names none is not \
                  skipped."),
+            StreamRefusal::InvalidDesign { stream, row, why } => write!(f,
+                "stream '{stream}' is refused a forecast: row {row} of its --design file {why}."),
             StreamRefusal::OffCadenceHeldOut { stream, start, end, row, source } => write!(f,
                 "stream '{stream}' is refused a forecast: its {} covers [{start}, {end}), \
                  which is not one of the periods its declared rhythm ({}) gives within the \
@@ -399,11 +426,11 @@ impl ForecastPlan {
                         continue;
                     }
                     if !ts.is_empty() {
-                        if ts.iter().any(|t| !t.design.is_empty()) {
+                        if matches!(source, TargetSource::DesignRows) || ts.iter().any(|t| !t.design.is_empty()) {
                             design.insert(s.obs.name.clone(), match s.design {
                                 DesignInput::Supplied { availability, .. } => availability,
                                 DesignInput::NotSupplied => unreachable!(
-                                    "a target carries design values only when a design was supplied"),
+                                    "design targets or values exist only when a design was supplied"),
                             });
                         }
                         sources.push((s.obs.name.clone(), source));
@@ -594,9 +621,22 @@ fn stream_targets(
             }
             (TargetSource::DeclaredTiling { span }, out)
         }
-        // §1.6: a window-column stream with no emit schedule, scored,
-        // takes its held-out rows' periods as targets; with no held-out row it
-        // declares no rhythm and falls to the refusal below.
+        // A window-column stream with no emit schedule takes its explicit
+        // target windows from `--design` when supplied, or from its held-out
+        // rows when scored; with neither it declares no rhythm and falls to
+        // the refusal below.
+        (TemporalKind::Interval, Some(Covers::WindowColumns))
+            if s.obs.emit_schedule.is_none() && matches!(s.design, DesignInput::Supplied { .. }) =>
+        {
+            let DesignInput::Supplied { rows: design_rows, .. } = s.design else {
+                unreachable!("matched DesignInput::Supplied above")
+            };
+            let in_reach: Vec<&ObservedRow> = design_rows.iter()
+                .filter(|r| after_origin(r.measures.end()) && r.measures.end() <= reach)
+                .collect();
+            validate_design_periods(&stream, rows, n_training, &in_reach)?;
+            (TargetSource::DesignRows, in_reach.iter().map(|r| r.measures).collect())
+        }
         (TemporalKind::Interval, Some(Covers::WindowColumns))
             if s.obs.emit_schedule.is_none() && !s.held_out.is_empty() =>
         {
@@ -648,7 +688,7 @@ fn stream_targets(
                         against one row", h.row.measures.start(), h.row.measures.end(), first.describe()),
                 }),
             },
-            None if source.is_declared_cadence() => return Err(StreamRefusal::OffCadenceHeldOut {
+            None if source.checks_held_out_against_targets() => return Err(StreamRefusal::OffCadenceHeldOut {
                 stream, start: h.row.measures.start(), end: h.row.measures.end(), row: here, source,
             }),
             None => unreachable!("held-out rows within the reach are this source's targets"),
@@ -837,7 +877,7 @@ fn check_schedule_agrees(
         TargetSource::DeclaredTiling { span } => targets.iter()
             .map(|m| (*m, format!("the declared tiling of `covers` (span {span}) continued past the rows")))
             .collect(),
-        TargetSource::EmitSchedule | TargetSource::HeldOutRows => Vec::new(),
+        TargetSource::EmitSchedule | TargetSource::HeldOutRows | TargetSource::DesignRows => Vec::new(),
     };
     let data = rows.iter().enumerate()
         .map(|(i, r)| (r.measures, conditioning_row(i, n_training, r)))
@@ -904,6 +944,46 @@ fn validate_held_out_periods(
         if overlaps(a, b) {
             return Err(refuse(w[1], format!(
                 "covers {}, which overlaps {} ({})", span(b), first.describe(), span(a))));
+        }
+    }
+    Ok(())
+}
+
+/// The `--design` rows within the reach of a window-column stream with no emit
+/// schedule, which become its targets, must be in order, distinct and disjoint,
+/// and must not overlap the stream's conditioning rows, `rows`, the first
+/// `n_training` of them its training rows.
+fn validate_design_periods(
+    stream: &str,
+    rows: &[ObservedRow],
+    n_training: usize,
+    design: &[&ObservedRow],
+) -> Result<(), StreamRefusal> {
+    let refuse = |r: &ObservedRow, why: String| StreamRefusal::InvalidDesign {
+        stream: stream.to_string(), row: r.position, why,
+    };
+    let span = |m: &Measures| format!("[{}, {})", m.start(), m.end());
+    for r in design {
+        if let Some((i, c)) = rows.iter().enumerate().find(|(_, c)| overlaps(&c.measures, &r.measures)) {
+            return Err(refuse(r, format!(
+                "covers {}, which overlaps its {} ({}); a design window must begin where the \
+                 conditioning rows end", span(&r.measures), conditioning_row(i, n_training, c),
+                span(&c.measures))));
+        }
+    }
+    for w in design.windows(2) {
+        let (a, b) = (&w[0].measures, &w[1].measures);
+        if same_span(a, b) {
+            return Err(refuse(w[1], format!("repeats the period {} of row {}", span(a), w[0].position)));
+        }
+        if b.end() < a.end() {
+            return Err(refuse(w[1], format!(
+                "covers {}, which ends before row {} before it ({}): the --design rows are out \
+                 of order", span(b), w[0].position, span(a))));
+        }
+        if overlaps(a, b) {
+            return Err(refuse(w[1], format!(
+                "covers {}, which overlaps row {} ({})", span(b), w[0].position, span(a))));
         }
     }
     Ok(())
@@ -1518,8 +1598,8 @@ mod tests {
         refuse(vec![(50.0, 92.0)], "overlaps its training row 1");
     }
 
-    /// With no held-out rows the window-column stream still declares no
-    /// rhythm (D42).
+    /// With no held-out rows and no `--design` file the window-column stream
+    /// still declares no rhythm.
     #[test]
     fn a_window_column_stream_with_no_held_out_rows_is_still_refused() {
         let train = vec![row(0, 0.0, 30.0)];
@@ -1529,6 +1609,100 @@ mod tests {
             PlanStream { obs: &o, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap_err();
         assert!(matches!(&err, PlanError::NoTargets { refusals } if matches!(refusals[..], [StreamRefusal::NoRhythm { .. }])), "{err:?}");
+    }
+
+    /// A window-column stream with no `emit_schedule` takes its explicit
+    /// `(window_start, window_stop)` periods from `--design`, even when
+    /// `held_out` is empty (e.g., fixed-point or prospective forecasts).
+    #[test]
+    fn a_window_column_stream_takes_its_design_periods_as_targets() {
+        let train = vec![row(0, 0.0, 28.0), row(1, 28.0, 56.0)];
+        let rows = BTreeMap::from([("age_school".to_string(), train)]);
+        let mut o = obs(
+            "age_school",
+            Some(Covers::WindowColumns),
+            Projection::CumulativeFlow("infection".into()),
+            None,
+        );
+        o.likelihood = Likelihood::Binomial(ir::observation::BinomialLikelihood {
+            n: ir::expr::Expr::ObsColumnRef(ir::expr::ObsColumnRefExpr {
+                obs_column_ref: "n_stated".into(),
+            }),
+            p: ir::Diffable::new(ir::expr::Expr::const_(0.4)),
+        });
+        let design_row = |pos: usize, a: f64, b: f64, n_stated: f64| ObservedRow {
+            design: vec![("n_stated".to_string(), n_stated)],
+            ..row(pos, a, b)
+        };
+        // Includes a row before the origin (ignored), two irregular targets in
+        // reach, and a row past the reach (ignored).
+        let design = vec![
+            design_row(0, 28.0, 56.0, 50.0),
+            design_row(1, 56.0, 84.0, 120.0),
+            design_row(2, 91.0, 119.0, 95.0),
+            design_row(3, 119.0, 180.0, 80.0),
+        ];
+        let plan = plan_over(&rows, 70.0, &[PlanStream {
+            obs: &o,
+            held_out: &[],
+            design: DesignInput::Supplied { rows: &design, availability: Availability::Realised },
+        }]).unwrap();
+        let got: Vec<(f64, f64, i64, f64, Vec<(String, f64)>)> = plan.targets().iter()
+            .map(|t| (t.measures.start(), t.measures.end(), t.periods_ahead, t.lead, t.design.clone()))
+            .collect();
+        assert_eq!(got, vec![
+            (56.0, 84.0, 1, 28.0, vec![("n_stated".into(), 120.0)]),
+            (91.0, 119.0, 2, 63.0, vec![("n_stated".into(), 95.0)]),
+        ]);
+        assert_eq!(plan.sources()[0].1, TargetSource::DesignRows);
+        assert!(TargetSource::DesignRows.describe().contains("lead"));
+        assert_eq!(plan.design().get("age_school"), Some(&Availability::Realised));
+    }
+
+    /// `--design` windows taken as targets on a window-column stream are
+    /// validated: out of order, repeated, overlapping each other, or
+    /// overlapping conditioning rows are refused.
+    #[test]
+    fn design_periods_taken_as_targets_are_validated() {
+        let train = vec![row(0, 0.0, 30.0), row(1, 30.0, 61.0)];
+        let rows = BTreeMap::from([("monthly".to_string(), train)]);
+        let o = monthly_windows();
+        let refuse = |windows: Vec<(f64, f64)>, want: &str| {
+            let design: Vec<ObservedRow> = windows.into_iter().enumerate()
+                .map(|(i, (a, b))| row(i, a, b))
+                .collect();
+            let err = plan_over(&rows, 200.0, &[PlanStream {
+                obs: &o,
+                held_out: &[],
+                design: DesignInput::Supplied { rows: &design, availability: Availability::Prospective },
+            }]).unwrap_err();
+            assert!(err.to_string().contains(want), "want {want:?}: {err}");
+        };
+        refuse(vec![(100.0, 130.0), (61.0, 92.0)], "out of order");
+        refuse(vec![(61.0, 92.0), (61.0, 92.0)], "repeats");
+        refuse(vec![(61.0, 92.0), (90.0, 120.0)], "overlaps row 0");
+        refuse(vec![(50.0, 92.0)], "overlaps its training row 1");
+    }
+
+    /// When `--design` defines a window-column stream's targets, a held-out
+    /// row within the reach that does not match any `--design` window is
+    /// refused cleanly (rather than panicking).
+    #[test]
+    fn a_window_column_stream_with_design_and_off_target_held_out_is_refused() {
+        let train = vec![row(0, 0.0, 28.0)];
+        let rows = BTreeMap::from([("monthly".to_string(), train)]);
+        let o = monthly_windows();
+        let design = vec![row(0, 28.0, 56.0)];
+        let held = vec![HeldOut { file: RowFile::Holdout, row: row(0, 28.0, 49.0) }];
+        let err = plan_over(&rows, 60.0, &[PlanStream {
+            obs: &o,
+            held_out: &held,
+            design: DesignInput::Supplied { rows: &design, availability: Availability::Realised },
+        }]).unwrap_err();
+        assert!(
+            matches!(&err, PlanError::NoTargets { refusals } if matches!(refusals[..], [StreamRefusal::OffCadenceHeldOut { .. }])),
+            "{err:?}"
+        );
     }
 
     #[test]
