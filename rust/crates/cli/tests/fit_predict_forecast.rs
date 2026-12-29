@@ -1190,3 +1190,120 @@ simulate {
         stderr(&refused)
     );
 }
+
+/// A single-row constant data-table forcing referenced only inside `init {}`
+/// is evaluated exclusively at `t_start`, so `camdl predict --horizon` does
+/// not require `--covariate <f>=hold` for it (and refuses passing one).
+#[test]
+fn init_only_forcing_needs_no_covariate_statement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+
+    std::fs::write(dir.join("start_pop.tsv"), "time\tvalue\n0\t5000\n").unwrap();
+    let model = r#"
+time_unit = 'days
+
+compartments { S, I, R }
+
+parameters {
+  beta  : rate
+  gamma : rate
+  rho   : probability
+  I0    : count
+}
+
+forcing {
+  start_pop : interpolated 'count {
+    data      = "start_pop.tsv"
+    time_col  = "time"
+    value_col = "value"
+    method    = constant
+  }
+}
+
+transitions {
+  infection : S --> I @ beta * S * I / (S + I + R)
+  recovery  : I --> R @ gamma * I
+}
+
+observations {
+  cases {
+    columns       { time : time, cases : count }
+    covers        = closing_at(time, 7 'days)
+    projected     = incidence(infection)
+    emit_schedule = every 7 'days
+    cases         ~ poisson(rate = rho * projected + 0.1)
+  }
+}
+
+init {
+  S = start_pop - I0
+  I = I0
+}
+
+simulate {
+  from = 0 'days
+  to   = 84 'days
+  dt   = 1 'days
+}
+"#;
+    std::fs::write(dir.join("model.camdl"), model).unwrap();
+    std::fs::write(dir.join("params.toml"), "beta = 0.14\ngamma = 0.12\nrho = 0.5\nI0 = 20\n").unwrap();
+
+    let mut cases_tsv = String::from("time\tcases\n");
+    for w in 1..=12 {
+        cases_tsv.push_str(&format!("{}\t15\n", w * 7));
+    }
+    std::fs::write(dir.join("cases.tsv"), cases_tsv).unwrap();
+
+    // Succeeds without `--covariate start_pop=hold`.
+    let out = run(
+        dir,
+        &[
+            "predict",
+            "model.camdl",
+            "--params",
+            "params.toml",
+            "--data",
+            "cases=cases.tsv",
+            "--holdout-after",
+            "56",
+            "--horizon",
+            "28 days",
+            "--particles",
+            "50",
+            "-o",
+            "pred_out",
+        ],
+    );
+    assert!(out.status.success(), "predict failed:\n{}", stderr(&out));
+    let fc_json = read_json(&dir.join("pred_out/forecast.json"));
+    assert!(fc_json.get("covariates").is_none(), "init-only forcing needs no covariates block: {fc_json}");
+
+    // Explicitly passing `--covariate start_pop=hold` is refused cleanly.
+    let extra = run(
+        dir,
+        &[
+            "predict",
+            "model.camdl",
+            "--params",
+            "params.toml",
+            "--data",
+            "cases=cases.tsv",
+            "--holdout-after",
+            "56",
+            "--horizon",
+            "28 days",
+            "--particles",
+            "50",
+            "--covariate",
+            "start_pop=hold",
+        ],
+    );
+    assert!(!extra.status.success(), "expected refusal for unnecessary --covariate");
+    assert!(
+        stderr(&extra).contains("start_pop") && stderr(&extra).contains("init {}"),
+        "expected init-only refusal:\n{}",
+        stderr(&extra)
+    );
+}

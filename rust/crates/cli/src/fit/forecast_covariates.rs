@@ -32,7 +32,7 @@
 //! ([`sim::compiled_model::HeldAfter`]), so the filtering before the origin is
 //! the same, bit for bit, as without the hold.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use sim::compiled_model::CompiledTimeFuncKind;
 use sim::resolved_expr::ResolvedExpr;
@@ -269,6 +269,10 @@ pub(crate) enum Unread {
     /// A step table (`method = constant`) whose next row after the origin is
     /// past the reach, so the forecast reads only the value at the origin.
     NoStepInReach { next: f64 },
+    /// A table forcing referenced only inside `init {}` (evaluated exclusively
+    /// at `t_start`), whose evaluation at `t_start` depends on no row after
+    /// the origin.
+    InitOnly,
 }
 
 /// One forcing of the model, as a forecast reads it.
@@ -295,13 +299,236 @@ pub(crate) enum ReadKind {
     NoStatement(Unread),
 }
 
+/// Where each declared forcing of `model` is referenced: inside `init {}`
+/// (evaluated exclusively at `t_start`) versus any post-init runtime site
+/// (transitions, noise, ODEs, interventions, observations, balance, forcing
+/// lags/definitions). References are chased transitively through `bindings`,
+/// `per_eval_bindings`, and `derived_compartments`.
+struct ForcingUsage {
+    read_in_init: HashSet<String>,
+    read_after_init: HashSet<String>,
+}
+
+impl ForcingUsage {
+    fn is_init_only(&self, name: &str) -> bool {
+        self.read_in_init.contains(name) && !self.read_after_init.contains(name)
+    }
+}
+
+fn collect_expr_forcings(
+    expr: &ir::expr::Expr,
+    model: &ir::Model,
+    out: &mut HashSet<String>,
+    visited: &mut HashSet<(&'static str, String)>,
+) {
+    use ir::expr::Expr;
+    match expr {
+        Expr::TimeFunc(w) => {
+            out.insert(w.time_func.name.clone());
+        }
+        Expr::ForcingBasis(w) => {
+            out.insert(w.forcing_basis.name.clone());
+        }
+        Expr::BindingRef(w) => {
+            if visited.insert(("binding", w.binding_ref.clone())) {
+                if let Some(b) = model.bindings.iter().find(|b| b.name == w.binding_ref) {
+                    collect_expr_forcings(&b.expr, model, out, visited);
+                }
+            }
+        }
+        Expr::PerEvalRef(w) => {
+            if visited.insert(("per_eval", w.per_eval_ref.clone())) {
+                if let Some(b) = model.per_eval_bindings.iter().find(|b| b.name == w.per_eval_ref) {
+                    collect_expr_forcings(&b.expr, model, out, visited);
+                }
+            }
+        }
+        Expr::Pop(w) => {
+            if visited.insert(("derived", w.pop.clone())) {
+                if let Some(dc) = model.derived_compartments.iter().find(|dc| dc.name == w.pop) {
+                    collect_expr_forcings(&dc.expr, model, out, visited);
+                }
+            }
+        }
+        Expr::PopSum(w) => {
+            for c in &w.pop_sum {
+                if visited.insert(("derived", c.clone())) {
+                    if let Some(dc) = model.derived_compartments.iter().find(|dc| dc.name == *c) {
+                        collect_expr_forcings(&dc.expr, model, out, visited);
+                    }
+                }
+            }
+        }
+        Expr::BinOp(w) => {
+            collect_expr_forcings(&w.bin_op.left, model, out, visited);
+            collect_expr_forcings(&w.bin_op.right, model, out, visited);
+        }
+        Expr::UnOp(w) => collect_expr_forcings(&w.un_op.arg, model, out, visited),
+        Expr::Cond(w) => {
+            collect_expr_forcings(&w.cond.pred, model, out, visited);
+            collect_expr_forcings(&w.cond.then, model, out, visited);
+            collect_expr_forcings(&w.cond.else_, model, out, visited);
+        }
+        Expr::TableLookup(w) => {
+            for idx in &w.table_lookup.indices {
+                collect_expr_forcings(idx, model, out, visited);
+            }
+        }
+        Expr::UncheckedDim(w) => collect_expr_forcings(&w.unchecked_dim.inner, model, out, visited),
+        Expr::Reduce(w) => {
+            for item in &w.reduce {
+                collect_expr_forcings(item, model, out, visited);
+            }
+        }
+        Expr::Const(_)
+        | Expr::Param(_)
+        | Expr::ConstRef(_)
+        | Expr::Time(_)
+        | Expr::Dt(_)
+        | Expr::Projected(_)
+        | Expr::UnitLiteral(_)
+        | Expr::ObsColumnRef(_)
+        | Expr::ObsFlowRef(_)
+        | Expr::ObsAnchor(_) => {}
+    }
+}
+
+fn forcing_usage(model: &ir::Model) -> ForcingUsage {
+    use ir::deriv::Differentiable;
+    use ir::intervention::{Action, InterventionSchedule, ScheduleEntry};
+    use ir::model::{InitCountLaw, InitSpec};
+    use ir::observation::{Likelihood, Projection};
+    use ir::transition::{DrawMethod, NoiseProcess, VarianceAllocation};
+
+    let mut read_in_init = HashSet::new();
+    let mut init_visited = HashSet::new();
+    for spec in model.initial_conditions.0.values() {
+        match spec {
+            InitSpec::Deterministic(e) => {
+                collect_expr_forcings(e, model, &mut read_in_init, &mut init_visited);
+            }
+            InitSpec::Count(law) => {
+                for (_, d) in law.diffables() {
+                    collect_expr_forcings(&d.expr, model, &mut read_in_init, &mut init_visited);
+                }
+                if let InitCountLaw::Binomial(b) = law {
+                    collect_expr_forcings(&b.n, model, &mut read_in_init, &mut init_visited);
+                }
+            }
+            InitSpec::Real(law) => {
+                for (_, d) in law.diffables() {
+                    collect_expr_forcings(&d.expr, model, &mut read_in_init, &mut init_visited);
+                }
+            }
+        }
+    }
+
+    let mut read_after_init = HashSet::new();
+    let mut dyn_visited = HashSet::new();
+    let mut walk = |e: &ir::expr::Expr| {
+        collect_expr_forcings(e, model, &mut read_after_init, &mut dyn_visited);
+    };
+
+    for tr in &model.transitions {
+        walk(&tr.rate);
+        if let DrawMethod::Overdispersed { sigma_sq, .. } = &tr.draw_method {
+            walk(sigma_sq);
+        }
+        if let Some(lin) = &tr.lineage {
+            for (_, w) in &lin.parent_pool_weights {
+                walk(w);
+            }
+        }
+    }
+    for np in &model.noise_processes {
+        walk(np.sigma_sq());
+        if let NoiseProcess::JointGamma {
+            allocation: VarianceAllocation::Components { components },
+            ..
+        } = np
+        {
+            for c in components {
+                walk(&c.fraction);
+            }
+        }
+    }
+    for eq in &model.ode_equations {
+        walk(&eq.derivative);
+    }
+    for iv in &model.interventions {
+        if let Some(sched) = iv.fire.schedule() {
+            match sched {
+                InterventionSchedule::AtTimesExpr(es) => {
+                    for e in es {
+                        walk(e);
+                    }
+                }
+                InterventionSchedule::AtUnbound(es) => {
+                    for entry in es {
+                        if let ScheduleEntry::Time(e) = entry {
+                            walk(e);
+                        }
+                    }
+                }
+                InterventionSchedule::AtTimes(_) | InterventionSchedule::Recurring(_) => {}
+            }
+        }
+        for action in &iv.actions {
+            match action {
+                Action::FractionTransfer(a) => walk(&a.fraction),
+                Action::AbsoluteTransfer(a) => walk(&a.count),
+                Action::GroupedTransfer(a) => walk(a.amount_expr()),
+                Action::Set(a) => walk(&a.value),
+                Action::Add(a) => walk(&a.count),
+            }
+        }
+    }
+    for obs in &model.observations {
+        match &obs.projection {
+            Projection::DerivedExpr(e) => walk(e),
+            Projection::FlowBindings { projected: Some(e), .. } => walk(e),
+            Projection::CumulativeFlow(_)
+            | Projection::CumulativeFlowSum(_)
+            | Projection::FlowRatio { .. }
+            | Projection::FlowBindings { projected: None, .. }
+            | Projection::CurrentPop(_)
+            | Projection::CurrentPopSum(_) => {}
+        }
+        for (_, d) in obs.likelihood.diffables() {
+            walk(&d.expr);
+        }
+        match &obs.likelihood {
+            Likelihood::Binomial(b) => walk(&b.n),
+            Likelihood::BetaBinomial(bb) => walk(&bb.n),
+            Likelihood::NegBinomial(_)
+            | Likelihood::Poisson(_)
+            | Likelihood::Normal(_)
+            | Likelihood::Beta(_)
+            | Likelihood::Bernoulli(_)
+            | Likelihood::ZeroInflatedNegBinomial(_) => {}
+        }
+    }
+    if let Some(bal) = &model.balance {
+        walk(&bal.expr);
+    }
+    for tf in &model.time_functions {
+        if let Some(lag) = &tf.lag {
+            walk(lag);
+        }
+    }
+
+    ForcingUsage { read_in_init, read_after_init }
+}
+
 /// Each forcing of `compiled` (whose declarations are `model`'s), as the
 /// phases of a forecast over `span` read it. Each phase over model times
 /// `[a, b]` reads the table's arguments `[a − ℓ_max, b − ℓ_min]`, and
 /// [`rows_read`] gives the rows the values there depend on. Each phase judges
 /// a parameter lag at its range over the draws the forecast runs,
-/// `draw_lags` ([`draw_lags`]), the values its computations used. Every
-/// declared forcing is classified, whether or not a rate reads it.
+/// `draw_lags` ([`draw_lags`]), the values its computations used. A forcing
+/// referenced only inside `init {}` is evaluated exclusively at `t_start`, so
+/// it is judged over `[t_start − ℓ_max, t_start − ℓ_min]` rather than after
+/// the forecast origin.
 pub(crate) fn classify(
     model: &ir::Model,
     compiled: &sim::CompiledModel,
@@ -309,15 +536,18 @@ pub(crate) fn classify(
     draw_lags: &BTreeMap<String, (f64, f64)>,
 ) -> Vec<Reading> {
     let ForecastSpan { t_start, extent, origin, reach_end } = span;
+    let usage = forcing_usage(model);
     model
         .time_functions
         .iter()
         .filter_map(|decl| {
             let idx = *compiled.time_func_index.get(decl.name.as_str())?;
             let tf = &compiled.time_func_cache[idx];
+            let init_only = usage.is_init_only(&decl.name);
             let lag = LagBound::of(tf, &decl.name, Some(draw_lags));
-            // The last table argument the run reads, up to the reach's end.
-            let reach_arg = lag.last_argument(reach_end);
+            // The last table argument the run reads, up to the reach's end
+            // (or at `t_start` alone when the forcing is only read in `init`).
+            let reach_arg = if init_only { lag.last_argument(t_start) } else { lag.last_argument(reach_end) };
             // The breakpoints a note names are those within the reach in
             // model time, which for a parameter lag is judged with none.
             let note_arg = if lag.is_parameter() { reach_end } else { reach_arg };
@@ -331,7 +561,11 @@ pub(crate) fn classify(
                 }
                 CompiledTimeFuncKind::BSpline(_) => ReadKind::NoStatement(Unread::Window),
                 CompiledTimeFuncKind::Piecewise { breakpoints, .. } => ReadKind::NoStatement(Unread::Piecewise {
-                    in_reach: breakpoints.iter().copied().filter(|&b| after_origin(b) && b <= note_arg + TIME_TIE_EPS).collect(),
+                    in_reach: if init_only {
+                        Vec::new()
+                    } else {
+                        breakpoints.iter().copied().filter(|&b| after_origin(b) && b <= note_arg + TIME_TIE_EPS).collect()
+                    },
                     last: breakpoints.last().copied(),
                 }),
                 CompiledTimeFuncKind::Interpolated { times, values } => {
@@ -346,9 +580,10 @@ pub(crate) fn classify(
             // origin when the values some phase takes depend on one. A table
             // with no row after the origin that the simulation reads after it
             // is read past its end. Otherwise the reason no statement is
-            // needed is the first that applies: the table has no row after
-            // the origin; the last argument read is at or before the origin;
-            // or, for a step table, its next row is past the last argument.
+            // needed is the first that applies: read only in `init {}`; the
+            // table has no row after the origin; the last argument read is at
+            // or before the origin; or, for a step table, its next row is past
+            // the last argument.
             let kind = match kind {
                 ReadKind::Table(t) => {
                     let times = table_times(&tf.kind);
@@ -356,16 +591,25 @@ pub(crate) fn classify(
                     let after = |window: ArgumentWindow| -> Vec<f64> {
                         rows_read(t.method, times, window).into_iter().filter(|&x| after_origin(x)).collect()
                     };
-                    let after_origin_by_phase = AfterOrigin(
-                        [
-                            (Phase::Fit, after(ArgumentWindow { lo: t_start - max, hi: extent - min })),
-                            (Phase::Conditioning, after(ArgumentWindow { lo: t_start - max, hi: origin - min })),
-                            (Phase::Forward, after(ArgumentWindow { lo: origin - max, hi: reach_arg })),
-                        ]
-                        .into_iter()
-                        .filter(|(_, rows)| !rows.is_empty())
-                        .collect(),
-                    );
+                    let after_origin_by_phase = if init_only {
+                        AfterOrigin(
+                            [(Phase::Fit, after(ArgumentWindow { lo: t_start - max, hi: t_start - min }))]
+                                .into_iter()
+                                .filter(|(_, rows)| !rows.is_empty())
+                                .collect(),
+                        )
+                    } else {
+                        AfterOrigin(
+                            [
+                                (Phase::Fit, after(ArgumentWindow { lo: t_start - max, hi: extent - min })),
+                                (Phase::Conditioning, after(ArgumentWindow { lo: t_start - max, hi: origin - min })),
+                                (Phase::Forward, after(ArgumentWindow { lo: origin - max, hi: reach_arg })),
+                            ]
+                            .into_iter()
+                            .filter(|(_, rows)| !rows.is_empty())
+                            .collect(),
+                        )
+                    };
                     let read = |rows: AfterOrigin| TableRead {
                         lag,
                         source: decl.data_source.as_ref().map(|d| d.path.clone()),
@@ -377,6 +621,7 @@ pub(crate) fn classify(
                     match times.iter().copied().find(|&x| after_origin(x)) {
                         _ if !after_origin_by_phase.is_empty() => ReadKind::Table(read(after_origin_by_phase)),
                         None if after_origin(reach_arg) => ReadKind::Extrapolated(read(AfterOrigin::default())),
+                        _ if init_only => ReadKind::NoStatement(Unread::InitOnly),
                         None => ReadKind::NoStatement(Unread::TableEndsByOrigin { end: t.end }),
                         Some(_) if !after_origin(reach_arg) => ReadKind::NoStatement(Unread::WithinLag { lag }),
                         Some(next) => ReadKind::NoStatement(Unread::NoStepInReach { next }),
@@ -478,6 +723,7 @@ pub(crate) fn fit_dependence(
     t_start: f64,
 ) -> Vec<PreCutDependence> {
     let after = |t: f64| t > cut + TIME_TIE_EPS;
+    let usage = forcing_usage(model);
     model
         .time_functions
         .iter()
@@ -493,7 +739,8 @@ pub(crate) fn fit_dependence(
                 return None;
             }
             let (min, max) = LagBound::of(tf, &decl.name, None).range();
-            let window = ArgumentWindow { lo: t_start - max, hi: cut - min };
+            let hi = if usage.is_init_only(&decl.name) { t_start - min } else { cut - min };
+            let window = ArgumentWindow { lo: t_start - max, hi };
             let n = rows_read(method, times, window).into_iter().filter(|&x| after(x)).count();
             (n > 0).then(|| PreCutDependence { forcing: decl.name.clone(), method, rows_after_cut: n })
         })
@@ -1048,6 +1295,9 @@ fn describe_unread(why: &Unread, ctx: &ReachContext) -> String {
              past the reach, so the forecast reads only its value at the origin",
             ctx.at(*next)
         ),
+        Unread::InitOnly => {
+            "it is read only in `init {}` (at the start of the run), never after the forecast origin".to_string()
+        }
     }
 }
 
@@ -1706,5 +1956,85 @@ mod tests {
         let held = |n: &str| compiled.time_func_cache[compiled.time_func_index[n]].held;
         assert_eq!(held("pop"), Some(sim::compiled_model::HeldAfter { from: 40.0, value: 3.0 }));
         assert_eq!(held("births"), None);
+    }
+
+    /// A single-row table forcing referenced only inside `init {}` (directly
+    /// or through a `let` binding) is evaluated exclusively at `t_start`, so
+    /// it needs no `--covariate` statement; passing `--covariate f=hold` is
+    /// refused with a message naming `init {}`. A forcing referenced in both
+    /// `init {}` and a transition rate still requires `--covariate`, and a
+    /// cubic-spline forcing read only in `init {}` whose knots extend past the
+    /// origin still requires `--covariate`.
+    #[test]
+    fn init_only_table_forcing_needs_no_covariate_unless_spline_depends_on_future() {
+        let single_row = |method| {
+            TimeFuncKind::Interpolated(Interpolated::knots(
+                vec![Expr::const_(0.0)],
+                vec![Expr::const_(1000.0)],
+                method,
+            ))
+        };
+        let tf_ref = |name: &str| {
+            Expr::TimeFunc(ir::expr::TimeFuncWrap {
+                time_func: ir::expr::TimeFuncRef { name: name.into() },
+            })
+        };
+
+        // 1. Direct init-only single-row constant forcing and transitive `let`
+        //    init-only linear forcing both classify as `Unread::InitOnly`.
+        let (mut m, _) = model(vec![
+            forcing("start_pre", single_row(InterpMethod::Constant), None),
+            forcing("start_sch", single_row(InterpMethod::Linear), None),
+            forcing("shared_pop", single_row(InterpMethod::Constant), None),
+            forcing("spline_init", table(InterpMethod::Spline), None),
+        ]);
+        m.bindings.push(ir::model::Binding {
+            name: "sch0".into(),
+            expr: tf_ref("start_sch"),
+        });
+        m.initial_conditions.0.insert(
+            "S".into(),
+            ir::model::InitSpec::Deterministic(Expr::bin_op(
+                ir::expr::BinOp::Add,
+                tf_ref("start_pre"),
+                Expr::BindingRef(ir::expr::BindingRefWrap { binding_ref: "sch0".into() }),
+            )),
+        );
+        m.initial_conditions.0.insert(
+            "R".into(),
+            ir::model::InitSpec::Deterministic(Expr::bin_op(
+                ir::expr::BinOp::Add,
+                tf_ref("shared_pop"),
+                tf_ref("spline_init"),
+            )),
+        );
+        // `shared_pop` is also referenced in a transition rate -> NOT init-only.
+        m.transitions[0].rate = Expr::bin_op(
+            ir::expr::BinOp::Mul,
+            m.transitions[0].rate.clone(),
+            tf_ref("shared_pop"),
+        );
+
+        let compiled = sim::CompiledModel::new(m.clone()).unwrap();
+        let span = ForecastSpan { t_start: 0.0, extent: 40.0, origin: 40.0, reach_end: 80.0 };
+        let r = classify(&m, &compiled, span, &BTreeMap::new());
+
+        assert_eq!(kind_of(&r, "start_pre"), &ReadKind::NoStatement(Unread::InitOnly));
+        assert_eq!(kind_of(&r, "start_sch"), &ReadKind::NoStatement(Unread::InitOnly));
+        assert!(matches!(kind_of(&r, "shared_pop"), ReadKind::Extrapolated(_)), "{:?}", kind_of(&r, "shared_pop"));
+        assert!(matches!(kind_of(&r, "spline_init"), ReadKind::Table(_)), "{:?}", kind_of(&r, "spline_init"));
+
+        let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
+        let c = ctx(&cal, 40.0, 40.0);
+        let ok = Covariates::resolve(&r, &[spec("shared_pop=hold"), spec("spline_init=realised")], &c).unwrap();
+        assert_eq!(ok.key().len(), 2);
+
+        let err = Covariates::resolve(
+            &r,
+            &[spec("start_pre=hold"), spec("shared_pop=hold"), spec("spline_init=realised")],
+            &c,
+        )
+        .unwrap_err();
+        assert!(err.contains("init {}") && err.contains("start_pre"), "{err}");
     }
 }

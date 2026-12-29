@@ -483,9 +483,11 @@ its table at `t − lag`, so it needs a statement only once the reach exceeds th
 lag; a lag that is a parameter is judged at its smallest value over the draws
 the forecast runs. A spline table needs one whenever it has a row after the
 origin. An indexed forcing is stated per level by its underscore-joined name
-(`--covariate pop_p0=hold`), as `--sweep` names an indexed parameter. Periodic
-forcings, `piecewise` forcings and `bspline`s need none, and a statement for one
-is refused; a forecast whose reach passes a `piecewise` breakpoint says so in a
+(`--covariate pop_p0=hold`), as `--sweep` names an indexed parameter. A table
+forcing referenced only inside `init {}` (evaluated exclusively at `t_start`,
+whose value at `t_start` depends on no row after the origin), periodic forcings,
+`piecewise` forcings and `bspline`s need none, and a statement for one is
+refused; a forecast whose reach passes a `piecewise` breakpoint says so in a
 note. The statements are part of the prediction's identity, so the three
 forecasts above are three predictions. The rules are in the run spec, §2.2.2,
 "Forcings read after the origin".

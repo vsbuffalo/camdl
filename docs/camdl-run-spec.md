@@ -1199,7 +1199,8 @@ whose reach also reads past its last row is stated `prospective` or `realised`
 as any other: the statement covers its rows, and the span of arguments past the
 last row is recorded beside it in `forecast.json` (`extrapolated`, below) and in
 the run's note. A periodic, sinusoidal, Fourier or piecewise forcing needs no
-statement.
+statement, nor does a table forcing referenced only inside `init {}` whose
+evaluation at `t_start` depends on no row after the origin.
 
 `--covariate` is refused outside a forecast, for a forcing the model does not
 declare, for a forcing named twice, and for a forcing that needs no statement,
