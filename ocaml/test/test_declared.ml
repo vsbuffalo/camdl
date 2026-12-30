@@ -112,6 +112,9 @@ let test_refusals () =
   refused "a schema version this code does not write" (fun () ->
       of_json
         (replace [ "schema_version" ] (fun _ -> `Int (schema_version + 1)) (minimal_json ())));
+  refused "v2 constructs mislabeled as schema_version 1" (fun () ->
+      of_json
+        (replace [ "schema_version" ] (fun _ -> `Int 1) (to_json Declared_fixture.model)));
   refused "an unknown expression variant" (fun () ->
       expr_tree_of_json (`Assoc [ ("paren", `Assoc [ ("arg", `Null) ]) ]));
   refused "a variant with two tags" (fun () ->

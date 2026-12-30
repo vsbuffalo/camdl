@@ -17,7 +17,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use declared::{DeclaredModel, SCHEMA_VERSION};
+use declared::{DeclaredModel, SCHEMA_VERSION_V1, SUPPORTED_SCHEMA_VERSIONS};
 use serde_json::Value;
 
 fn repo_root() -> PathBuf {
@@ -100,7 +100,16 @@ fn every_golden_section_reads_through_this_crate() {
 
         let model: DeclaredModel = serde_json::from_value(section.clone())
             .unwrap_or_else(|e| panic!("{name}: the declared section does not deserialize: {e}"));
-        assert_eq!(model.schema_version.get(), SCHEMA_VERSION, "{name}: schema_version");
+        assert!(
+            SUPPORTED_SCHEMA_VERSIONS.contains(&model.schema_version.get()),
+            "{name}: unsupported schema_version {}",
+            model.schema_version.get()
+        );
+        assert_eq!(
+            model.schema_version.get(),
+            model.required_schema_version(),
+            "{name}: schema_version must match minimum required version"
+        );
         let back = serde_json::to_value(&model).expect("serialize");
         assert_eq!(&back, section, "{name}: the section does not round-trip through the typed model");
 
@@ -183,6 +192,6 @@ fn a_section_reads_from_an_envelope_of_another_ir_version() {
     env["model"] = Value::String("not a model this build could read".into());
     let section = env.get("declared").expect("declared section").clone();
     let model: DeclaredModel = serde_json::from_value(section).expect("reads through the declared crate alone");
-    assert_eq!(model.schema_version.get(), SCHEMA_VERSION);
+    assert_eq!(model.schema_version.get(), SCHEMA_VERSION_V1);
     assert!(!model.compartments.is_empty());
 }

@@ -66,7 +66,7 @@ fn small_model() -> DeclaredModel {
         origin: Some("2024-01-01".into()),
         dimensions: vec![DimensionDecl { source_text: None,
             name: "age".into(),
-            source: DimSource::Read { path: "ages.tsv".into(), column: "age".into() },
+            source: DimSource::Read { path: "ages.tsv".into(), column: "age".into(), order_by: None },
             levels: vec!["child".into(), "adult".into()],
         }],
         compartments: vec![

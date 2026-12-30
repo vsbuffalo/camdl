@@ -92,12 +92,25 @@ let every_expression_node =
      @ List.map (fun u -> TUnit (7.0, u)) units
      @ List.map (fun r -> TIdent r) all_name_kinds)
 
-(* Every guard form and every relational operator. *)
+(* Every guard form and every relational operator, including a v2 structured
+   GCmp with nested level-table lookup, named axis, and NameRef dependencies. *)
 let every_guard =
   let table op operand =
     GTable
       { gt_table = "adjacent"; gt_indices = [ "p"; "q" ]; gt_op = op;
         gt_operand = operand }
+  in
+  let nested_cmp =
+    GCmp
+      { gc_lhs =
+          TIndex
+            ( nr KTable "band",
+              [ INamed
+                  ( "src",
+                    TIndex
+                      (nr KTable "mixing", [ IPositional (id KIndexVar "p") ]) ) ] );
+        gc_op = REq;
+        gc_rhs = id KLevel "child" }
   in
   GOr
     ( GAnd (GEq ("a", "child"), GNeq ("p", "q")),
@@ -105,7 +118,9 @@ let every_guard =
         ( GAnd (table RLt (GoNum 1.0), table RLe (GoName "threshold")),
           GAnd
             ( GAnd (table RGt (GoNum 0.0), table RGe (GoNum 0.5)),
-              GAnd (table REq (GoNum 1.0), table RNe (GoNum 2.0)) ) ) )
+              GAnd
+                ( GAnd (table REq (GoNum 1.0), table RNe (GoNum 2.0)),
+                  nested_cmp ) ) ) )
 
 let every_binding =
   [ BIn ("a", "age"); BConsecutive ("a", "a_next", "age"); BCompartments "c" ]
@@ -162,8 +177,14 @@ let model : declared_model =
     dm_dimensions =
       [ { dd_text = written; dd_name = "age"; dd_source = DsInline; dd_levels = [ "child"; "adult" ] };
         { dd_text = written; dd_name = "patch";
-          dd_source = DsRead { ds_path = "data/patches.tsv"; ds_column = "name" };
-          dd_levels = [ "north"; "south_west" ] } ];
+          dd_source = DsRead { ds_path = "data/patches.tsv"; ds_column = "name"; ds_order_by = None };
+          dd_levels = [ "north"; "south_west" ] };
+        { dd_text = written; dd_name = "cohort";
+          dd_source =
+            DsRead
+              { ds_path = "data/cohorts.tsv"; ds_column = "cohort";
+                ds_order_by = Some "ordinal" };
+          dd_levels = [ "k00"; "k01" ] } ];
     dm_compartments =
       [ { cd_text = written; cd_name = "S"; cd_kind = CkInteger; cd_dims = [ "age" ];
           cd_expands_to = Some [ "S_child"; "S_adult" ]; cd_expr = None };
@@ -190,7 +211,7 @@ let model : declared_model =
           tb_axes =
             [ { ta_label = "src"; ta_dim = "age" };
               { ta_label = "dst"; ta_dim = "age" } ];
-          tb_kind = Ir.Rate;
+          tb_kind = TkValue Ir.Rate;
           tb_unit = Some UPerDay;
           tb_cell = Ir.CellOne;
           tb_value =
@@ -199,11 +220,19 @@ let model : declared_model =
                  ("read", [ arg "" (TStr "data/contact.tsv") ])) };
         { tb_text = written; tb_name = "campaigns";
           tb_axes = [ { ta_label = "patch"; ta_dim = "patch" } ];
-          tb_kind = Ir.Instant;
+          tb_kind = TkValue Ir.Instant;
           tb_unit = None;
           tb_cell = Ir.CellMany;
           tb_value =
-            ex (TList [ TList [ num 1.0; num 2.0 ]; TList [ num 3.0 ] ]) } ];
+            ex (TList [ TList [ num 1.0; num 2.0 ]; TList [ num 3.0 ] ]) };
+        { tb_text = written; tb_name = "mixing";
+          tb_axes = [ { ta_label = "patch"; ta_dim = "patch" } ];
+          tb_kind = TkLevel "age";
+          tb_unit = None;
+          tb_cell = Ir.CellOne;
+          tb_value =
+            ex ~reads:[ nr KLevel "child"; nr KLevel "adult" ]
+              (TList [ id KLevel "child"; id KLevel "adult" ]) } ];
     dm_time_inputs =
       [ { ti_text = written; ti_name = "pop"; ti_indices = [ BIn ("p", "patch") ];
           ti_kind = "interpolated"; ti_unit = UCount;
@@ -343,6 +372,10 @@ let model : declared_model =
           iv_schedule =
             ShRecurring
               { sh_every = const 7.0; sh_from = None; sh_to = Some (const 70.0) };
+          iv_guard = None };
+        { iv_text = written; iv_name = "promote"; iv_indices = [];
+          iv_actions = [ AcAdvance { av_dim = "cohort" } ];
+          iv_schedule = ShAtTimes [ const 30.0 ];
           iv_guard = None } ];
     dm_reactive_interventions =
       [ { rc_text = written; rc_name = "response"; rc_indices = [ BIn ("p", "patch") ];
@@ -397,9 +430,10 @@ let model : declared_model =
                     { tr_run = "sia"; tr_namespace = NsObservations;
                       tr_member = "cases" })) } ] }
 
-(* A second, minimal document: every optional absent and every list empty. *)
+(* A second, minimal document: every optional absent and every list empty.
+   Uses no v2 constructs, so its minimum declared schema version is 1. *)
 let minimal : declared_model =
-  { dm_schema_version = schema_version;
+  { dm_schema_version = schema_version_v1;
     dm_compile_inputs = { ci_set_values = []; ci_files = [] };
     dm_time_unit = None; dm_description = None; dm_origin = None;
     dm_dimensions = []; dm_compartments = []; dm_stratify = [];

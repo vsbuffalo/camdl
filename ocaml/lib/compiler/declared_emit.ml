@@ -146,44 +146,6 @@ let rel_op : Ast.relop -> D.rel_op = function
   | RLt -> D.RLt | RLe -> D.RLe | RGt -> D.RGt | RGe -> D.RGe
   | REq -> D.REq | RNe -> D.RNe
 
-let rec render_guard_expr = function
-  | EIdent (s, _) -> s
-  | EIndex (base, items, _) ->
-    let fmt_item = function
-      | IPosn e | IStage e -> render_guard_expr e
-      | INamed (lbl, e) -> Printf.sprintf "%s = %s" lbl (render_guard_expr e)
-    in
-    Printf.sprintf "%s[%s]" base (String.concat ", " (List.map fmt_item items))
-  | _ -> "?"
-
-let rec guard : Ast.guard -> D.guard = function
-  | GEq (a, b)  -> D.GEq (a, b)
-  | GNeq (a, b) -> D.GNeq (a, b)
-  | GTab (t, idx, op, operand) ->
-    D.GTable { gt_table = t; gt_indices = idx; gt_op = rel_op op;
-               gt_operand = (match operand with
-                 | GoNum f  -> D.GoNum f
-                 | GoName n -> D.GoName n
-                 | GoExpr e -> D.GoName (render_guard_expr e)) }
-  | GCmp (lhs, op, operand) ->
-    let gt_table, gt_indices =
-      match lhs with
-      | EIndex (t, items, _) ->
-        let fmt_item = function
-          | IPosn e | IStage e -> render_guard_expr e
-          | INamed (lbl, e) -> Printf.sprintf "%s = %s" lbl (render_guard_expr e)
-        in
-        (t, List.map fmt_item items)
-      | other -> (render_guard_expr other, [])
-    in
-    D.GTable { gt_table; gt_indices; gt_op = rel_op op;
-               gt_operand = (match operand with
-                 | GoNum f  -> D.GoNum f
-                 | GoName n -> D.GoName n
-                 | GoExpr e -> D.GoName (render_guard_expr e)) }
-  | GAnd (a, b) -> D.GAnd (guard a, guard b)
-  | GOr (a, b)  -> D.GOr (guard a, guard b)
-
 let index_binding : Ast.index_binding -> D.index_binding = function
   | IBind (v, d)        -> BIn (v, d)
   | IConsec (v, v2, d)  -> BConsecutive (v, v2, d)
@@ -312,8 +274,9 @@ let rec tree env pos (e : expr) : D.expr_tree =
   | EBinOp (op, a, b) -> TBinOp (bin_op op, tree env pos a, tree env pos b)
   | EUnOp (op, a) -> TUnOp (un_op op, tree env pos a)
   | ESum (v, d, g, body, _) ->
-    TSum { ts_var = v; ts_dim = d; ts_guard = Option.map guard g;
-           ts_body = tree env { pos with binders = v :: pos.binders } body }
+    let inner_pos = { pos with binders = v :: pos.binders } in
+    TSum { ts_var = v; ts_dim = d; ts_guard = Option.map (guard env inner_pos) g;
+           ts_body = tree env inner_pos body }
   | ESumStages (v, c, body, _) ->
     TSum { ts_var = v; ts_dim = Printf.sprintf "stages(%s)" c; ts_guard = None;
            ts_body = tree env { pos with binders = v :: pos.binders } body }
@@ -351,11 +314,43 @@ and index_tree env pos (e : expr) : D.expr_tree =
     TIdent { nr_name = s; nr_kind = noted env s loc (kind_of_index env pos s) }
   | _ -> tree env pos e
 
+and guard_operand_tree env pos : Ast.guard_operand -> D.expr_tree = function
+  | GoNum f  -> D.TConst f
+  | GoName n ->
+    D.TIdent { nr_name = n; nr_kind = noted env n dummy_loc (kind_of_index env pos n) }
+  | GoExpr e -> index_tree env pos e
+
+and guard env pos : Ast.guard -> D.guard = function
+  | GEq (a, b)  -> D.GEq (a, b)
+  | GNeq (a, b) -> D.GNeq (a, b)
+  | GTab (t, idx, op, GoNum f) ->
+    D.GTable { gt_table = t; gt_indices = idx; gt_op = rel_op op;
+               gt_operand = D.GoNum f }
+  | GTab (t, idx, op, GoName n) ->
+    D.GTable { gt_table = t; gt_indices = idx; gt_op = rel_op op;
+               gt_operand = D.GoName n }
+  | GTab (t, idx, op, GoExpr rhs) ->
+    let lhs =
+      D.TIndex
+        ( { nr_name = t; nr_kind = kind_of_head env pos t },
+          List.map
+            (fun s ->
+              D.IPositional (D.TIdent { nr_name = s; nr_kind = kind_of_index env pos s }))
+            idx )
+    in
+    D.GCmp { gc_lhs = lhs; gc_op = rel_op op; gc_rhs = index_tree env pos rhs }
+  | GCmp (lhs, op, operand) ->
+    D.GCmp { gc_lhs = index_tree env pos lhs; gc_op = rel_op op;
+             gc_rhs = guard_operand_tree env pos operand }
+  | GAnd (a, b) -> D.GAnd (guard env pos a, guard env pos b)
+  | GOr (a, b)  -> D.GOr (guard env pos a, guard env pos b)
+
 let args env pos (kvs : (string * expr) list) : D.arg list =
   List.map (fun (k, v) -> { D.a_name = k; a_value = tree env pos v }) kvs
 
 (* Every name reference in a tree, in first-occurrence order, without
-   repeats. *)
+   repeats. Walks structured [GCmp] guards inside [TSum] so [reads] stays
+   exact for generalized guarded reductions. *)
 let reads_of (t : D.expr_tree) : D.name_ref list =
   let seen = Hashtbl.create 8 in
   let out = ref [] in
@@ -365,13 +360,19 @@ let reads_of (t : D.expr_tree) : D.name_ref list =
       out := r :: !out
     end
   in
-  let rec go : D.expr_tree -> unit = function
+  let rec go_guard : D.guard -> unit = function
+    | D.GEq _ | D.GNeq _ | D.GTable _ -> ()
+    | D.GCmp { gc_lhs; gc_rhs; _ } -> go gc_lhs; go gc_rhs
+    | D.GAnd (a, b) | D.GOr (a, b) -> go_guard a; go_guard b
+  and go : D.expr_tree -> unit = function
     | TConst _ | TUnit _ | TStr _ | TObsAccess _ | TRunMember _ -> ()
     | TIdent r -> add r
     | TIndex (r, items) -> add r; List.iter item items
     | TBinOp (_, a, b) | TRange (a, b) -> go a; go b
     | TUnOp (_, a) -> go a
-    | TSum { ts_body; _ } -> go ts_body
+    | TSum { ts_guard; ts_body; _ } ->
+      Option.iter go_guard ts_guard;
+      go ts_body
     | TCond (p, a, b) -> go p; go a; go b
     | TCall (_, xs) -> List.iter (fun (a : D.arg) -> go a.a_value) xs
     | TList xs -> List.iter go xs
@@ -380,6 +381,18 @@ let reads_of (t : D.expr_tree) : D.name_ref list =
   in
   go t;
   List.rev !out
+
+let rec level_value_tree env pos (e : expr) : D.expr_tree =
+  match e with
+  | EList xs -> D.TList (List.map (level_value_tree env pos) xs)
+  | EIdent (s, loc) when loc <> dummy_loc ->
+    D.TIdent { nr_name = s; nr_kind = noted env s loc (kind_of_index env pos s) }
+  | other -> tree env pos other
+
+let level_dexpr env pos (e : expr) : D.declared_expr =
+  let t = level_value_tree env pos e in
+  { de_tree = t; de_katex = Latex.tex e;
+    de_katex_loss = Latex.tex_loss e; de_reads = reads_of t }
 
 let dexpr env pos (e : expr) : D.declared_expr =
   let t = tree env pos e in
@@ -410,7 +423,12 @@ let dimension env (de : dimensions_entry) : D.dimension_decl =
           | Some (_, v, _) -> v
           | None -> (match kwargs with (_, v, _) :: _ -> v | [] -> "")
         in
-        DsRead { ds_path = path; ds_column = col });
+        let order_by =
+          match List.find_opt (fun (k, _, _) -> k = "order_by") kwargs with
+          | Some (_, v, _) -> Some v
+          | None -> None
+        in
+        DsRead { ds_path = path; ds_column = col; ds_order_by = order_by });
     dd_levels = Expander.dim_levels_or_empty env.ctx de.dename;
     dd_text = text env de.despan }
 
@@ -467,13 +485,18 @@ let definition env (lb : let_binding) : D.definition_decl =
     df_text = text env lb.lspan }
 
 let table env (t : Ast.table_decl) : D.table_decl =
+  let tb_kind, tb_value =
+    match t.tlevel_dim with
+    | Some dim -> (D.TkLevel dim, level_dexpr env top t.tvalue)
+    | None -> (D.TkValue (param_kind t.tkind), dexpr env top t.tvalue)
+  in
   { tb_name = t.tname;
     tb_axes = List.map (fun (a : Ast.table_axis_decl) ->
       { D.ta_label = a.ta_label; ta_dim = a.ta_dim }) t.taxes;
-    tb_kind = param_kind t.tkind;
+    tb_kind;
     tb_unit = Option.map unit_lit t.tunit;
     tb_cell = (match t.tcell with TCellOne -> Ir.CellOne | TCellList -> Ir.CellMany);
-    tb_value = dexpr env top t.tvalue;
+    tb_value;
     tb_text = text env t.tspan }
 
 (* A forcing argument that is a single bare word naming nothing declared is a
@@ -511,7 +534,7 @@ let transition env (t : Ast.transition_decl) : D.transition_decl =
     tn_dynamics = (match t.trdyn with
       | Rate e -> DynRate (dexpr env pos e)
       | Via (law, kvs) -> DynVia (law, args env pos kvs));
-    tn_guard = Option.map guard t.trguard;
+    tn_guard = Option.map (guard env pos) t.trguard;
     tn_lineage = t.trlineage;
     tn_expands_to =
       Some (Expander.expanded_transitions env.ctx ~declared:t.trname);
@@ -596,7 +619,7 @@ let action env pos : action_decl -> D.action = function
     AcAdd { aa_compartment = c; aa_indices = items env pos idx;
             aa_count = dexpr env pos e }
   | AAdvance (dim, _) ->
-    AcTransfer (args env pos [ ("advance", EIdent (dim, dummy_loc)) ])
+    AcAdvance { av_dim = dim }
 
 let intervention env (iv : Ast.intervention_decl) : D.intervention_decl =
   let pos = with_binders top iv.ivindices in
@@ -612,7 +635,7 @@ let intervention env (iv : Ast.intervention_decl) : D.intervention_decl =
       | SEveryAtDay { every; at_day } ->
         ShEveryAtDay { sh_period = dexpr env pos (Time_pos.expr every);
                        sh_at_day = dexpr env pos (Time_pos.expr at_day) });
-    iv_guard = Option.map guard iv.ivguard;
+    iv_guard = Option.map (guard env pos) iv.ivguard;
     iv_text = text env iv.ivspan }
 
 let rec trigger env pos : trig_pred -> D.trigger_pred = function
@@ -639,7 +662,7 @@ let reactive env (r : Ast.reactive_decl) : D.reactive_decl =
     rc_once = Option.map (once env pos) r.rxonce;
     rc_cooldown = Option.map (fun p -> dexpr env pos (Time_pos.expr p)) r.rxcooldown;
     rc_action = action env pos r.rxaction;
-    rc_guard = Option.map guard r.rxguard;
+    rc_guard = Option.map (guard env pos) r.rxguard;
     rc_text = text env r.rxspan }
 
 let scenario env (s : Ast.scenario_decl) : D.scenario_decl =
@@ -767,7 +790,7 @@ let build_detail ~(source : Source_cache.t) (ctx : Expander.context)
     env.site := (if name = "" then what else Printf.sprintf "%s '%s'" what name);
     f env x in
   let section : D.declared_model = {
-    dm_schema_version = D.schema_version;
+    dm_schema_version = D.schema_version_v1;
     dm_compile_inputs = { ci_set_values = []; ci_files = files ctx };
     dm_time_unit = first (function DTimeUnit (u, _) -> Some (unit_lit u) | _ -> None);
     dm_description = first (function DDescription (s, _) -> Some s | _ -> None);
@@ -896,6 +919,7 @@ let build_detail ~(source : Source_cache.t) (ctx : Expander.context)
           at "contrast" c.cd_name contrast c) cs
       | _ -> []);
   } in
+  let section = { section with dm_schema_version = D.required_schema_version section } in
   (section, List.rev !(env.unresolved))
 
 (** The declared-model section alone. *)

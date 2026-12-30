@@ -36,8 +36,21 @@ fn rust_reads_and_rewrites_what_ocaml_wrote() {
 
 #[test]
 fn the_fixture_is_at_the_schema_version_this_crate_writes() {
-    assert_eq!(read("all_variants").schema_version.get(), SCHEMA_VERSION);
-    assert_eq!(read("minimal").schema_version.get(), SCHEMA_VERSION);
+    let all = read("all_variants");
+    let min = read("minimal");
+    assert_eq!(all.schema_version.get(), SCHEMA_VERSION);
+    assert_eq!(all.schema_version.get(), all.required_schema_version());
+    assert_eq!(min.schema_version.get(), SCHEMA_VERSION_V1);
+    assert_eq!(min.schema_version.get(), min.required_schema_version());
+}
+
+#[test]
+fn v2_constructs_mislabeled_as_v1_are_rejected() {
+    let mut doc = document("all_variants");
+    doc["schema_version"] = serde_json::json!(SCHEMA_VERSION_V1);
+    let err = DeclaredModel::from_json_str(&doc.to_string())
+        .expect_err("v2 constructs under schema_version 1 must be refused");
+    assert!(matches!(err, DeclaredError::Malformed(_)), "expected Malformed, got {err:?}");
 }
 
 /// `minimal` is the absent case of every optional and the empty case of every
@@ -117,6 +130,7 @@ fn all_variants_uses_every_expression_level_variant() {
         "{\"eq\":{\"lhs\":\"",
         "{\"neq\":{\"lhs\":\"",
         "{\"table\":{\"table\"",
+        "{\"cmp\":{\"lhs\":",
         "{\"and\":{\"lhs\":{\"eq\"",
         "\"guard\":{\"or\":{",
         "{\"num\":{\"value\"",
@@ -134,7 +148,8 @@ fn all_variants_uses_every_declaration_level_variant() {
     let m = read("all_variants");
 
     assert!(m.dimensions.iter().any(|d| d.source == DimSource::Inline));
-    assert!(m.dimensions.iter().any(|d| matches!(d.source, DimSource::Read { .. })));
+    assert!(m.dimensions.iter().any(|d| matches!(d.source, DimSource::Read { order_by: None, .. })));
+    assert!(m.dimensions.iter().any(|d| matches!(d.source, DimSource::Read { order_by: Some(_), .. })));
     for kind in [CompartmentKind::Integer, CompartmentKind::Real] {
         assert!(m.compartments.iter().any(|c| c.kind == kind), "{kind:?}");
     }
@@ -204,6 +219,9 @@ fn all_variants_uses_every_declaration_level_variant() {
     assert!(actions().any(|a| matches!(a, Action::Transfer { .. })));
     assert!(actions().any(|a| matches!(a, Action::Set { .. })));
     assert!(actions().any(|a| matches!(a, Action::Add { .. })));
+    assert!(actions().any(|a| matches!(a, Action::Advance { .. })));
+    assert!(m.tables.iter().any(|t| matches!(t.kind, TableKind::Value(_))));
+    assert!(m.tables.iter().any(|t| matches!(t.kind, TableKind::Level { .. })));
     assert!(m.tables.iter().any(|t| t.cell == CellCount::One));
     assert!(m.tables.iter().any(|t| t.cell == CellCount::Many));
     assert!(entries().any(|i| matches!(i.schedule, Schedule::AtTimes { .. })));

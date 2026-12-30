@@ -1,6 +1,6 @@
 {
   "all_variants": {
-    "schema_version": 1,
+    "schema_version": 2,
     "compile_inputs": {
       "set_values": [
         { "name": "beta", "value": 0.3 }, { "name": "N0", "value": 1000.0 }
@@ -29,6 +29,18 @@
           "read": { "path": "data/patches.tsv", "column": "name" }
         },
         "levels": [ "north", "south_west" ],
+        "source_text": "as written"
+      },
+      {
+        "name": "cohort",
+        "source": {
+          "read": {
+            "path": "data/cohorts.tsv",
+            "column": "cohort",
+            "order_by": "ordinal"
+          }
+        },
+        "levels": [ "k00", "k01" ],
         "source_text": "as written"
       }
     ],
@@ -769,6 +781,30 @@
           "reads": []
         },
         "source_text": "as written"
+      },
+      {
+        "name": "mixing",
+        "axes": [ { "label": "patch", "dim": "patch" } ],
+        "kind": { "level": { "dim": "age" } },
+        "unit": null,
+        "cell": "one",
+        "value": {
+          "tree": {
+            "list": {
+              "items": [
+                { "ident": { "name": { "name": "child", "kind": "level" } } },
+                { "ident": { "name": { "name": "adult", "kind": "level" } } }
+              ]
+            }
+          },
+          "katex": "x",
+          "katex_loss": [],
+          "reads": [
+            { "name": "child", "kind": "level" },
+            { "name": "adult", "kind": "level" }
+          ]
+        },
+        "source_text": "as written"
       }
     ],
     "time_inputs": [
@@ -966,19 +1002,67 @@
                     "rhs": {
                       "and": {
                         "lhs": {
-                          "table": {
-                            "table": "adjacent",
-                            "indices": [ "p", "q" ],
-                            "op": "eq",
-                            "operand": { "num": { "value": 1.0 } }
+                          "and": {
+                            "lhs": {
+                              "table": {
+                                "table": "adjacent",
+                                "indices": [ "p", "q" ],
+                                "op": "eq",
+                                "operand": { "num": { "value": 1.0 } }
+                              }
+                            },
+                            "rhs": {
+                              "table": {
+                                "table": "adjacent",
+                                "indices": [ "p", "q" ],
+                                "op": "ne",
+                                "operand": { "num": { "value": 2.0 } }
+                              }
+                            }
                           }
                         },
                         "rhs": {
-                          "table": {
-                            "table": "adjacent",
-                            "indices": [ "p", "q" ],
-                            "op": "ne",
-                            "operand": { "num": { "value": 2.0 } }
+                          "cmp": {
+                            "lhs": {
+                              "index": {
+                                "name": { "name": "band", "kind": "table" },
+                                "indices": [
+                                  {
+                                    "named": {
+                                      "dim": "src",
+                                      "value": {
+                                        "index": {
+                                          "name": {
+                                            "name": "mixing",
+                                            "kind": "table"
+                                          },
+                                          "indices": [
+                                            {
+                                              "positional": {
+                                                "value": {
+                                                  "ident": {
+                                                    "name": {
+                                                      "name": "p",
+                                                      "kind": "index_var"
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            }
+                                          ]
+                                        }
+                                      }
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            "op": "eq",
+                            "rhs": {
+                              "ident": {
+                                "name": { "name": "child", "kind": "level" }
+                              }
+                            }
                           }
                         }
                       }
@@ -1767,6 +1851,25 @@
               "katex_loss": [],
               "reads": []
             }
+          }
+        },
+        "guard": null,
+        "source_text": "as written"
+      },
+      {
+        "name": "promote",
+        "indices": [],
+        "actions": [ { "advance": { "dim": "cohort" } } ],
+        "schedule": {
+          "at_times": {
+            "times": [
+              {
+                "tree": { "const": { "value": 30.0 } },
+                "katex": "30",
+                "katex_loss": [],
+                "reads": []
+              }
+            ]
           }
         },
         "guard": null,

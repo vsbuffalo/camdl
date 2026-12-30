@@ -57,12 +57,17 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
-/// The schema version this crate writes.
-pub const SCHEMA_VERSION: u32 = 1;
+/// The schema version still emitted for models without v2-only declared
+/// constructs (`order_by`, `level(D)` tables, `advance(D)`, generalized `cmp`
+/// guards).
+pub const SCHEMA_VERSION_V1: u32 = 1;
+
+/// The latest schema version this crate writes.
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Every schema version this crate reads. Published documents are read for as
 /// long as they are cited, so a version is added here and never removed.
-pub const SUPPORTED_SCHEMA_VERSIONS: &[u32] = &[SCHEMA_VERSION];
+pub const SUPPORTED_SCHEMA_VERSIONS: &[u32] = &[SCHEMA_VERSION_V1, SCHEMA_VERSION];
 
 // ── Versions and reading ────────────────────────────────────────────────────
 
@@ -104,8 +109,10 @@ impl std::error::Error for DeclaredError {}
 pub struct SchemaVersion(u32);
 
 impl SchemaVersion {
-    /// The version this crate writes.
+    /// The latest version this crate writes.
     pub const CURRENT: SchemaVersion = SchemaVersion(SCHEMA_VERSION);
+    /// Schema version 1 (models without v2-only declared constructs).
+    pub const V1: SchemaVersion = SchemaVersion(SCHEMA_VERSION_V1);
 
     pub fn new(version: u32) -> Result<Self, DeclaredError> {
         if SUPPORTED_SCHEMA_VERSIONS.contains(&version) {
@@ -243,8 +250,7 @@ impl<'de> Deserialize<'de> for DeclaredSection {
 /// One model as its author declared it. Every list is in declaration order;
 /// a block that appears more than once in the source contributes its entries
 /// in order.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DeclaredModel {
     pub schema_version: SchemaVersion,
     pub compile_inputs: CompileInputs,
@@ -279,7 +285,283 @@ pub struct DeclaredModel {
     pub contrasts: Vec<ContrastDecl>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeclaredModelWire {
+    schema_version: SchemaVersion,
+    compile_inputs: CompileInputs,
+    time_unit: Option<UnitLit>,
+    description: Option<String>,
+    origin: Option<String>,
+    dimensions: Vec<DimensionDecl>,
+    compartments: Vec<CompartmentDecl>,
+    stratify: Vec<StratifyDecl>,
+    parameters: Vec<ParameterDecl>,
+    definitions: Vec<DefinitionDecl>,
+    tables: Vec<TableDecl>,
+    time_inputs: Vec<TimeInputDecl>,
+    #[serde(default)]
+    noise: Vec<NoiseDecl>,
+    timepoints: Vec<TimepointDecl>,
+    transitions: Vec<TransitionDecl>,
+    ode_equations: Vec<OdeDecl>,
+    balance: Vec<BalanceDecl>,
+    initial: Vec<InitialDecl>,
+    observations: Vec<ObservationDecl>,
+    interventions: Vec<InterventionDecl>,
+    events: Vec<InterventionDecl>,
+    reactive_interventions: Vec<ReactiveDecl>,
+    scenarios: Vec<ScenarioDecl>,
+    simulation: Option<SimulationDecl>,
+    output: Option<OutputDecl>,
+    quantities: Vec<QuantityDecl>,
+    contrasts: Vec<ContrastDecl>,
+}
+
+impl<'de> Deserialize<'de> for DeclaredModel {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let w = DeclaredModelWire::deserialize(d)?;
+        let model = Self {
+            schema_version: w.schema_version,
+            compile_inputs: w.compile_inputs,
+            time_unit: w.time_unit,
+            description: w.description,
+            origin: w.origin,
+            dimensions: w.dimensions,
+            compartments: w.compartments,
+            stratify: w.stratify,
+            parameters: w.parameters,
+            definitions: w.definitions,
+            tables: w.tables,
+            time_inputs: w.time_inputs,
+            noise: w.noise,
+            timepoints: w.timepoints,
+            transitions: w.transitions,
+            ode_equations: w.ode_equations,
+            balance: w.balance,
+            initial: w.initial,
+            observations: w.observations,
+            interventions: w.interventions,
+            events: w.events,
+            reactive_interventions: w.reactive_interventions,
+            scenarios: w.scenarios,
+            simulation: w.simulation,
+            output: w.output,
+            quantities: w.quantities,
+            contrasts: w.contrasts,
+        };
+        let req = model.required_schema_version();
+        if model.schema_version.get() < req {
+            return Err(serde::de::Error::custom(format!(
+                "declared model has schema_version {} but contains v{req}-only constructs",
+                model.schema_version.get()
+            )));
+        }
+        Ok(model)
+    }
+}
+
 impl DeclaredModel {
+    /// Minimum declared schema version required to represent this model
+    /// losslessly: `2` when any v2-only construct (`order_by` on a file-read
+    /// dimension, `TableKind::Level`, `Action::Advance`, or `Guard::Cmp`) is
+    /// present, and `1` otherwise.
+    pub fn required_schema_version(&self) -> u32 {
+        fn guard_needs_v2(g: &Guard) -> bool {
+            match g {
+                Guard::Eq { .. } | Guard::Neq { .. } | Guard::Table { .. } => false,
+                Guard::Cmp { .. } => true,
+                Guard::And { lhs, rhs } | Guard::Or { lhs, rhs } => {
+                    guard_needs_v2(lhs) || guard_needs_v2(rhs)
+                }
+            }
+        }
+        fn expr_needs_v2(e: &ExprTree) -> bool {
+            match e {
+                ExprTree::Const { .. }
+                | ExprTree::Unit { .. }
+                | ExprTree::Ident { .. }
+                | ExprTree::ObsAccess { .. }
+                | ExprTree::RunMember { .. }
+                | ExprTree::Str { .. } => false,
+                ExprTree::Index { indices, .. } => indices.iter().any(item_needs_v2),
+                ExprTree::BinOp { lhs, rhs, .. } | ExprTree::Range { lo: lhs, hi: rhs } => {
+                    expr_needs_v2(lhs) || expr_needs_v2(rhs)
+                }
+                ExprTree::UnOp { arg, .. } => expr_needs_v2(arg),
+                ExprTree::Sum { guard, body, .. } => {
+                    guard.as_ref().is_some_and(guard_needs_v2) || expr_needs_v2(body)
+                }
+                ExprTree::Cond { pred, then_, else_ } => {
+                    expr_needs_v2(pred) || expr_needs_v2(then_) || expr_needs_v2(else_)
+                }
+                ExprTree::Call { args, .. } => args.iter().any(|a| expr_needs_v2(&a.value)),
+                ExprTree::List { items } => items.iter().any(expr_needs_v2),
+            }
+        }
+        fn item_needs_v2(it: &IndexItem) -> bool {
+            match it {
+                IndexItem::Positional { value } | IndexItem::Named { value, .. } => {
+                    expr_needs_v2(value)
+                }
+            }
+        }
+        fn dexpr_needs_v2(d: &DeclaredExpr) -> bool {
+            expr_needs_v2(&d.tree)
+        }
+        fn opt_dexpr_needs_v2(d: &Option<DeclaredExpr>) -> bool {
+            d.as_ref().is_some_and(dexpr_needs_v2)
+        }
+        fn args_needs_v2(args: &[Arg]) -> bool {
+            args.iter().any(|a| expr_needs_v2(&a.value))
+        }
+        fn stoich_needs_v2(s: &StoichRef) -> bool {
+            s.indices.iter().any(item_needs_v2)
+        }
+        fn sched_core_needs_v2(sc: &ScheduleCore) -> bool {
+            match sc {
+                ScheduleCore::Every { every } => dexpr_needs_v2(every),
+                ScheduleCore::At { times } => times.iter().any(dexpr_needs_v2),
+            }
+        }
+        fn action_needs_v2(a: &Action) -> bool {
+            match a {
+                Action::Advance { .. } => true,
+                Action::Transfer { args } => args_needs_v2(args),
+                Action::Set { indices, value, .. } => {
+                    indices.iter().any(item_needs_v2) || dexpr_needs_v2(value)
+                }
+                Action::Add { indices, count, .. } => {
+                    indices.iter().any(item_needs_v2) || dexpr_needs_v2(count)
+                }
+            }
+        }
+        fn schedule_needs_v2(s: &Schedule) -> bool {
+            match s {
+                Schedule::AtTimes { times } => times.iter().any(dexpr_needs_v2),
+                Schedule::AtList { list } => dexpr_needs_v2(list),
+                Schedule::Recurring { every, from, to } => {
+                    dexpr_needs_v2(every)
+                        || from.as_deref().is_some_and(dexpr_needs_v2)
+                        || to.as_deref().is_some_and(dexpr_needs_v2)
+                }
+                Schedule::EveryAtDay { period, at_day } => {
+                    dexpr_needs_v2(period) || dexpr_needs_v2(at_day)
+                }
+            }
+        }
+        fn trig_needs_v2(t: &TriggerPred) -> bool {
+            match t {
+                TriggerPred::Atom { value } => dexpr_needs_v2(value),
+                TriggerPred::And { lhs, rhs } | TriggerPred::Or { lhs, rhs } => {
+                    trig_needs_v2(lhs) || trig_needs_v2(rhs)
+                }
+                TriggerPred::Not { arg } => trig_needs_v2(arg),
+            }
+        }
+
+        let has_v2 = self.dimensions.iter().any(|d| {
+            matches!(d.source, DimSource::Read { order_by: Some(_), .. })
+        }) || self.compartments.iter().any(|c| opt_dexpr_needs_v2(&c.expr))
+            || self.parameters.iter().any(|p| {
+                p.bounds
+                    .as_ref()
+                    .is_some_and(|b| dexpr_needs_v2(&b.lo) || dexpr_needs_v2(&b.hi))
+                    || p.prior.as_ref().is_some_and(|pr| args_needs_v2(&pr.args))
+            })
+            || self.definitions.iter().any(|d| dexpr_needs_v2(&d.body))
+            || self.tables.iter().any(|t| {
+                matches!(t.kind, TableKind::Level { .. }) || dexpr_needs_v2(&t.value)
+            })
+            || self.time_inputs.iter().any(|ti| {
+                ti.args.iter().any(|a| match &a.value {
+                    TimeInputValue::Str { .. } => false,
+                    TimeInputValue::Expr { value } => dexpr_needs_v2(value),
+                })
+            })
+            || self.noise.iter().any(|n| dexpr_needs_v2(&n.intensity))
+            || self.timepoints.iter().any(|tp| dexpr_needs_v2(&tp.time))
+            || self.transitions.iter().any(|t| {
+                t.guard.as_ref().is_some_and(guard_needs_v2)
+                    || t.from.iter().any(stoich_needs_v2)
+                    || match &t.to {
+                        Destination::Sum { compartments } => {
+                            compartments.iter().any(stoich_needs_v2)
+                        }
+                        Destination::Branch { arms } => {
+                            arms.iter().any(|a| stoich_needs_v2(&a.to) || dexpr_needs_v2(&a.weight))
+                        }
+                    }
+                    || match &t.dynamics {
+                        Dynamics::Rate { rate } => dexpr_needs_v2(rate),
+                        Dynamics::Via { args, .. } => args_needs_v2(args),
+                    }
+            })
+            || self.ode_equations.iter().any(|o| dexpr_needs_v2(&o.derivative))
+            || self.balance.iter().any(|b| dexpr_needs_v2(&b.expr))
+            || self.initial.iter().any(|i| {
+                i.indices.iter().any(item_needs_v2)
+                    || match &i.value {
+                        InitialValue::Expr { value } => dexpr_needs_v2(value),
+                        InitialValue::Law { law } => args_needs_v2(&law.args),
+                    }
+            })
+            || self.observations.iter().any(|o| {
+                o.flow_lets.iter().any(|fl| dexpr_needs_v2(&fl.body))
+                    || args_needs_v2(&o.measurement.likelihood.args)
+                    || o.projection.as_ref().is_some_and(|p| match p {
+                        Projection::Incidence { indices, .. } => indices.iter().any(item_needs_v2),
+                        Projection::Derived { value } => dexpr_needs_v2(value),
+                    })
+                    || o.emit_schedule.as_ref().is_some_and(sched_core_needs_v2)
+                    || o.covers.as_ref().is_some_and(|c| opt_dexpr_needs_v2(&c.span))
+            })
+            || self
+                .interventions
+                .iter()
+                .chain(self.events.iter())
+                .any(|iv| {
+                    iv.guard.as_ref().is_some_and(guard_needs_v2)
+                        || iv.actions.iter().any(action_needs_v2)
+                        || schedule_needs_v2(&iv.schedule)
+                })
+            || self.reactive_interventions.iter().any(|r| {
+                r.guard.as_ref().is_some_and(guard_needs_v2)
+                    || trig_needs_v2(&r.when)
+                    || opt_dexpr_needs_v2(&r.after)
+                    || opt_dexpr_needs_v2(&r.once)
+                    || opt_dexpr_needs_v2(&r.cooldown)
+                    || action_needs_v2(&r.action)
+            })
+            || self.scenarios.iter().any(|s| {
+                s.fields.iter().any(|f| match f {
+                    ScenarioField::Set { values } | ScenarioField::Scale { values } => {
+                        values.iter().any(|a| dexpr_needs_v2(&a.value))
+                    }
+                    ScenarioField::TEnd { value } => dexpr_needs_v2(value),
+                    ScenarioField::Label { .. }
+                    | ScenarioField::Enable { .. }
+                    | ScenarioField::Disable { .. }
+                    | ScenarioField::Compose { .. }
+                    | ScenarioField::Extends { .. } => false,
+                })
+            })
+            || self.simulation.as_ref().is_some_and(|s| {
+                dexpr_needs_v2(&s.from)
+                    || dexpr_needs_v2(&s.to)
+                    || opt_dexpr_needs_v2(&s.dt)
+                    || opt_dexpr_needs_v2(&s.atol)
+                    || opt_dexpr_needs_v2(&s.rtol)
+            })
+            || self.output.as_ref().is_some_and(|o| {
+                o.trajectories.as_ref().is_some_and(|t| sched_core_needs_v2(&t.schedule))
+            })
+            || self.quantities.iter().any(|q| dexpr_needs_v2(&q.body))
+            || self.contrasts.iter().any(|c| dexpr_needs_v2(&c.body));
+
+        if has_v2 { SCHEMA_VERSION } else { SCHEMA_VERSION_V1 }
+    }
+
     /// Read a standalone declared-model document. The version is checked
     /// first, so a document from a newer camdl is refused with
     /// [`DeclaredError::UnsupportedVersion`] and not with a complaint about
@@ -559,13 +841,17 @@ pub enum IndexBinding {
 }
 
 /// A `where` predicate restricting which index combinations a declaration or
-/// a `sum` covers: index comparisons and constant table-cell comparisons only.
+/// a `sum` covers: index comparisons, constant table-cell comparisons, and
+/// generalized structured static comparisons (`Cmp`, schema v2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Guard {
     Eq { lhs: String, rhs: String },
     Neq { lhs: String, rhs: String },
     Table { table: String, indices: Vec<String>, op: RelOp, operand: GuardOperand },
+    /// Generalized static comparison (schema v2) preserving nested `level(D)`
+    /// lookups, named axes, and `NameRef` dependency edges.
+    Cmp { lhs: Box<ExprTree>, op: RelOp, rhs: Box<ExprTree> },
     And { lhs: Box<Guard>, rhs: Box<Guard> },
     Or { lhs: Box<Guard>, rhs: Box<Guard> },
 }
@@ -611,8 +897,14 @@ pub struct DimensionDecl {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum DimSource {
     Inline,
-    /// `read("path", column = "col")`.
-    Read { path: String, column: String },
+    /// `read("path", column = "col"[, order_by = "key"])`. `order_by` is
+    /// omitted on the wire when absent and requires schema v2 when present.
+    Read {
+        path: String,
+        column: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        order_by: Option<String>,
+    },
 }
 
 /// A compartment declaration.
@@ -767,13 +1059,68 @@ pub enum CellCount {
     Many,
 }
 
-/// A table declaration: indexed scalar values or variable-length lists.
+/// Cell value kind of a table declaration: a numeric/temporal [`ParamKind`]
+/// (serialized as the v1 snake_case string) or a compile-time symbolic
+/// `level(DIM)` map (schema v2, serialized as `{"level": {"dim": "DIM"}}`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TableKind {
+    Value(ParamKind),
+    Level { dim: String },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LevelKindPayload {
+    dim: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum TableKindTagged {
+    Level(LevelKindPayload),
+}
+
+impl Serialize for TableKind {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Value(pk) => pk.serialize(s),
+            Self::Level { dim } => {
+                TableKindTagged::Level(LevelKindPayload { dim: dim.clone() }).serialize(s)
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for TableKind {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        match v {
+            serde_json::Value::String(_) => {
+                serde_json::from_value::<ParamKind>(v)
+                    .map(Self::Value)
+                    .map_err(serde::de::Error::custom)
+            }
+            serde_json::Value::Object(_) => {
+                let TableKindTagged::Level(LevelKindPayload { dim }) =
+                    serde_json::from_value::<TableKindTagged>(v)
+                        .map_err(serde::de::Error::custom)?;
+                Ok(Self::Level { dim })
+            }
+            _ => Err(serde::de::Error::custom(
+                "table kind must be a parameter kind string or {\"level\":{\"dim\":...}}",
+            )),
+        }
+    }
+}
+
+/// A table declaration: indexed scalar values, variable-length lists, or
+/// compile-time `level(DIM)` classification maps.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableDecl {
     pub name: String,
     pub axes: Vec<TableAxis>,
-    pub kind: ParamKind,
+    pub kind: TableKind,
     pub unit: Option<UnitLit>,
     pub cell: CellCount,
     /// An inline literal, or the call that reads the table from a file.
@@ -1105,6 +1452,8 @@ pub enum Action {
     Transfer { args: Vec<Arg> },
     Set { compartment: String, indices: Vec<IndexItem>, value: DeclaredExpr },
     Add { compartment: String, indices: Vec<IndexItem>, count: DeclaredExpr },
+    /// `advance(DIM)` in an `events {}` block (schema v2).
+    Advance { dim: String },
 }
 
 /// When an intervention or event fires.

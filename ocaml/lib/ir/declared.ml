@@ -37,14 +37,18 @@
     the same tree. Nothing is normalised: [beta * S * I] and [S * beta * I]
     are different trees, while [×] and [*] parse to the same one. Which
     declarations a change affects is followed through the {!name_ref}s in each
-    declaration, so a name that is not a {!name_ref} (a table named in a
-    [where] predicate, a stream named by [observations.cases]) is a
-    dependency the diff does not see.
+    declaration, so a name that is not a {!name_ref} (for example, a stream
+    named by [observations.cases]) is a dependency the diff does not see.
 
     {!Declared_emit} builds the value from a successful compile; this module
-    only defines it and converts it. {!to_json} writes it, and {!of_json}
-    reads it back, refusing anything the Rust reader refuses and any
-    [schema_version] other than {!schema_version}.
+    only defines it and converts it. {!required_schema_version} computes the
+    minimum schema version needed for a {!declared_model}: {!schema_version_v1}
+    when losslessly representable under v1, or {!schema_version} when any
+    v2-only construct ([order_by], [level(D)] tables, [advance(D)], or
+    generalized comparison guards) is present. {!to_json} writes it, and
+    {!of_json} reads it back, refusing anything the Rust reader refuses, any
+    [schema_version] not in {!supported_schema_versions}, and any v2-only
+    construct mislabeled as {!schema_version_v1}.
 
     The Rust crate [rust/crates/declared] owns the format: every type, field
     name and variant tag here mirrors one there, with the OCaml field prefix
@@ -70,9 +74,15 @@
 
 (* ── Types ───────────────────────────────────────────────────────────────── *)
 
-(** The schema version this module writes, and the only one {!of_json}
-    reads. *)
-let schema_version = 1
+(** The lowest schema version still emitted for models without v2-only
+    declared constructs. *)
+let schema_version_v1 = 1
+
+(** The latest declared schema version this module writes. *)
+let schema_version = 2
+
+(** Every schema version {!of_json} reads. *)
+let supported_schema_versions = [ 1; 2 ]
 
 (** A unit written after a number with a leading quote, as in [14 'days] or
     [0.1 'per_day]; also the model's time unit, the unit on a table's axis
@@ -184,6 +194,10 @@ type guard =
                 gt_operand : guard_operand }
       (** [dist[p, q] < 50]: the table, the index variables or level names
           that select its cell, the comparison and the operand. *)
+  | GCmp   of { gc_lhs : expr_tree; gc_op : rel_op; gc_rhs : expr_tree }
+      (** Generalized static comparison (schema v2): preserves nested
+          [level(D)] lookups, named axes, and resolved {!name_ref}s on both
+          sides, e.g. [mixing[a] == g] or [distance[src = p, dst = q] < 50]. *)
   | GAnd   of guard * guard
   | GOr    of guard * guard
 
@@ -194,7 +208,7 @@ type guard =
     the parser keeps. [(a * b)] and [a * b] are one tree, because the parser
     has no node for parentheses; a flat [sum(a in age, p in patch, body)] is
     two nested [TSum] nodes. *)
-type expr_tree =
+and expr_tree =
   | TConst     of float
       (** A number literal. [1] and [1.0] are the same constant. *)
   | TUnit      of float * unit_lit
@@ -340,11 +354,11 @@ type compile_inputs = {
 }
 
 (** Where a dimension's levels come from: listed inline, or read from a
-    column of a data file, [read("pop.tsv", column = "patch")] with its
-    path and column. *)
+    column of a data file, [read("pop.tsv", column = "patch")] with optional
+    numeric ordering key [order_by = "ordinal"] (schema v2 when present). *)
 type dim_source =
   | DsInline
-  | DsRead of { ds_path : string; ds_column : string }
+  | DsRead of { ds_path : string; ds_column : string; ds_order_by : string option }
 
 (** One entry of the [dimensions] block.
 
@@ -461,17 +475,26 @@ type definition_decl = {
     lookups) and its declared dimension. *)
 type table_axis = { ta_label : string; ta_dim : string }
 
+(** Cell value kind of a table declaration: a numeric/temporal {!Ir.param_kind}
+    ([TkValue], serialized as the v1 snake_case string) or a compile-time
+    symbolic dimension map [level(DIM)] ([TkLevel], schema v2, serialized as
+    [{"level": {"dim": "DIM"}}]). *)
+type table_kind =
+  | TkValue of Ir.param_kind
+  | TkLevel of string
+
 (** One entry of the [tables] block: data indexed by dimensions (or an unindexed
     list), written inline or read from a file.
 
     {@camdl[
       C[src: patch, dst: patch] : real 'ratio = [[0.9, 0.1], [0.1, 0.9]]
       summer_start              : instant[]   = external("calendar")
+      mixing[cohort]            : level(contact) = [child, adult]
     ]} *)
 type table_decl = {
   tb_name  : string;
   tb_axes  : table_axis list;
-  tb_kind  : Ir.param_kind;
+  tb_kind  : table_kind;
   tb_unit  : unit_lit option;
   tb_cell  : Ir.cell_count;
   tb_value : declared_expr;
@@ -736,14 +759,16 @@ type observation_decl = {
 
 (** What an intervention, event or reactive intervention does when it fires:
     [transfer(...)] with its keyword arguments as written ([AcTransfer]);
-    [I = I + 10] in the block form, setting a compartment ([AcSet]); or
-    [add(I[urban], 5)], adding to one ([AcAdd]). *)
+    [I = I + 10] in the block form, setting a compartment ([AcSet]);
+    [add(I[urban], 5)], adding to one ([AcAdd]); or [advance(D)] in an
+    [events {}] block ([AcAdvance], schema v2). *)
 type action =
   | AcTransfer of arg list
   | AcSet of { as_compartment : string; as_indices : index_item list;
                as_value : declared_expr }
   | AcAdd of { aa_compartment : string; aa_indices : index_item list;
                aa_count : declared_expr }
+  | AcAdvance of { av_dim : string }
 
 (** When an intervention or event fires: at each listed time
     ([ShAtTimes], [at [180 'days]]); every period within an optional window
@@ -1105,30 +1130,17 @@ let rec guard_to_json = function
       [ ("table", str t.gt_table); ("indices", strs t.gt_indices);
         ("op", rel_op_to_json t.gt_op);
         ("operand", guard_operand_to_json t.gt_operand) ]
+  | GCmp c ->
+    variant "cmp"
+      [ ("lhs", expr_tree_to_json c.gc_lhs);
+        ("op", rel_op_to_json c.gc_op);
+        ("rhs", expr_tree_to_json c.gc_rhs) ]
   | GAnd (l, r) ->
     variant "and" [ ("lhs", guard_to_json l); ("rhs", guard_to_json r) ]
   | GOr (l, r) ->
     variant "or" [ ("lhs", guard_to_json l); ("rhs", guard_to_json r) ]
 
-let rec guard_of_json j =
-  let pair what b f =
-    let g = record what [ "lhs"; "rhs" ] b in
-    (f (g "lhs"), f (g "rhs"))
-  in
-  match tagged "guard" j with
-  | "eq", b  -> let l, r = pair "eq" b as_str in GEq (l, r)
-  | "neq", b -> let l, r = pair "neq" b as_str in GNeq (l, r)
-  | "table", b ->
-    let g = record "table guard" [ "table"; "indices"; "op"; "operand" ] b in
-    GTable
-      { gt_table = as_str (g "table"); gt_indices = of_strs (g "indices");
-        gt_op = rel_op_of_json (g "op");
-        gt_operand = guard_operand_of_json (g "operand") }
-  | "and", b -> let l, r = pair "and" b guard_of_json in GAnd (l, r)
-  | "or", b  -> let l, r = pair "or" b guard_of_json in GOr (l, r)
-  | t, _ -> fail "guard: unknown variant '%s'" t
-
-let rec expr_tree_to_json = function
+and expr_tree_to_json = function
   | TConst v -> variant "const" [ ("value", flt v) ]
   | TUnit (v, u) ->
     variant "unit" [ ("value", flt v); ("unit", unit_lit_to_json u) ]
@@ -1173,7 +1185,31 @@ and index_item_to_json = function
 and arg_to_json a =
   obj [ ("name", str a.a_name); ("value", expr_tree_to_json a.a_value) ]
 
-let rec expr_tree_of_json j =
+let rec guard_of_json j =
+  let pair what b f =
+    let g = record what [ "lhs"; "rhs" ] b in
+    (f (g "lhs"), f (g "rhs"))
+  in
+  match tagged "guard" j with
+  | "eq", b  -> let l, r = pair "eq" b as_str in GEq (l, r)
+  | "neq", b -> let l, r = pair "neq" b as_str in GNeq (l, r)
+  | "table", b ->
+    let g = record "table guard" [ "table"; "indices"; "op"; "operand" ] b in
+    GTable
+      { gt_table = as_str (g "table"); gt_indices = of_strs (g "indices");
+        gt_op = rel_op_of_json (g "op");
+        gt_operand = guard_operand_of_json (g "operand") }
+  | "cmp", b ->
+    let g = record "cmp guard" [ "lhs"; "op"; "rhs" ] b in
+    GCmp
+      { gc_lhs = expr_tree_of_json (g "lhs");
+        gc_op = rel_op_of_json (g "op");
+        gc_rhs = expr_tree_of_json (g "rhs") }
+  | "and", b -> let l, r = pair "and" b guard_of_json in GAnd (l, r)
+  | "or", b  -> let l, r = pair "or" b guard_of_json in GOr (l, r)
+  | t, _ -> fail "guard: unknown variant '%s'" t
+
+and expr_tree_of_json j =
   match tagged "expression" j with
   | "const", b -> TConst (as_float (record "const" [ "value" ] b "value"))
   | "unit", b ->
@@ -1308,14 +1344,35 @@ let compile_inputs_of_json j =
 let dim_source_to_json = function
   | DsInline -> str "inline"
   | DsRead r ->
-    variant "read" [ ("path", str r.ds_path); ("column", str r.ds_column) ]
+    variant "read"
+      ([ ("path", str r.ds_path); ("column", str r.ds_column) ]
+       @ (match r.ds_order_by with
+          | None -> []
+          | Some ob -> [ ("order_by", str ob) ]))
 
 let dim_source_of_json j =
   match tagged "dimension source" j with
   | "inline", `Null -> DsInline
-  | "read", b ->
-    let g = record "read" [ "path"; "column" ] b in
-    DsRead { ds_path = as_str (g "path"); ds_column = as_str (g "column") }
+  | "read", `Assoc kvs ->
+    let allowed = [ "path"; "column"; "order_by" ] in
+    List.iter
+      (fun (k, _) ->
+        if not (List.mem k allowed) then fail "read: unknown field '%s'" k)
+      kvs;
+    let req k =
+      match List.assoc_opt k kvs with
+      | Some v -> v
+      | None -> fail "read: missing field '%s'" k
+    in
+    let ds_order_by =
+      match List.assoc_opt "order_by" kvs with
+      | None | Some `Null -> None
+      | Some v -> Some (as_str v)
+    in
+    DsRead
+      { ds_path = as_str (req "path");
+        ds_column = as_str (req "column");
+        ds_order_by }
   | t, _ -> fail "dimension source: unknown or malformed variant '%s'" t
 
 let dimension_to_json d =
@@ -1444,6 +1501,17 @@ let cell_count_of_json j =
   | "many" -> Ir.CellMany
   | s -> fail "unknown cell count '%s'" s
 
+let table_kind_to_json = function
+  | TkValue k -> param_kind_to_json k
+  | TkLevel d -> variant "level" [ ("dim", str d) ]
+
+let table_kind_of_json = function
+  | `String _ as j -> TkValue (param_kind_of_json j)
+  | j ->
+    (match tagged "table kind" j with
+     | "level", b -> TkLevel (as_str (record "level" [ "dim" ] b "dim"))
+     | t, _ -> fail "table kind: unknown variant '%s'" t)
+
 let table_to_json t =
   obj
     [ ("name", str t.tb_name);
@@ -1451,7 +1519,7 @@ let table_to_json t =
        list
          (fun a -> obj [ ("label", str a.ta_label); ("dim", str a.ta_dim) ])
          t.tb_axes);
-      ("kind", param_kind_to_json t.tb_kind);
+      ("kind", table_kind_to_json t.tb_kind);
       ("unit", opt unit_lit_to_json t.tb_unit);
       ("cell", cell_count_to_json t.tb_cell);
       ("value", dx t.tb_value);
@@ -1466,7 +1534,7 @@ let table_of_json j =
           let g = record "table axis" [ "label"; "dim" ] j in
           { ta_label = as_str (g "label"); ta_dim = as_str (g "dim") })
         (g "axes");
-    tb_kind = param_kind_of_json (g "kind");
+    tb_kind = table_kind_of_json (g "kind");
     tb_unit = of_opt unit_lit_of_json (g "unit");
     tb_cell = cell_count_of_json (g "cell");
     tb_value = xd (g "value");
@@ -1780,6 +1848,7 @@ let action_to_json = function
     variant "add"
       [ ("compartment", str a.aa_compartment); ("indices", items a.aa_indices);
         ("count", dx a.aa_count) ]
+  | AcAdvance { av_dim } -> variant "advance" [ ("dim", str av_dim) ]
 
 let action_of_json j =
   match tagged "action" j with
@@ -1794,6 +1863,8 @@ let action_of_json j =
     AcAdd
       { aa_compartment = as_str (g "compartment");
         aa_indices = of_items (g "indices"); aa_count = xd (g "count") }
+  | "advance", b ->
+    AcAdvance { av_dim = as_str (record "advance" [ "dim" ] b "dim") }
   | t, _ -> fail "action: unknown variant '%s'" t
 
 let schedule_to_json = function
@@ -2064,10 +2135,178 @@ let to_json (m : declared_model) : json =
          ("quantities", list quantity_to_json m.dm_quantities);
          ("contrasts", list contrast_to_json m.dm_contrasts) ])
 
+(* ── Minimum required schema version (centralized) ───────────────────────── *)
+
+let rec guard_needs_v2 = function
+  | GEq _ | GNeq _ | GTable _ -> false
+  | GCmp _ -> true
+  | GAnd (a, b) | GOr (a, b) -> guard_needs_v2 a || guard_needs_v2 b
+
+and expr_tree_needs_v2 = function
+  | TConst _ | TUnit _ | TIdent _ | TObsAccess _ | TStr _ | TRunMember _ -> false
+  | TIndex (_, ixs) -> List.exists index_item_needs_v2 ixs
+  | TBinOp (_, a, b) | TRange (a, b) -> expr_tree_needs_v2 a || expr_tree_needs_v2 b
+  | TUnOp (_, a) -> expr_tree_needs_v2 a
+  | TSum s ->
+    Option.fold ~none:false ~some:guard_needs_v2 s.ts_guard
+    || expr_tree_needs_v2 s.ts_body
+  | TCond (p, a, b) ->
+    expr_tree_needs_v2 p || expr_tree_needs_v2 a || expr_tree_needs_v2 b
+  | TCall (_, xs) -> List.exists (fun a -> expr_tree_needs_v2 a.a_value) xs
+  | TList xs -> List.exists expr_tree_needs_v2 xs
+
+and index_item_needs_v2 = function
+  | IPositional e | INamed (_, e) -> expr_tree_needs_v2 e
+
+let dexpr_needs_v2 (d : declared_expr) = expr_tree_needs_v2 d.de_tree
+let opt_dexpr_needs_v2 = Option.fold ~none:false ~some:dexpr_needs_v2
+let args_needs_v2 xs = List.exists (fun a -> expr_tree_needs_v2 a.a_value) xs
+let items_needs_v2 xs = List.exists index_item_needs_v2 xs
+let stoich_needs_v2 (s : stoich_ref) = items_needs_v2 s.sr_indices
+let dist_needs_v2 (d : distribution) = args_needs_v2 d.di_args
+
+let sched_core_needs_v2 = function
+  | ScEvery e -> dexpr_needs_v2 e
+  | ScAt ts -> List.exists dexpr_needs_v2 ts
+
+let action_needs_v2 = function
+  | AcAdvance _ -> true
+  | AcTransfer xs -> args_needs_v2 xs
+  | AcSet s -> items_needs_v2 s.as_indices || dexpr_needs_v2 s.as_value
+  | AcAdd a -> items_needs_v2 a.aa_indices || dexpr_needs_v2 a.aa_count
+
+let schedule_needs_v2 = function
+  | ShAtTimes ts -> List.exists dexpr_needs_v2 ts
+  | ShAtList e -> dexpr_needs_v2 e
+  | ShRecurring r ->
+    dexpr_needs_v2 r.sh_every
+    || opt_dexpr_needs_v2 r.sh_from
+    || opt_dexpr_needs_v2 r.sh_to
+  | ShEveryAtDay e -> dexpr_needs_v2 e.sh_period || dexpr_needs_v2 e.sh_at_day
+
+let rec trig_needs_v2 = function
+  | TgAtom e -> dexpr_needs_v2 e
+  | TgAnd (a, b) | TgOr (a, b) -> trig_needs_v2 a || trig_needs_v2 b
+  | TgNot a -> trig_needs_v2 a
+
+(** Computes the minimum declared schema version required to represent [m]
+    losslessly: [2] if [m] uses any v2 construct ([order_by] on a file-read
+    dimension, [TkLevel] table kind, [AcAdvance] action, or [GCmp] guard), and
+    [1] otherwise. *)
+let required_schema_version (m : declared_model) : int =
+  let has_v2 =
+    List.exists
+      (fun (d : dimension_decl) ->
+        match d.dd_source with
+        | DsRead { ds_order_by = Some _; _ } -> true
+        | DsInline | DsRead { ds_order_by = None; _ } -> false)
+      m.dm_dimensions
+    || List.exists
+         (fun (c : compartment_decl) -> opt_dexpr_needs_v2 c.cd_expr)
+         m.dm_compartments
+    || List.exists
+         (fun (p : parameter_decl) ->
+           Option.fold ~none:false
+             ~some:(fun b -> dexpr_needs_v2 b.b_lo || dexpr_needs_v2 b.b_hi)
+             p.pd_bounds
+           || Option.fold ~none:false
+                ~some:(fun pr -> args_needs_v2 pr.pr_args)
+                p.pd_prior)
+         m.dm_parameters
+    || List.exists (fun (d : definition_decl) -> dexpr_needs_v2 d.df_body) m.dm_definitions
+    || List.exists
+         (fun (t : table_decl) ->
+           (match t.tb_kind with TkLevel _ -> true | TkValue _ -> false)
+           || dexpr_needs_v2 t.tb_value)
+         m.dm_tables
+    || List.exists
+         (fun (ti : time_input_decl) ->
+           List.exists
+             (fun (a : time_input_arg) ->
+               match a.ta_value with TvStr _ -> false | TvExpr e -> dexpr_needs_v2 e)
+             ti.ti_args)
+         m.dm_time_inputs
+    || List.exists (fun (n : noise_decl) -> dexpr_needs_v2 n.nd_intensity) m.dm_noise
+    || List.exists (fun (tp : timepoint_decl) -> dexpr_needs_v2 tp.tp_time) m.dm_timepoints
+    || List.exists
+         (fun (t : transition_decl) ->
+           Option.fold ~none:false ~some:guard_needs_v2 t.tn_guard
+           || List.exists stoich_needs_v2 t.tn_from
+           || (match t.tn_to with
+               | DstSum rs -> List.exists stoich_needs_v2 rs
+               | DstBranch arms ->
+                 List.exists (fun a -> stoich_needs_v2 a.ba_to || dexpr_needs_v2 a.ba_weight) arms)
+           || (match t.tn_dynamics with
+               | DynRate e -> dexpr_needs_v2 e
+               | DynVia (_, xs) -> args_needs_v2 xs))
+         m.dm_transitions
+    || List.exists (fun (o : ode_decl) -> dexpr_needs_v2 o.od_derivative) m.dm_ode_equations
+    || List.exists (fun (b : balance_decl) -> dexpr_needs_v2 b.bl_expr) m.dm_balance
+    || List.exists
+         (fun (i : initial_decl) ->
+           items_needs_v2 i.in_indices
+           || (match i.in_value with
+               | IvExpr e -> dexpr_needs_v2 e
+               | IvLaw d -> dist_needs_v2 d))
+         m.dm_initial
+    || List.exists
+         (fun (o : observation_decl) ->
+           List.exists (fun fl -> dexpr_needs_v2 fl.ofl_body) o.ob_flow_lets
+           || dist_needs_v2 o.ob_measurement.ms_likelihood
+           || Option.fold ~none:false
+                ~some:(function
+                  | PjIncidence (_, ixs) -> items_needs_v2 ixs
+                  | PjDerived e -> dexpr_needs_v2 e)
+                o.ob_projection
+           || Option.fold ~none:false ~some:sched_core_needs_v2 o.ob_emit_schedule
+           || Option.fold ~none:false
+                ~some:(fun c -> opt_dexpr_needs_v2 c.cv_span)
+                o.ob_covers)
+         m.dm_observations
+    || List.exists
+         (fun (iv : intervention_decl) ->
+           Option.fold ~none:false ~some:guard_needs_v2 iv.iv_guard
+           || List.exists action_needs_v2 iv.iv_actions
+           || schedule_needs_v2 iv.iv_schedule)
+         (m.dm_interventions @ m.dm_events)
+    || List.exists
+         (fun (r : reactive_decl) ->
+           Option.fold ~none:false ~some:guard_needs_v2 r.rc_guard
+           || trig_needs_v2 r.rc_when
+           || opt_dexpr_needs_v2 r.rc_after
+           || opt_dexpr_needs_v2 r.rc_once
+           || opt_dexpr_needs_v2 r.rc_cooldown
+           || action_needs_v2 r.rc_action)
+         m.dm_reactive_interventions
+    || List.exists
+         (fun (s : scenario_decl) ->
+           List.exists
+             (function
+               | SfSet xs | SfScale xs -> List.exists (fun a -> dexpr_needs_v2 a.an_value) xs
+               | SfTEnd e -> dexpr_needs_v2 e
+               | SfLabel _ | SfEnable _ | SfDisable _ | SfCompose _ | SfExtends _ -> false)
+             s.sn_fields)
+         m.dm_scenarios
+    || Option.fold ~none:false
+         ~some:(fun s ->
+           dexpr_needs_v2 s.sm_from || dexpr_needs_v2 s.sm_to
+           || opt_dexpr_needs_v2 s.sm_dt || opt_dexpr_needs_v2 s.sm_atol
+           || opt_dexpr_needs_v2 s.sm_rtol)
+         m.dm_simulation
+    || Option.fold ~none:false
+         ~some:(fun o ->
+           Option.fold ~none:false
+             ~some:(fun t -> sched_core_needs_v2 t.to_schedule)
+             o.ou_trajectories)
+         m.dm_output
+    || List.exists (fun (q : quantity_decl) -> dexpr_needs_v2 q.qd_body) m.dm_quantities
+    || List.exists (fun (c : contrast_decl) -> dexpr_needs_v2 c.ct_body) m.dm_contrasts
+  in
+  if has_v2 then schema_version else schema_version_v1
+
 (** Reads a section {!to_json} wrote. Raises [Serde.DeserError] on a missing
-    or unknown field or tag, a wrong JSON type, and a [schema_version] other
-    than {!schema_version}. An unknown top-level field is reported before the
-    version is compared. *)
+    or unknown field or tag, a wrong JSON type, an unsupported [schema_version],
+    or a v2-only construct appearing under [schema_version = 1]. *)
 let of_json (j : json) : declared_model =
   let g_opt = match j with
     | `Assoc kvs ->
@@ -2084,36 +2323,44 @@ let of_json (j : json) : declared_model =
     | None -> fail "declared model: missing field '%s'" k
   in
   let version = as_int (g "schema_version") in
-  if version <> schema_version then
-    fail "declared model: schema_version %d is not the supported version %d"
-      version schema_version;
-  { dm_schema_version = version;
-    dm_compile_inputs = compile_inputs_of_json (g "compile_inputs");
-    dm_time_unit = of_opt unit_lit_of_json (g "time_unit");
-    dm_description = of_opt as_str (g "description");
-    dm_origin = of_opt as_str (g "origin");
-    dm_dimensions = of_list dimension_of_json (g "dimensions");
-    dm_compartments = of_list compartment_of_json (g "compartments");
-    dm_stratify = of_list stratify_of_json (g "stratify");
-    dm_parameters = of_list parameter_of_json (g "parameters");
-    dm_definitions = of_list definition_of_json (g "definitions");
-    dm_tables = of_list table_of_json (g "tables");
-    dm_time_inputs = of_list time_input_of_json (g "time_inputs");
-    dm_noise = (match g_opt "noise" with
-                | None -> []
-                | Some v -> of_list noise_of_json v);
-    dm_timepoints = of_list timepoint_of_json (g "timepoints");
-    dm_transitions = of_list transition_of_json (g "transitions");
-    dm_ode_equations = of_list ode_of_json (g "ode_equations");
-    dm_balance = of_list balance_of_json (g "balance");
-    dm_initial = of_list initial_of_json (g "initial");
-    dm_observations = of_list observation_of_json (g "observations");
-    dm_interventions = of_list intervention_of_json (g "interventions");
-    dm_events = of_list intervention_of_json (g "events");
-    dm_reactive_interventions =
-      of_list reactive_of_json (g "reactive_interventions");
-    dm_scenarios = of_list scenario_of_json (g "scenarios");
-    dm_simulation = of_opt simulation_of_json (g "simulation");
-    dm_output = of_opt output_of_json (g "output");
-    dm_quantities = of_list quantity_of_json (g "quantities");
-    dm_contrasts = of_list contrast_of_json (g "contrasts") }
+  if not (List.mem version supported_schema_versions) then
+    fail "declared model: schema_version %d is not in supported versions [%s]"
+      version
+      (String.concat ", " (List.map string_of_int supported_schema_versions));
+  let m =
+    { dm_schema_version = version;
+      dm_compile_inputs = compile_inputs_of_json (g "compile_inputs");
+      dm_time_unit = of_opt unit_lit_of_json (g "time_unit");
+      dm_description = of_opt as_str (g "description");
+      dm_origin = of_opt as_str (g "origin");
+      dm_dimensions = of_list dimension_of_json (g "dimensions");
+      dm_compartments = of_list compartment_of_json (g "compartments");
+      dm_stratify = of_list stratify_of_json (g "stratify");
+      dm_parameters = of_list parameter_of_json (g "parameters");
+      dm_definitions = of_list definition_of_json (g "definitions");
+      dm_tables = of_list table_of_json (g "tables");
+      dm_time_inputs = of_list time_input_of_json (g "time_inputs");
+      dm_noise = (match g_opt "noise" with
+                  | None -> []
+                  | Some v -> of_list noise_of_json v);
+      dm_timepoints = of_list timepoint_of_json (g "timepoints");
+      dm_transitions = of_list transition_of_json (g "transitions");
+      dm_ode_equations = of_list ode_of_json (g "ode_equations");
+      dm_balance = of_list balance_of_json (g "balance");
+      dm_initial = of_list initial_of_json (g "initial");
+      dm_observations = of_list observation_of_json (g "observations");
+      dm_interventions = of_list intervention_of_json (g "interventions");
+      dm_events = of_list intervention_of_json (g "events");
+      dm_reactive_interventions =
+        of_list reactive_of_json (g "reactive_interventions");
+      dm_scenarios = of_list scenario_of_json (g "scenarios");
+      dm_simulation = of_opt simulation_of_json (g "simulation");
+      dm_output = of_opt output_of_json (g "output");
+      dm_quantities = of_list quantity_of_json (g "quantities");
+      dm_contrasts = of_list contrast_of_json (g "contrasts") }
+  in
+  let req = required_schema_version m in
+  if version < req then
+    fail "declared model: schema_version %d cannot carry v%d-only constructs"
+      version req;
+  m

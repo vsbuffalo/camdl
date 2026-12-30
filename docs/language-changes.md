@@ -40,6 +40,24 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 No breaking changes to valid models (only ambiguous bare-literal-only `where`
 guards with no dimension binder are now refused with **E431**).
 
+### Declared-model metadata versioning (`declared.schema_version` 1 / 2)
+
+The numerical IR contract (`ir/VERSION = 0.57`) is unchanged. The `declared`
+envelope section (`ocaml/lib/ir/declared.ml`, `rust/crates/declared`) uses
+conditional schema versioning (`SUPPORTED_SCHEMA_VERSIONS = [1, 2]`):
+
+- Models using only v1 declared constructs continue to emit
+  `"schema_version": 1` byte-identically.
+- Models using any v2-only declared construct (`order_by` on `read(...)`
+  dimensions, `advance(D)` actions, `level(D)` tables, or generalized `where`
+  comparisons) emit `"schema_version": 2` with full structural fidelity and
+  resolved `NameRef` dependencies.
+- Both OCaml and Rust readers support versions `1` and `2` and strictly reject
+  v2-only constructs mislabeled as `schema_version = 1`. Older `0.57` binaries
+  continue to simulate and filter v2-declared `0.57` IR models via
+  `DeclaredSection::UnsupportedVersion`, while reporting a clean unsupported
+  declared version message on `camdl diff`.
+
 ---
 
 ## 2026-12-30 — Scheduled cohort advancement (`advance(D)`) in `events {}`
