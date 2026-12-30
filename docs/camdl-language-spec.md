@@ -8380,6 +8380,8 @@ information.
 | E394 | Error   | Disallowed dependency (`t`, `dt`, forcing, or compartment state) or non-scalar `intensity` on a correlated `noise {}` process (§9.8.1) |
 | E395 | Error   | Non-uniform shock column in a correlated `noise {}` allocation table: two non-zero entries in the same trailing component column are not identical (§9.8.1) |
 | E396 | Error   | Constant allocation or intensity constraint violation on a correlated `noise {}` process: cell outside `[0, 1]`, row sum outside `1 ± 1e-9`, or negative/non-finite constant intensity (§9.8.1) |
+| E398 | Error   | Nominal dimension mismatch: an index binder or `level(D)` lookup of one dimension is used in a slot, `init` binder, or `where` guard expecting another dimension, even when the two dimensions share level names (§5.1–§5.2) |
+| E399 | Error   | Ordered dimension required: `consecutive(dim)` or `advance(dim)` is applied to an unordered dimension (such as `read(...)` without `order_by`) (§6.3, §9.4, §13.5) |
 | E524 | Error   | IR backstop: duplicate output driver name across `noise_processes` after expansion (§9.8.1) |
 | E525 | Error   | IR backstop: `shared_overdispersed` draw method names an unknown driver absent from `noise_processes` (§9.8.1) |
 | E526 | Error   | IR backstop: malformed `joint_gamma` process in `noise_processes` (axis/output mismatch, invalid consumer indices, disallowed dependency, or external/source table mismatch) (§9.8.1) |
@@ -8389,6 +8391,10 @@ information.
 | E425 | Error   | A forcing's `lag` that the compiler cannot establish is zero or more: it reads a parameter whose declared range admits a negative value or an `instant` parameter, or is an expression such as a difference (§7, "Lagged forcing") |
 | E426 | Error   | A derived compartment used in a prohibited state-mutating or unsupported position: transition source, `via` dwell source, `transfer` `from`, `init` LHS, `ode` LHS, `balance` target, `set`/`add` target, or explicit `stratify(..., only = [...])` (§3.1) |
 | E427 | Error   | A transition or `transfer(..., to = R)` names a derived compartment `R` as a destination, but `R`'s defining expression is not statically affine in simulated state or its algebraic change under the event's simulated stoichiometry disagrees with the declared multiplicity (§3.1) |
+| E428 | Error   | Invalid symbolic range (`[a0..a9]`) or `order_by` file ordering on a dimension declaration: mismatched prefix/padding, descending endpoints, duplicate level, missing/non-finite/inconsistent/tied `order_by` key, or `order_by` on an inline list (§5, §6.3) |
+| E429 | Error   | Invalid `advance(dim)` action: used outside `events {}`, unsupported schedule form, dimension with fewer than two levels, no eligible integer compartment family, real or hyper-Erlang compartment carrying `dim`, or statically provable concurrent drain conflict (> 100%) on a promoted source cell (§13.5) |
+| E430 | Error   | Invalid compile-time `level(dim)` table declaration: zero axes, physical unit, list cells, undeclared output dimension, `external(...)`, non-literal/unknown output level, shape mismatch, or file `read(...)` missing/duplicate/blank cell or `default = ...` (§6.1) |
+| E431 | Error   | Symbolic `level(dim)` consumer boundary violation: symbolic level used as a numeric value, `init` RHS, `forcing` table, `noise` allocation `fractions`, schedule instant, ordering comparison (`<`, `<=`, `>`, `>=`), comparison with a number, untyped bare-literal guard, or non-level table used inside an index slot (§6.1, §8.2.1, §9.3) |
 | W103 | Warning | Let binding name shadows a stratum value in some dimension                                |
 
 `camdlc FILE.camdl --json-errors` writes the diagnostics to standard error as a
@@ -8402,11 +8408,14 @@ camdlc model.camdl --json-errors 2>errors.json
 
 ### 26.1 Dimension Errors
 
-An index on a compartment, table or `let` family names a level or a binder, one
-per dimension. An index variable that no binder binds is read as a level name,
-so `I[a, s]` with `s` unbound names the cell `I_child_s`, which does not exist,
-and is **E100**. A binder of the wrong dimension in a table slot is **E263**,
-naming each level that is not a level of the slot's dimension.
+An index on a compartment, table, parameter, `let`, or `noise` family names a
+level, a binder, or a nested `level(D)` table lookup, one per dimension. An
+index variable that no binder binds is read as a contextual level literal of the
+slot's dimension; if it is not a level of that dimension, it is **E100** (or
+**E263** for an unknown literal level on a table). A binder or `level(D)` lookup
+of a different dimension in any indexed slot, `init` binder, or `where` guard is
+refused with **E398** before substitution or guard pruning, even when the two
+dimensions share level names (§5.1–§5.2).
 
 ```camdl
 # An index variable that is not bound (I : [age])
