@@ -15291,15 +15291,20 @@ let expand_reactive ctx decls =
     List.map snd instances
   ) decls
 
-(** Static check for provable simultaneous constant event fraction drains
-    summing above 1.0 on the same source compartment at the same in-window
-    effective time (e.g. an [advance(D)] event colliding with another positive
-    drain from a nonterminal cell on the same day). External schedules,
-    out-of-window times, parameter-dependent fractions/times, and distinct
-    sub-grid times that only snap together on a discrete grid are left to
-    runtime/preflight checks. *)
+(** Static drain-conflict check for [advance(D)] events: reject provable
+   in-window simultaneous drains where an [advance(D)] event collides with
+   another positive drain on the same source compartment at the same effective
+   time (combined fractions > 1.0). Non-[advance] event drain conflicts keep
+   their existing runtime/preflight diagnostics, as do external schedules,
+   out-of-window times, parameter-dependent fractions/times, and distinct
+   sub-grid times that only snap together on a discrete grid. *)
 let check_static_event_drain_conflicts ctx (events : Ir.intervention list) : unit =
-  if sim_to_is_anchored ctx then ()
+  let advance_event_names : (string, unit) Hashtbl.t = Hashtbl.create 4 in
+  List.iter (fun (d : intervention_decl) ->
+    if List.exists (function AAdvance _ -> true | _ -> false) d.ivaction then
+      Hashtbl.replace advance_event_names d.ivname ()
+  ) ctx.event_decls;
+  if Hashtbl.length advance_event_names = 0 || sim_to_is_anchored ctx then ()
   else
     let t_start = sim_t_start ctx in
     let t_end = sim_t_end_baked ctx in
@@ -15388,7 +15393,10 @@ let check_static_event_drain_conflicts ctx (events : Ir.intervention list) : uni
           in
           let grp, tail = take_same [] rest in
           let total = List.fold_left (fun acc (_, f, _) -> acc +. f) 0.0 grp in
-          if total > 1.0 +. 1e-12 && List.length grp >= 2 then begin
+          let involves_advance =
+            List.exists (fun (_, _, nm) -> Hashtbl.mem advance_event_names nm) grp
+          in
+          if involves_advance && total > 1.0 +. 1e-12 && List.length grp >= 2 then begin
             let parts =
               List.map (fun (_, f, nm) -> Printf.sprintf "%s (%g)" nm f) grp
             in

@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use declared::{DeclaredError, DeclaredSection, SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS};
+use declared::{DeclaredError, DeclaredSection, SCHEMA_VERSION_V1, SUPPORTED_SCHEMA_VERSIONS};
 
 fn golden_text() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ocaml/golden/sir_basic.ir.json");
@@ -19,7 +19,7 @@ fn golden_text() -> String {
 
 /// How the compiler opens the section: `schema_version` is its first member.
 fn section_opening() -> String {
-    format!(",\"declared\":{{\"schema_version\":{SCHEMA_VERSION}")
+    format!(",\"declared\":{{\"schema_version\":{SCHEMA_VERSION_V1}")
 }
 
 /// The golden with its section's `schema_version` changed to one this build
@@ -63,7 +63,7 @@ fn a_section_of_an_unknown_version_is_a_typed_state_and_the_model_still_loads() 
     // Asking for the declared model names the version found and those read.
     let err = env.declared.recorded().expect_err("an unsupported section has no readable model");
     assert_eq!(err, DeclaredError::UnsupportedVersion { found: 999, supported: SUPPORTED_SCHEMA_VERSIONS });
-    assert_eq!(err.to_string(), "declared model has schema_version 999; this build reads 1");
+    assert_eq!(err.to_string(), "declared model has schema_version 999; this build reads 1, 2");
 }
 
 #[test]
