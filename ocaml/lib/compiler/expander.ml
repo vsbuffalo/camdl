@@ -227,7 +227,7 @@ type residence = {
     It holds four kinds of state. The declarations, grouped by kind in
     source order, are filled by [collect_declarations]; the [via] lowering
     then rewrites [transitions], [comp_decls], [stratifies] and [dim_decls]
-    in place. The lookup tables ([dim_registry], [let_tbl], [comp_tbl] and
+    in place. The lookup tables ([domains], [let_tbl], [comp_tbl] and
     the other [*_tbl] fields) are built once the dimensions are resolved and
     read by name resolution. The accumulators ([diags], [reads],
     [hoisted_rev], [prior_sources], [typed_let_uses], [site_tallies] and the
@@ -344,10 +344,10 @@ type context = {
           whose [file] the parser left empty. *)
   mutable dim_decls       : dimensions_entry list;
       (** The [dimensions] entries as written. *)
-  mutable dim_registry    : (string * string list) list;
-      (** Each dimension with its levels in order, filled by
-          [resolve_dimensions]. Read through [dim_values], which tells an
-          undeclared dimension ([None]) from one with no levels. *)
+  mutable domains         : Domain_registry.t;
+      (** Registered dimensions with nominal identities, levels, and ordering
+          provenance, filled by [resolve_dimensions]. Read through [dim_values]
+          or {!Domain_registry}. *)
   mutable reported_undeclared_dims : (string, unit) Hashtbl.t;
       (** The undeclared dimension names already reported as E263, so that
           one misspelt dimension gives one diagnostic, at the first place
@@ -558,7 +558,7 @@ let empty_context ?(source_dir = "") ?(filename = "<input>") () = {
   source_dir;
   filename;
   dim_decls            = [];
-  dim_registry         = [];
+  domains              = Domain_registry.empty;
   reported_undeclared_dims = Hashtbl.create 8;
   origin               = None;
   let_tbl              = Hashtbl.create 16;
@@ -607,27 +607,14 @@ let empty_context ?(source_dir = "") ?(filename = "<input>") () = {
 
 (* ── Dimension registry accessor ─────────────────────────────────────────── *)
 
-(** Ordered levels of a declared dimension, or [None] when [dim] is not in the
-    registry at all.
+(** The nominal dimension registry populated by [resolve_dimensions]. *)
+let domain_registry ctx : Domain_registry.t = ctx.domains
 
-    The [option] tells "no such dimension" from "a declared dimension with no
-    levels". Answering [[]] for both would let a misspelt dimension resolve to
-    an empty collection, so that a sum over it would be a silent zero; each
-    caller decides at its own site what an undeclared dimension means there.
-    It is an [option], not a [result], because the failure has one shape and
-    the caller already knows the name it asked for; the caller reports it
-    through Diagnostics with a code and a location.
-
-    This is the only lookup of one dimension's levels by name in
-    [ctx.dim_registry].
-    A hand-written [List.assoc_opt] into the registry would re-create the conflation above where the type checker cannot see
-    it, so a source scan in [test_diagnostics.ml] ("dim_registry is read
-    through one accessor") requires exactly one [assoc_opt] on
-    [dim_registry] in [expander.ml] and [inspect.ml]. [List.mem_assoc]
-    membership tests (the E212 redeclaration check and the E214 stratify
-    check) have no default to hide and are not counted. *)
+(** Ordered levels of a declared dimension, or [None] when [dim] is not
+    registered. Distinguishes an undeclared dimension ([None]) from a declared
+    dimension with no levels ([Some []]). *)
 let dim_values ctx dim : string list option =
-  List.assoc_opt dim ctx.dim_registry
+  Domain_registry.level_names_opt ctx.domains dim
 
 (** [dim_values] with the disposition every enumerating caller wants: an
     undeclared dimension contributes no levels. Callers that must report the
@@ -656,7 +643,7 @@ let report_undeclared_dim ctx ~loc dim : bool =
         "declare it in `dimensions { %s = [...] }`, or correct the name — \
          declared dimensions: %s"
         dim
-        (match List.map fst ctx.dim_registry with
+        (match Domain_registry.names ctx.domains with
          | [] -> "(none)"
          | ds -> String.concat ", " ds))
       ();
@@ -1188,7 +1175,7 @@ let load_table_file ctx path ~(td : table_decl) ~(loc : Diagnostics.loc)
           ) ignore_cols;
           (* Refuse unread columns named after any declared dimension not on this table,
              unless acknowledged via `ignore = [...]`. *)
-          let declared_dims = List.map fst ctx.dim_registry in
+          let declared_dims = Domain_registry.names ctx.domains in
           let table_dims_set = List.map (fun (_, d, _) -> d) axis_info in
           List.iter (fun h ->
             if not (List.mem h expected_headers)
@@ -3333,19 +3320,27 @@ let read_dim_column_from_file ctx path col_name =
   | Some result -> result
   | None -> ([], 0, 0)
 
-(** Pass 1: process DDimensions declarations, build dim_registry.
-    Emits info messages for file-derived dimensions. *)
+(** Pass 1: process DDimensions declarations, populate [ctx.domains].
+    Emits warnings for duplicate file rows collapsed into unique levels. *)
 let resolve_dimensions ctx =
+  let is_synthesized_stage name =
+    List.exists (fun r -> r.res_stage_dim = name) ctx.residences
+  in
   List.iter (fun de ->
-    if List.mem_assoc de.dename ctx.dim_registry then
+    if Domain_registry.mem_name ctx.domains de.dename then
       Diagnostics.error ctx.diags
         ~code:"E212"
         ~loc:Diagnostics.no_loc
         ~message:(Printf.sprintf "dimension '%s' is declared more than once in dimensions {}" de.dename)
         ()
     else begin
-      let levels = match de.desrc with
-        | DInline vs -> vs
+      let levels, ordering, source = match de.desrc with
+        | DInline vs ->
+          let source =
+            if is_synthesized_stage de.dename then Domain_registry.Src_synthesized_stage
+            else Domain_registry.Src_inline
+          in
+          (vs, Domain_registry.Ordered Domain_registry.Declared, source)
         | DRead { fn_name; path; col_kw; col } ->
           (* The parser accepts any [IDENT(STRING, IDENT = STRING)] here, so
              [load("pop.tsv", column = "patch")] and
@@ -3382,14 +3377,20 @@ let resolve_dimensions ctx =
                  collapsed to %d unique levels (of %d total)"
                 de.dename path col n_dups (List.length vs) n_rows)
               ();
-          vs
+          (vs,
+           Domain_registry.Unordered,
+           Domain_registry.Src_file { path; column = col; order_by = None })
       in
-      ctx.dim_registry <- ctx.dim_registry @ [(de.dename, levels)]
+      let loc = diag_loc_of_ast_ctx ctx de.despan in
+      (match Domain_registry.register ctx.domains
+               ~name:de.dename ~levels ~ordering ~source ~loc with
+       | Ok (_, reg') -> ctx.domains <- reg'
+       | Error (`Duplicate _) -> ())
     end
   ) ctx.dim_decls;
-  (* Validate: every stratify dimension must be in dim_registry *)
+  (* Validate: every stratify dimension must be registered *)
   List.iter (fun sd ->
-    if not (List.mem_assoc sd.sdim ctx.dim_registry) then
+    if not (Domain_registry.mem_name ctx.domains sd.sdim) then
       Diagnostics.error ctx.diags
         ~code:"E214"
         ~loc:Diagnostics.no_loc
@@ -3594,7 +3595,7 @@ let check_declaration_names ctx =
     end
   ) (List.rev !order)
 
-(** Build O(1) lookup tables from the declaration lists and dim_registry.
+(** Build O(1) lookup tables from the declaration lists and [ctx.domains].
     Call after resolve_dimensions so expanded indexed param names are known. *)
 let build_lookup_tables ctx =
   (* let bindings: name -> binding *)
@@ -3812,19 +3813,15 @@ let table_dims ctx tname : string list option =
 
     There is no "did you mean" hint; the hint lists every valid level. *)
 let dim_value_index ctx ~loc dim_name value_name =
-  match dim_values ctx dim_name with
+  match Domain_registry.find_by_name ctx.domains dim_name with
   | None ->
     ignore (report_undeclared_dim ctx ~loc dim_name : bool);
     0.0
-  | Some values ->
-    let rec find i = function
-      | []                         -> None
-      | v :: _ when v = value_name -> Some i
-      | _ :: rest                  -> find (i + 1) rest
-    in
-    (match find 0 values with
-     | Some i -> float_of_int i
+  | Some info ->
+    (match Domain_registry.lookup_level ctx.domains info.id value_name with
+     | Some v -> float_of_int v.ordinal
      | None ->
+       let values = Array.to_list info.levels in
        Diagnostics.error ctx.diags
          ~code:"E263" ~loc
          ~message:(Printf.sprintf
@@ -3922,7 +3919,7 @@ let resolve_index ctx (env : (string * string) list) idx =
   match List.assoc_opt idx env with
   | Some concrete -> concrete
   | None ->
-    let all_vals = List.concat_map snd ctx.dim_registry in
+    let all_vals = Domain_registry.all_level_names ctx.domains in
     if List.mem idx all_vals then idx
     else begin
       Diagnostics.error ctx.diags
@@ -5088,7 +5085,7 @@ let index_item_source_str item : string option =
 let binder_over_dim ctx env d : string option =
   let levels = dim_levels_or_empty ctx d in
   let owns_uniquely lvl =
-    1 = List.length (List.filter (fun (_, ls) -> List.mem lvl ls) ctx.dim_registry)
+    1 = List.length (Domain_registry.domains_containing_level ctx.domains lvl)
   in
   match List.filter (fun (_, v) -> List.mem v levels && owns_uniquely v) env with
   | [(binder, _)] -> Some binder
@@ -6016,7 +6013,7 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
            "declare it in `dimensions { %s = [...] }`, or correct the name — \
             declared dimensions: %s"
            d
-           (match List.map fst ctx.dim_registry with
+           (match Domain_registry.names ctx.domains with
             | [] -> "(none)"
             | ds -> String.concat ", " ds))
          ();
@@ -6736,7 +6733,7 @@ let cartesian_product ?(loc = Diagnostics.no_loc) ibs ctx =
            `dimensions { %s = [...] }`, or correct the name — declared \
            dimensions: %s"
           d d
-          (match List.map fst ctx.dim_registry with
+          (match Domain_registry.names ctx.domains with
            | [] -> "(none)"
            | ds -> String.concat ", " ds))
         ()) bad;
@@ -6749,18 +6746,22 @@ let cartesian_product ?(loc = Diagnostics.no_loc) ibs ctx =
       if vals = [] then None
       else Some (List.map (fun vv -> [(v, vv)]) vals)
     | IConsec (v, vn, d) ->
-      let vals = dim_levels_or_empty ctx d in
-      let n = List.length vals in
-      if n < 2 then None
-      else begin
-        (* Only generate pairs for valid consecutive positions i < n-1 *)
-        let pairs = List.filteri (fun i _ -> i < n - 1) vals
-          |> List.mapi (fun i vv ->
-               let vv_next = List.nth vals (i + 1) in
-               [(v, vv); (vn, vv_next)])
-        in
-        if pairs = [] then None else Some pairs
-      end
+      (match Domain_registry.find_by_name ctx.domains d with
+       | None -> None
+       | Some info ->
+         match Domain_registry.as_ordered ~allow_unordered:true ctx.domains info.id
+                 ~use:loc ~use_construct:(Printf.sprintf "consecutive(%s)" d) with
+         | Error diag ->
+           Diagnostics.emit ctx.diags diag;
+           None
+         | Ok od ->
+           let pairs =
+             Domain_registry.adjacent_pairs od
+             |> List.map (fun (a, b) ->
+                  [ (v, Domain_registry.level_label ctx.domains a);
+                    (vn, Domain_registry.level_label ctx.domains b) ])
+           in
+           if pairs = [] then None else Some pairs)
     | IStages _ -> None   (* replaced by [lower_stage_forms] *)
     | IComp v ->
       (* Iterate over all base compartment names (Integer kind only) *)
@@ -6863,7 +6864,7 @@ let expand_transition_name ctx tname : string list option =
     `where a == chld` never is. Emits E217 for each bad identifier found. *)
 let check_guard_compile_time ?(loc = Diagnostics.no_loc)
     ?(advice = "use it in the rate expression instead") ctx decl_name loop_vars guard =
-  let all_dim_levels = List.concat_map snd ctx.dim_registry in
+  let all_dim_levels = Domain_registry.all_level_names ctx.domains in
   let param_names = List.filter_map (function
     | PScalar  p -> Some p.pname
     | PIndexed p -> Some p.pname
@@ -10824,7 +10825,7 @@ let expand_tables ctx =
              | None, false -> None
            in
            let ext_declared_dims =
-             List.map fst ctx.dim_registry |> List.sort compare
+             Domain_registry.names ctx.domains |> List.sort compare
            in
            Some (Ir.External { Ir.ext_name; ext_cell; ext_default; ext_scale = scale; ext_ignore = ignore_cols; ext_declared_dims }))
       | inline_expr ->
@@ -15433,7 +15434,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
                   "declare it in `dimensions { %s = [...] }`, or correct the \
                    name — declared dimensions: %s"
                   d
-                  (match List.map fst ctx.dim_registry with
+                  (match Domain_registry.names ctx.domains with
                    | [] -> "(none)"
                    | ds -> String.concat ", " ds))
                 ();
@@ -19320,7 +19321,7 @@ let lower_lets_on_own ctx (lbs : let_binding list) : Ir.let_entry list =
     | Ok e    -> entry name (Ir.LetLowered e)
     | Error m -> entry name (Ir.LetUnlowerable m)
   in
-  let is_level v = List.exists (fun (_, lvls) -> List.mem v lvls) ctx.dim_registry in
+  let is_level v = Domain_registry.domains_containing_level ctx.domains v <> [] in
   List.concat_map (fun (lb : let_binding) ->
     let loc = lb.lloc in
     if Hashtbl.mem ctx.cyclic_lets lb.lname then

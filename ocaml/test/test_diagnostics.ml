@@ -843,19 +843,15 @@ let test_corpus_check_compile_parity () =
       "check ↔ compile error-code divergence on %d fixture(s):\n    %s"
       (List.length divergences) (String.concat "\n    " divergences)
 
-(* ── One lookup site for `dim_registry` ──────────────────────────────────────
+(* ── One lookup site for dimension levels ────────────────────────────────────
 
-   `Expander.dim_values` is the accessor for a dimension's levels, and it
-   returns `option` so "no such dimension" is distinct from "a dimension with
-   no levels". A hand-inlined `List.assoc_opt <d> ctx.dim_registry` with a
-   `[]` fallback merges the two again, and the type checker cannot see it. So
-   the invariant is pinned by a source scan: every value lookup into
-   `dim_registry` in `expander.ml` and `inspect.ml` goes through the one
-   accessor.
-
-   `List.mem_assoc … ctx.dim_registry` is not counted: it is a membership
-   test (the E212 redeclaration guard and the E214 stratify check), not a
-   levels lookup, and it has no default to hide. *)
+   `Expander.dim_values` (backed by `Domain_registry.level_names_opt`) returns
+   `option` so "no such dimension" is distinct from "a dimension with no
+   levels". Raw `assoc_opt` lookups over an unencapsulated dimension list would
+   re-create that conflation where the type checker cannot see it. The scan
+   pins that `expander.ml` and `inspect.ml` have zero raw `dim_registry`
+   accesses and route level lookups through `Domain_registry.level_names_opt`
+   inside `Expander.dim_values`. *)
 let dim_registry_lookup_lines () : (string * int * string) list =
   let files =
     List.filter (fun p ->
@@ -872,7 +868,8 @@ let dim_registry_lookup_lines () : (string * int * string) list =
     String.split_on_char '\n' (read_file path)
     |> List.mapi (fun i l -> (i + 1, l))
     |> List.filter_map (fun (n, l) ->
-         if has "dim_registry" l && has "assoc_opt" l
+         if has "Domain_registry.level_names_opt" l
+            || (has "dim_registry" l && has "assoc_opt" l)
          then Some (Filename.basename path, n, String.trim l) else None)
   ) files
 
@@ -886,7 +883,7 @@ let test_dim_registry_single_lookup_site () =
   | [(_, _, _)] -> ()
   | _ ->
     Alcotest.failf
-      "expected exactly ONE `assoc_opt … dim_registry` lookup (inside \
+      "expected exactly ONE `Domain_registry.level_names_opt` lookup (inside \
        Expander.dim_values); found %d — route the others through the accessor:\n  %s"
       (List.length sites)
       (String.concat "\n  "
