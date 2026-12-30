@@ -136,6 +136,72 @@ let mismatch_diag reg ~loc ~ref_text ~(axis : Domain_registry.axis)
               exp_info.name exp_info.name)
          ())
 
+let align_items_to_axes ?(require_complete = false)
+    (axes : Domain_registry.axis list) (items : Ast.index_item list)
+    : (Domain_registry.axis * Ast.expr) list option =
+  let has_named =
+    List.exists (function Ast.INamed _ -> true | Ast.IPosn _ | Ast.IStage _ -> false) items
+  in
+  let has_posn =
+    List.exists (function Ast.IPosn _ -> true | Ast.INamed _ | Ast.IStage _ -> false) items
+  in
+  if has_named && has_posn then None
+  else if has_named then
+    if require_complete then
+      let seen = Hashtbl.create (List.length axes) in
+      let ok = ref true in
+      List.iter
+        (function
+          | Ast.INamed (lbl, _) ->
+            if not (List.exists (fun (a : Domain_registry.axis) -> String.equal a.label lbl) axes)
+               || Hashtbl.mem seen lbl
+            then ok := false
+            else Hashtbl.add seen lbl ()
+          | Ast.IPosn _ | Ast.IStage _ -> ok := false)
+        items;
+      if not !ok || List.length items <> List.length axes then None
+      else
+        let rec gather acc = function
+          | [] -> Some (List.rev acc)
+          | (a : Domain_registry.axis) :: rest ->
+            (match
+               List.find_map
+                 (function
+                   | Ast.INamed (lbl, e) when String.equal lbl a.label -> Some e
+                   | _ -> None)
+                 items
+             with
+             | Some e -> gather ((a, e) :: acc) rest
+             | None -> None)
+        in
+        gather [] axes
+    else
+      let pairs =
+        List.filter_map
+          (function
+            | Ast.INamed (lbl, e) ->
+              Option.map
+                (fun axis -> (axis, e))
+                (List.find_opt (fun (a : Domain_registry.axis) -> String.equal a.label lbl) axes)
+            | Ast.IPosn _ | Ast.IStage _ -> None)
+          items
+      in
+      Some pairs
+  else if require_complete && List.length items <> List.length axes then
+    None
+  else
+    let rec pair_pos acc ax_list it_list =
+      match ax_list, it_list with
+      | axis :: ax_rest, Ast.IPosn e :: it_rest ->
+        pair_pos ((axis, e) :: acc) ax_rest it_rest
+      | _ :: _, _ :: _ when require_complete -> None
+      | _ :: ax_rest, _ :: it_rest -> pair_pos acc ax_rest it_rest
+      | [], [] -> Some (List.rev acc)
+      | _, _ when require_complete -> None
+      | [], _ | _, [] -> Some (List.rev acc)
+    in
+    pair_pos [] axes items
+
 let rec check_slot ~level_table reg env ~loc ~ref_text ~(axis : Domain_registry.axis)
     (e : Ast.expr) : Diagnostics.diagnostic list =
   let exp_info = Domain_registry.find_by_id reg axis.domain in
@@ -214,34 +280,14 @@ and check_reference ?(level_table = fun _ -> None) reg env ~loc ~base
   if axes = [] || items = [] then []
   else
     let ref_text = format_ref base items in
-    let has_named =
-      List.exists (function Ast.INamed _ -> true | Ast.IPosn _ | Ast.IStage _ -> false) items
-    in
-    let has_posn =
-      List.exists (function Ast.IPosn _ -> true | Ast.INamed _ | Ast.IStage _ -> false) items
-    in
-    if has_named && has_posn then
+    match align_items_to_axes ~require_complete:false axes items with
+    | None ->
       (* Mixed positional and named indices are refused with E326. *)
       []
-    else if has_named then
+    | Some aligned ->
       List.concat_map
-        (function
-          | Ast.INamed (lbl, e) ->
-            (match List.find_opt (fun (a : Domain_registry.axis) -> String.equal a.label lbl) axes with
-             | Some axis -> check_slot ~level_table reg env ~loc ~ref_text ~axis e
-             | None -> [])
-          | Ast.IPosn _ | Ast.IStage _ -> [])
-        items
-    else
-      let rec pair_pos acc ax_list it_list =
-        match ax_list, it_list with
-        | axis :: ax_rest, Ast.IPosn e :: it_rest ->
-          let ds = check_slot ~level_table reg env ~loc ~ref_text ~axis e in
-          pair_pos (List.rev_append ds acc) ax_rest it_rest
-        | _ :: ax_rest, _ :: it_rest -> pair_pos acc ax_rest it_rest
-        | [], _ | _, [] -> List.rev acc
-      in
-      pair_pos [] axes items
+        (fun (axis, e) -> check_slot ~level_table reg env ~loc ~ref_text ~axis e)
+        aligned
 
 let check_init_bindings reg ~loc ~comp ~(axes : Domain_registry.axis list)
     ~(bindings : Ast.index_binding list) : Diagnostics.diagnostic list =

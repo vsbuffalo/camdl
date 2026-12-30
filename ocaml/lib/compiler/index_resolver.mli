@@ -70,6 +70,18 @@ val level_consumer_error :
   unit ->
   Diagnostics.diagnostic
 
+(** Aligns positional or named index arguments [items] against declared [axes]
+    in declared axis order. Returns [None] when positional and named items are
+    mixed, or (when [~require_complete:true]) when arity mismatches, an axis is
+    missing or duplicated, or an unknown axis label is supplied. Both
+    {!check_reference} and compile-time [level(D)] evaluation share this helper
+    so axis-order semantics cannot diverge. *)
+val align_items_to_axes :
+  ?require_complete:bool ->
+  Domain_registry.axis list ->
+  Ast.index_item list ->
+  (Domain_registry.axis * Ast.expr) list option
+
 (** Checks an indexed reference [base[items]] against its expected nominal
     [axes] under [env], recursively checking any nested [level(D)] lookups in
     index slots. Returns every [E398] / [E431] diagnostic found. *)

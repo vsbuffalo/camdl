@@ -4178,37 +4178,20 @@ let rec eval_index_expr ctx env (e : expr) : string option =
     (match Hashtbl.find_opt ctx.level_tables tname with
      | None -> None
      | Some (axes, _out_dim, strides, cells) ->
-       let has_named = List.exists (function INamed _ -> true | _ -> false) items in
-       let has_posn = List.exists (function IPosn _ -> true | _ -> false) items in
-       if has_named && has_posn then None
-       else
-         let ordered_exprs =
-           if has_named then
-             List.map (fun (a : Domain_registry.axis) ->
-               List.find_map (function
-                 | INamed (lbl, sub) when String.equal lbl a.label -> Some sub
-                 | _ -> None) items
-             ) axes
-           else
-             let n_axes = List.length axes in
-             List.init n_axes (fun i ->
-               match List.nth_opt items i with
-               | Some (IPosn sub) -> Some sub
-               | _ -> None)
-         in
-         let rec eval_ords acc ax_list expr_list =
-           match ax_list, expr_list with
-           | [], [] -> Some (List.rev acc)
-           | (ax : Domain_registry.axis) :: ax_tl, Some sub :: e_tl ->
+       match Index_resolver.align_items_to_axes ~require_complete:true axes items with
+       | None -> None
+       | Some aligned ->
+         let rec eval_ords acc = function
+           | [] -> Some (List.rev acc)
+           | ((ax : Domain_registry.axis), sub) :: rest ->
              (match eval_index_expr ctx env sub with
               | None -> None
               | Some lv ->
                 (match Domain_registry.lookup_level ctx.domains ax.domain lv with
                  | None -> None
-                 | Some iv -> eval_ords (iv.ordinal :: acc) ax_tl e_tl))
-           | _ -> None
+                 | Some iv -> eval_ords (iv.ordinal :: acc) rest))
          in
-         match eval_ords [] axes ordered_exprs with
+         match eval_ords [] aligned with
          | None -> None
          | Some ords ->
            let offset = List.fold_left2 (fun acc o s -> acc + o * s) 0 ords strides in
@@ -21030,7 +21013,11 @@ let check_nominal_indices ctx : unit =
      | Some (SchedAt ps) ->
        List.iter (fun p ->
          check_nominal_expr_in ~obs_flow_axes ctx ~default_loc:loc env (Time_pos.expr p)) ps
-     | None -> ())
+     | None -> ());
+    (match od.ocovers with
+     | Some { ocv_span = Some p; _ } ->
+       check_nominal_expr_in ~obs_flow_axes ctx ~default_loc:loc env (Time_pos.expr p)
+     | _ -> ())
   ) ctx.obs_decls;
   (* 8. Interventions and events (guards, actions, schedules) *)
   let check_iv (iv : intervention_decl) =
@@ -21084,7 +21071,58 @@ let check_nominal_indices ctx : unit =
     List.iter (fun (ma : map_assign) ->
       check_nominal_expr_in ctx ~default_loc:loc [] ma.ma_rhs)
       (rp.rp_to_model @ rp.rp_from_model)
-  ) ctx.reparam_decls
+  ) ctx.reparam_decls;
+  (* 12. Parameters (bounds and priors), timepoints, scenarios, contrasts,
+         simulate, and output schedules *)
+  List.iter (fun (pd : param_decl) ->
+    let pbounds, pprior, pspan =
+      match pd with
+      | PScalar { pbounds; pprior; pspan; _ }
+      | PIndexed { pbounds; pprior; pspan; _ } -> (pbounds, pprior, pspan)
+    in
+    let loc = diag_loc_of_ast_ctx ctx pspan in
+    Option.iter (fun b ->
+      let lo, hi = bounds_exprs b in
+      check_nominal_expr_in ctx ~default_loc:loc [] lo;
+      check_nominal_expr_in ctx ~default_loc:loc [] hi) pbounds;
+    Option.iter (fun (ps : prior_spec) ->
+      List.iter (fun (_, e) -> check_nominal_expr_in ctx ~default_loc:loc [] e) ps.ps_args) pprior
+  ) ctx.param_decls;
+  List.iter (fun (tp : timepoint_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx tp.tpspan in
+    check_nominal_expr_in ctx ~default_loc:loc [] (Time_pos.expr tp.tptime)
+  ) ctx.timepoint_decls;
+  List.iter (fun (sc : scenario_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx sc.scspan in
+    List.iter (function
+      | ScSet kvs | ScScale kvs ->
+        List.iter (fun (_, e) -> check_nominal_expr_in ctx ~default_loc:loc [] e) kvs
+      | ScTEnd p ->
+        check_nominal_expr_in ctx ~default_loc:loc [] (Time_pos.expr p)
+      | ScLabel _ | ScEnable _ | ScDisable _ | ScCompose _ | ScExtends _ -> ()
+    ) sc.scfields
+  ) ctx.scenario_decls;
+  List.iter (fun (cd : contrast_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx cd.cd_span in
+    check_nominal_expr_in ~quantity_axes ctx ~default_loc:loc [] cd.cd_body
+  ) ctx.contrast_decls;
+  Option.iter (fun (sim : simulate_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx sim.sim_span in
+    check_nominal_expr_in ctx ~default_loc:loc [] (Time_pos.expr sim.sim_from);
+    check_nominal_expr_in ctx ~default_loc:loc [] (Time_pos.expr sim.sim_to);
+    Option.iter (fun p -> check_nominal_expr_in ctx ~default_loc:loc [] (Time_pos.expr p)) sim.sim_dt;
+    Option.iter (fun (e, _) -> check_nominal_expr_in ctx ~default_loc:loc [] e) sim.sim_atol;
+    Option.iter (fun (e, _) -> check_nominal_expr_in ctx ~default_loc:loc [] e) sim.sim_rtol
+  ) ctx.simulate;
+  Option.iter (fun (out : output_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx out.out_span in
+    Option.iter (fun (ot : output_traj_decl) ->
+      match ot.otschedule with
+      | SchedEvery p -> check_nominal_expr_in ctx ~default_loc:loc [] (Time_pos.expr p)
+      | SchedAt ps ->
+        List.iter (fun p -> check_nominal_expr_in ctx ~default_loc:loc [] (Time_pos.expr p)) ps
+    ) out.out_trajectories
+  ) ctx.output_decl
 
 let lower_define ctx (lb : let_binding) : (Ir.let_entry, Diagnostics.diagnostic list) result =
   let loc = diag_loc_of_ast_ctx ctx lb.lloc in

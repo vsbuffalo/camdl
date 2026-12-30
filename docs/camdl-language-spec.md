@@ -1731,12 +1731,23 @@ ordinary binders and keyed lookups enumerate the distinct values in first-occurr
 order, while order-dependent constructs (`consecutive(dim)` in §9.4 and
 `advance(dim)` in §13.5) are refused with **E399**.
 
+```camdl
+dimensions {
+  patch = read("data/lga_pop.tsv", column = "patch")
+}
+
+stratify(by = patch)
+
+tables {
+  pop[patch] : count = read("data/lga_pop.tsv")
+}
+```
+
 To give a file-read dimension an explicit adjacency order, supply a finite
 numeric key column with `order_by = "key_col"`:
 
 ```camdl
 dimensions {
-  patch  = read("data/lga_pop.tsv", column = "patch")
   cohort = read("data/cohorts.tsv", column = "cohort", order_by = "ordinal")
 }
 ```

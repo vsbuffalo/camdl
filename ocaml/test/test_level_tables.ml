@@ -148,6 +148,62 @@ simulate { from = 0 'days  to = 5 'days }
     Alcotest.(check bool) "used cell change alters IR" false
       (String.equal (model_json d_inline) (model_json d_used_changed));
 
+    (* Non-square 2 x 3 level table: verify multidimensional strides AND
+       reversed named-axis reordering produce exact per-cell parameter selection
+       in compiled IR (distinguishing row-major strides from transposed strides). *)
+    let src_2x3 = {|
+time_unit = 'days
+dimensions {
+  row = [r0, r1]
+  col = [c0, c1, c2]
+  grp = [g0, g1, g2, g3, g4, g5]
+}
+compartments { S, I }
+stratify(by = row)
+stratify(by = col)
+parameters {
+  rate_g[grp] : rate in [0.01, 1.0]
+}
+tables {
+  cell_of[r: row, c: col] : level(grp) = [
+    [g0, g1, g2],
+    [g3, g4, g5]
+  ]
+}
+transitions {
+  inf_pos[r in row, c in col] : S[r, c] --> I[r, c] @ rate_g[cell_of[r, c]] * S[r, c]
+  inf_nam[r in row, c in col] : S[r, c] --> I[r, c] @ rate_g[cell_of[c = c, r = r]] * S[r, c]
+}
+init { S[r in row, c in col] = 100  I[r in row, c in col] = 1 }
+simulate { from = 0 'days  to = 5 'days }
+|} in
+    let d_2x3 = expect_ok ~label:"non-square 2x3 level table with positional & reversed named axes" (compile_mem src_2x3) in
+    let check_rate_param tr_name expected_param =
+      match List.find_opt (fun (t : Ir.transition) -> t.name = tr_name) d_2x3.model.transitions with
+      | None -> Alcotest.failf "missing transition %s" tr_name
+      | Some t ->
+        let rate_json = Yojson.Safe.to_string (Serde.expr_to_json t.rate) in
+        let needle = Printf.sprintf "\"%s\"" expected_param in
+        let has_param =
+          let n = String.length needle in
+          let m = String.length rate_json in
+          let rec scan i =
+            if i + n > m then false
+            else if String.sub rate_json i n = needle then true
+            else scan (i + 1)
+          in
+          scan 0
+        in
+        Alcotest.(check bool)
+          (Printf.sprintf "%s selects %s" tr_name expected_param)
+          true has_param
+    in
+    List.iter (fun (r, c, g) ->
+      check_rate_param (Printf.sprintf "inf_pos_%s_%s" r c) ("rate_g_" ^ g);
+      check_rate_param (Printf.sprintf "inf_nam_%s_%s" r c) ("rate_g_" ^ g)
+    ) [ ("r0","c0","g0"); ("r0","c1","g1"); ("r0","c2","g2");
+        ("r1","c0","g3"); ("r1","c1","g4"); ("r1","c2","g5") ];
+
     (* 2D level table with named axes *)
     let src_2d = {|
 time_unit = 'days
@@ -463,7 +519,22 @@ transitions {
 }
 init { S[a in age, s in sex] = 100  I[a in age, s in sex] = 1 }
 simulate { from = 0 'days  to = 5 'days }
-|})
+|});
+
+  (* 13. Level lookup in scenario set and simulate from -> E431 *)
+  expect_error_code ~code:"E431" ~label:"level lookup in scenario set"
+    (compile_mem (hdr ^ {|
+transitions { inf[a in cohort] : S[a] --> I[a] @ beta * S[a] }
+scenarios { sc { set = { beta = mixing[k00] } } }
+init { S[a in cohort] = 100  I[a in cohort] = 1 }
+simulate { from = 0 'days  to = 5 'days }
+|}));
+  expect_error_code ~code:"E431" ~label:"level lookup in simulate from"
+    (compile_mem (hdr ^ {|
+transitions { inf[a in cohort] : S[a] --> I[a] @ beta * S[a] }
+init { S[a in cohort] = 100  I[a in cohort] = 1 }
+simulate { from = mixing[k00]  to = 5 'days }
+|}))
 
 let () =
   Alcotest.run "Level_tables"
