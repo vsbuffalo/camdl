@@ -138,10 +138,8 @@ val resolve_dim_axes : t -> string list -> (axis list, string) result
 
 (** Checks that [id] is ordered and returns an {!ordered_domain} witness, or an
     [E399] diagnostic located at [use] naming [use_construct] and the ordering
-    migration. When [allow_unordered] is [true] (default [false]), an unordered
-    dimension is accepted without error to preserve pre-enforcement callers. *)
+    migration. *)
 val as_ordered :
-  ?allow_unordered:bool ->
   t ->
   Domain_id.t ->
   use:Diagnostics.loc ->
@@ -155,6 +153,21 @@ val adjacent_pairs : ordered_domain -> (index_val * index_val) list
 (** Nominal identity of the witnessed ordered dimension. *)
 val ordered_id : ordered_domain -> Domain_id.t
 
-(** Provenance of the witnessed ordering, or [None] when admitted via
-    [allow_unordered]. *)
-val ordered_source : ordered_domain -> order_source option
+(** Provenance of the witnessed ordering. *)
+val ordered_source : ordered_domain -> order_source
+
+(** Maximum number of levels a single symbolic range [lo..hi] may expand to,
+    checked before allocation. *)
+val max_symbolic_range_levels : int
+
+(** Expands a symbolic range [lo..hi] into an ascending inclusive list of level
+    labels. Splits each endpoint at its maximal trailing decimal digit run,
+    requires the same nonempty prefix, ascending bounds, equal digit widths
+    whenever either suffix has leading zeros, and size at most
+    {!max_symbolic_range_levels}. Returns [Error (message, hint)] on violation. *)
+val expand_symbolic_range :
+  lo:string -> hi:string -> (string list, string * string option) result
+
+(** Best-effort expansion of AST dimension items for syntax-only consumers such
+    as LaTeX rendering; malformed ranges fall back to their endpoint spellings. *)
+val expand_dim_items_best_effort : Ast.dim_item list -> string list

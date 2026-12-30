@@ -595,6 +595,7 @@
 %token COLON       (* : *)
 %token COMMA       (* , *)
 %token DOT         (* . — observations.<stream> accessor (v1.1 quantities) *)
+%token DOTDOT      (* .. — symbolic dimension ranges, e.g. k00..k44 *)
 %token LBRACE RBRACE
 %token LBRACKET RBRACKET
 %token LPAREN RPAREN
@@ -1924,10 +1925,32 @@ dim_entry:
           despan = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos } }
 
 dim_source_expr:
-  | LBRACKET vs = separated_list(COMMA, IDENT) RBRACKET
-      { DInline vs }
-  | fn = IDENT LPAREN path = STRING COMMA kwname = IDENT EQ col = STRING RPAREN
-      { DRead { fn_name = fn; path; col_kw = kwname; col } }
+  | LBRACKET items = separated_list(COMMA, dim_item) RBRACKET
+      { if List.for_all (function DItemLevel _ -> true | _ -> false) items then
+          DInline (List.map (function DItemLevel (s, _) -> s | _ -> "") items)
+        else
+          DInlineItems items }
+  | LBRACKET items = separated_list(COMMA, dim_item) RBRACKET
+    LPAREN kvs = separated_nonempty_list(COMMA, dim_read_kw) RPAREN
+      { DInlineItems (items @ List.map (fun (k, v, l) -> DItemBadKw (k, v, l)) kvs) }
+  | fn = IDENT LPAREN LBRACKET items = separated_list(COMMA, dim_item) RBRACKET
+    COMMA kvs = separated_nonempty_list(COMMA, dim_read_kw) RPAREN
+      { ignore fn;
+        DInlineItems (items @ List.map (fun (k, v, l) -> DItemBadKw (k, v, l)) kvs) }
+  | fn = IDENT LPAREN path = STRING COMMA kvs = separated_nonempty_list(COMMA, dim_read_kw) RPAREN
+      { DRead { fn_name = fn; path; kwargs = kvs } }
+
+dim_item:
+  | v = IDENT
+      { DItemLevel (v, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
+  | lo = IDENT DOTDOT hi = IDENT
+      { DItemRange (lo, hi, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
+  | kw = IDENT EQ v = STRING
+      { DItemBadKw (kw, v, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
+
+dim_read_kw:
+  | kw = IDENT EQ v = STRING
+      { (kw, v, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
 
 (* ── Stratify ────────────────────────────────────────────────────────────── *)
 

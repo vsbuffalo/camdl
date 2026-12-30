@@ -3320,6 +3320,137 @@ let read_dim_column_from_file ctx path col_name =
   | Some result -> result
   | None -> ([], 0, 0)
 
+(** Read unique values from a named column in a file, ordered ascending by a
+    finite numeric [order_by] key column.
+    Reports E428 on: missing [order_by] column, missing/blank/non-numeric/non-finite
+    key, repeated rows for one level disagreeing on key, or ties across distinct
+    levels (never broken by level name).
+    Returns (sorted_levels, n_rows, n_consistent_duplicates). *)
+let read_ordered_dim_column_from_file ctx ~loc ~dim_name path col_name order_col =
+  let col_pos = ref (-1) in
+  let ord_pos = ref (-1) in
+  let seen : (string, float * int) Hashtbl.t = Hashtbl.create 16 in
+  let entries = ref [] in
+  let n_rows = ref 0 in
+  let n_dups = ref 0 in
+  let on_header headers =
+    (match List.find_index (fun h -> h = col_name) headers with
+     | Some i -> col_pos := i
+     | None ->
+       Diagnostics.error ctx.diags
+         ~code:"E218"
+         ~loc
+         ~message:(Printf.sprintf "column '%s' not found in %s (headers: %s)"
+           col_name path (String.concat ", " headers))
+         ());
+    (match List.find_index (fun h -> h = order_col) headers with
+     | Some i -> ord_pos := i
+     | None ->
+       Diagnostics.error ctx.diags
+         ~code:"E428"
+         ~loc
+         ~message:(Printf.sprintf
+           "dimension '%s': order_by column '%s' not found in %s (headers: %s)"
+           dim_name order_col path (String.concat ", " headers))
+         ~hint:"name a numeric column present in the file header"
+         ())
+  in
+  let on_row row_num cols =
+    incr n_rows;
+    if !col_pos >= 0 && !ord_pos >= 0 then
+      match List.nth_opt cols !col_pos with
+      | None -> ()
+      | Some cell ->
+        let v = String.trim cell in
+        if v <> "" then begin
+          let raw_key =
+            match List.nth_opt cols !ord_pos with
+            | Some k -> String.trim k
+            | None -> ""
+          in
+          if raw_key = "" then
+            Diagnostics.error ctx.diags
+              ~code:"E428"
+              ~loc
+              ~message:(Printf.sprintf
+                "dimension '%s': missing order_by key in %s column \"%s\" for level '%s' (row %d)"
+                dim_name path order_col v row_num)
+              ~hint:"every level must have a finite numeric key in the order_by column"
+              ()
+          else
+            match float_of_string_opt raw_key with
+            | Some k when Float.is_finite k ->
+              (match Hashtbl.find_opt seen v with
+               | Some (prev_k, prev_row) ->
+                 if k <> prev_k then
+                   Diagnostics.error ctx.diags
+                     ~code:"E428"
+                     ~loc
+                     ~message:(Printf.sprintf
+                       "dimension '%s': repeated rows for level '%s' disagree on %s column \"%s\" (%g at row %d vs %g at row %d)"
+                       dim_name v path order_col prev_k prev_row k row_num)
+                     ~hint:"assign one consistent numeric key to each level"
+                     ()
+                 else
+                   incr n_dups
+               | None ->
+                 Hashtbl.add seen v (k, row_num);
+                 entries := (v, k) :: !entries)
+            | _ ->
+              Diagnostics.error ctx.diags
+                ~code:"E428"
+                ~loc
+                ~message:(Printf.sprintf
+                  "dimension '%s': non-numeric or non-finite order_by key '%s' in %s column \"%s\" for level '%s' (row %d)"
+                  dim_name raw_key path order_col v row_num)
+                ~hint:"order_by keys must be finite numbers (fractional and negative values are allowed)"
+                ()
+        end
+  in
+  let on_done () =
+    let sorted =
+      List.sort (fun (l1, k1) (l2, k2) ->
+        let c = Float.compare k1 k2 in
+        if c <> 0 then c else String.compare l1 l2) !entries
+    in
+    let rec check_ties = function
+      | (l1, k1) :: ((l2, k2) :: _ as rest) ->
+        if k1 = k2 then
+          Diagnostics.error ctx.diags
+            ~code:"E428"
+            ~loc
+            ~message:(Printf.sprintf
+              "dimension '%s': tied order_by key %g in %s column \"%s\" for distinct levels '%s' and '%s'"
+              dim_name k1 path order_col l1 l2)
+            ~hint:"assign a distinct finite numeric key to every level; ties are never broken by level name"
+            ();
+        check_ties rest
+      | _ -> ()
+    in
+    check_ties sorted;
+    (List.map fst sorted, !n_rows, !n_dups)
+  in
+  match read_csv_rows ctx path
+          ~ref_desc:"read()" ~ref_hint_example:"read(\"data/levels.tsv\")"
+          ~on_header ~on_row ~on_done with
+  | Some result -> result
+  | None -> ([], 0, 0)
+
+let check_inline_dim_duplicates ctx ~loc ~dim_name levels =
+  let seen = Hashtbl.create (List.length levels) in
+  List.iter (fun v ->
+    if Hashtbl.mem seen v then
+      Diagnostics.error ctx.diags
+        ~code:"E428"
+        ~loc
+        ~message:(Printf.sprintf
+          "dimension '%s' contains duplicate level '%s'" dim_name v)
+        ~hint:"each level in a dimension declaration must be unique"
+        ()
+    else
+      Hashtbl.add seen v ()
+  ) levels
+
 (** Pass 1: process DDimensions declarations, populate [ctx.domains].
     Emits warnings for duplicate file rows collapsed into unique levels. *)
 let resolve_dimensions ctx =
@@ -3327,61 +3458,147 @@ let resolve_dimensions ctx =
     List.exists (fun r -> r.res_stage_dim = name) ctx.residences
   in
   List.iter (fun de ->
+    let loc = diag_loc_of_ast_ctx ctx de.despan in
     if Domain_registry.mem_name ctx.domains de.dename then
       Diagnostics.error ctx.diags
         ~code:"E212"
-        ~loc:Diagnostics.no_loc
+        ~loc
         ~message:(Printf.sprintf "dimension '%s' is declared more than once in dimensions {}" de.dename)
         ()
     else begin
       let levels, ordering, source = match de.desrc with
         | DInline vs ->
+          check_inline_dim_duplicates ctx ~loc ~dim_name:de.dename vs;
           let source =
             if is_synthesized_stage de.dename then Domain_registry.Src_synthesized_stage
             else Domain_registry.Src_inline
           in
           (vs, Domain_registry.Ordered Domain_registry.Declared, source)
-        | DRead { fn_name; path; col_kw; col } ->
-          (* The parser accepts any [IDENT(STRING, IDENT = STRING)] here, so
-             [load("pop.tsv", column = "patch")] and
-             [read(..., banana = "patch")] parse; the function name and the
-             keyword are checked here. *)
+        | DInlineItems items ->
+          let has_range = ref false in
+          let expanded =
+            List.concat_map (function
+              | DItemLevel (v, _) -> [ v ]
+              | DItemRange (lo, hi, rloc) ->
+                has_range := true;
+                let rdiag_loc = diag_loc_of_ast_ctx ctx rloc in
+                (match Domain_registry.expand_symbolic_range ~lo ~hi with
+                 | Ok ls -> ls
+                 | Error (msg, hint) ->
+                   Diagnostics.error ctx.diags
+                     ~code:"E428"
+                     ~loc:rdiag_loc
+                     ~message:(Printf.sprintf "dimension '%s': %s" de.dename msg)
+                     ?hint
+                     ();
+                   [])
+              | DItemBadKw (kw, _, kloc) ->
+                let kdiag_loc = diag_loc_of_ast_ctx ctx kloc in
+                Diagnostics.error ctx.diags
+                  ~code:"E428"
+                  ~loc:kdiag_loc
+                  ~message:(Printf.sprintf
+                    "dimension '%s': `%s = ...` is not allowed on an inline dimension list"
+                    de.dename kw)
+                  ~hint:"inline lists and symbolic ranges are ordered by declaration order; use `order_by` only with `read(...)`"
+                  ();
+                []
+            ) items
+          in
+          check_inline_dim_duplicates ctx ~loc ~dim_name:de.dename expanded;
+          let source =
+            if !has_range then Domain_registry.Src_range
+            else Domain_registry.Src_inline
+          in
+          (expanded, Domain_registry.Ordered Domain_registry.Declared, source)
+        | DRead { fn_name; path; kwargs } ->
           if fn_name <> "read" then
             Diagnostics.error ctx.diags
               ~code:"E275"
-              ~loc:Diagnostics.no_loc
+              ~loc
               ~message:(Printf.sprintf
                 "unknown dimension source function '%s' — use `read(...)`"
                 fn_name)
               ~hint:"example: patch = read(\"pop.tsv\", column = \"patch\")"
               ();
-          if col_kw <> "column" then
-            Diagnostics.error ctx.diags
-              ~code:"E276"
-              ~loc:Diagnostics.no_loc
-              ~message:(Printf.sprintf
-                "unknown keyword '%s' for read(...) — use `column = \"...\"`"
-                col_kw)
-              ~hint:"valid keywords: column"
-              ();
-          let (vs, n_rows, n_dups) = read_dim_column_from_file ctx path col in
-          (* A dimension read from a file is not reported when it is read;
-             [camdlc inspect] lists each dimension's levels. Duplicate rows,
-             which the read collapses, are worth a warning (W311). *)
-          if n_dups > 0 then
-            Diagnostics.warning ctx.diags
-              ~code:"W311"
-              ~loc:Diagnostics.no_loc
-              ~message:(Printf.sprintf
-                "dimension '%s' from %s column \"%s\": %d duplicate rows \
-                 collapsed to %d unique levels (of %d total)"
-                de.dename path col n_dups (List.length vs) n_rows)
-              ();
-          (vs,
-           Domain_registry.Unordered,
-           Domain_registry.Src_file { path; column = col; order_by = None })
+          let col_ref = ref None in
+          let order_by_ref = ref None in
+          List.iter (fun (kw, v, kloc) ->
+            let kdiag_loc = diag_loc_of_ast_ctx ctx kloc in
+            match kw with
+            | "column" ->
+              (match !col_ref with
+               | None -> col_ref := Some v
+               | Some _ ->
+                 Diagnostics.error ctx.diags
+                   ~code:"E276"
+                   ~loc:kdiag_loc
+                   ~message:"duplicate keyword 'column' in read(...)"
+                   ~hint:"specify `column = \"...\"` once"
+                   ())
+            | "order_by" ->
+              (match !order_by_ref with
+               | None -> order_by_ref := Some v
+               | Some _ ->
+                 Diagnostics.error ctx.diags
+                   ~code:"E428"
+                   ~loc:kdiag_loc
+                   ~message:(Printf.sprintf "dimension '%s': duplicate keyword 'order_by' in read(...)" de.dename)
+                   ~hint:"specify `order_by = \"...\"` once"
+                   ())
+            | other ->
+              Diagnostics.error ctx.diags
+                ~code:"E276"
+                ~loc:kdiag_loc
+                ~message:(Printf.sprintf
+                  "unknown keyword '%s' for read(...) — use `column = \"...\"` (and optionally `order_by = \"...\"`)"
+                  other)
+                ~hint:"valid keywords: column, order_by"
+                ()
+          ) kwargs;
+          (match !col_ref with
+           | None ->
+             Diagnostics.error ctx.diags
+               ~code:"E276"
+               ~loc
+               ~message:(Printf.sprintf "dimension '%s': read(...) requires `column = \"...\"`" de.dename)
+               ~hint:"example: cohort = read(\"cohorts.tsv\", column = \"cohort\", order_by = \"ordinal\")"
+               ();
+             ([], Domain_registry.Unordered,
+              Domain_registry.Src_file { path; column = ""; order_by = !order_by_ref })
+           | Some col ->
+             match !order_by_ref with
+             | None ->
+               let (vs, n_rows, n_dups) = read_dim_column_from_file ctx path col in
+               if n_dups > 0 then
+                 Diagnostics.warning ctx.diags
+                   ~code:"W311"
+                   ~loc:Diagnostics.no_loc
+                   ~message:(Printf.sprintf
+                     "dimension '%s' from %s column \"%s\": %d duplicate rows \
+                      collapsed to %d unique levels (of %d total)"
+                     de.dename path col n_dups (List.length vs) n_rows)
+                   ();
+               (vs,
+                Domain_registry.Unordered,
+                Domain_registry.Src_file { path; column = col; order_by = None })
+             | Some order_col ->
+               let (vs, n_rows, n_dups) =
+                 read_ordered_dim_column_from_file ctx ~loc ~dim_name:de.dename path col order_col
+               in
+               if n_dups > 0 then
+                 Diagnostics.warning ctx.diags
+                   ~code:"W311"
+                   ~loc:Diagnostics.no_loc
+                   ~message:(Printf.sprintf
+                     "dimension '%s' from %s column \"%s\": %d duplicate rows \
+                      collapsed to %d unique levels (of %d total)"
+                     de.dename path col n_dups (List.length vs) n_rows)
+                   ();
+               (vs,
+                Domain_registry.Ordered (Domain_registry.By_key order_col),
+                Domain_registry.Src_file { path; column = col; order_by = Some order_col }))
       in
-      let loc = diag_loc_of_ast_ctx ctx de.despan in
       (match Domain_registry.register ctx.domains
                ~name:de.dename ~levels ~ordering ~source ~loc with
        | Ok (_, reg') -> ctx.domains <- reg'
@@ -6745,20 +6962,22 @@ let cartesian_product ?(loc = Diagnostics.no_loc) ibs ctx =
         ()) bad;
     []   (* no instantiations: the body is never resolved, so nothing mangles *)
   | [] ->
+  let order_failed = ref false in
   let axes = List.filter_map (fun ib ->
     match ib with
     | IBind (v, d) ->
       let vals = dim_levels_or_empty ctx d in
-      if vals = [] then None
+      if vals = [] then (order_failed := true; None)
       else Some (List.map (fun vv -> [(v, vv)]) vals)
     | IConsec (v, vn, d) ->
       (match Domain_registry.find_by_name ctx.domains d with
        | None -> None
        | Some info ->
-         match Domain_registry.as_ordered ~allow_unordered:true ctx.domains info.id
+         match Domain_registry.as_ordered ctx.domains info.id
                  ~use:loc ~use_construct:(Printf.sprintf "consecutive(%s)" d) with
          | Error diag ->
            Diagnostics.emit ctx.diags diag;
+           order_failed := true;
            None
          | Ok od ->
            let pairs =
@@ -6779,7 +6998,8 @@ let cartesian_product ?(loc = Diagnostics.no_loc) ibs ctx =
       if names = [] then None
       else Some (List.map (fun n -> [(v, n)]) names)
   ) ibs in
-  if axes = [] then [[]]
+  if !order_failed then []
+  else if axes = [] then [[]]
   else begin
     let rec cart = function
       | [] -> [[]]

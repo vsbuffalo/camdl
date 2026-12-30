@@ -1,0 +1,20 @@
+# invariant: symbolic dimension ranges with leading zeros require equal digit widths
+# spec: §5
+# expect: E428 Error
+time_unit = 'days
+dimensions {
+  cohort = [a01..a9]
+}
+compartments { S, I }
+stratify(by = cohort)
+parameters {
+  beta : rate in [0.01, 1.0]
+}
+transitions {
+  inf[c in cohort] : S[c] --> I[c] @ beta * S[c]
+}
+init {
+  S[c in cohort] = 100
+  I[c in cohort] = 1
+}
+simulate { from = 0 'days  to = 10 'days }

@@ -84,7 +84,7 @@ let test_ordered_domain_and_adjacent_pairs () =
      Alcotest.(check (list (pair string string))) "adjacent pairs in order"
        [("k00", "k01"); ("k01", "k02")] pairs;
      Alcotest.(check bool) "ordered source is Declared" true
-       (Domain_registry.ordered_source od = Some Domain_registry.Declared)
+       (Domain_registry.ordered_source od = Domain_registry.Declared)
    | Error d -> Alcotest.failf "expected ordered domain, got %s" d.message);
   (* Single-level ordered domain yields no pairs *)
   (match Domain_registry.as_ordered reg single_id ~use:empty_loc
@@ -98,7 +98,7 @@ let test_ordered_domain_and_adjacent_pairs () =
            ~use_construct:"advance(band)" with
    | Ok od ->
      Alcotest.(check bool) "ordered source is By_key" true
-       (Domain_registry.ordered_source od = Some (Domain_registry.By_key "ordinal"))
+       (Domain_registry.ordered_source od = Domain_registry.By_key "ordinal")
    | Error d -> Alcotest.failf "expected keyed ordered domain, got %s" d.message);
   (* Unordered domain is refused with E399 *)
   (match Domain_registry.as_ordered reg unordered_id ~use:empty_loc
@@ -110,16 +110,35 @@ let test_ordered_domain_and_adjacent_pairs () =
        (String.length d.message > 0 && String.starts_with ~prefix:"advance(patch)" d.message);
      let detail = Option.value ~default:"" d.detail in
      Alcotest.(check bool) "detail names file" true
-       (String.length detail > 0 && String.starts_with ~prefix:"patch comes from read(\"patches.tsv\"" detail));
-  (* allow_unordered preserves A0 compatibility *)
-  (match Domain_registry.as_ordered ~allow_unordered:true reg unordered_id ~use:empty_loc
-           ~use_construct:"consecutive(patch)" with
-   | Ok od ->
-     Alcotest.(check int) "compat adjacent pair count" 1
-       (List.length (Domain_registry.adjacent_pairs od));
-     Alcotest.(check bool) "compat source is None" true
-       (Domain_registry.ordered_source od = None)
-   | Error d -> Alcotest.failf "allow_unordered should succeed, got %s" d.message)
+       (String.length detail > 0 && String.starts_with ~prefix:"patch comes from read(\"patches.tsv\"" detail))
+
+let test_symbolic_range_expansion () =
+  (match Domain_registry.expand_symbolic_range ~lo:"k00" ~hi:"k03" with
+   | Ok ls ->
+     Alcotest.(check (list string)) "zero-padded k00..k03"
+       [ "k00"; "k01"; "k02"; "k03" ] ls
+   | Error (m, _) -> Alcotest.fail m);
+  (match Domain_registry.expand_symbolic_range ~lo:"a8" ~hi:"a12" with
+   | Ok ls ->
+     Alcotest.(check (list string)) "unpadded a8..a12"
+       [ "a8"; "a9"; "a10"; "a11"; "a12" ] ls
+   | Error (m, _) -> Alcotest.fail m);
+  (match Domain_registry.expand_symbolic_range ~lo:"k05" ~hi:"k05" with
+   | Ok ls ->
+     Alcotest.(check (list string)) "equal endpoints k05..k05" [ "k05" ] ls
+   | Error (m, _) -> Alcotest.fail m);
+  (match Domain_registry.expand_symbolic_range ~lo:"a01" ~hi:"a9" with
+   | Ok _ -> Alcotest.fail "a01..a9 must fail width check"
+   | Error (_, Some h) ->
+     Alcotest.(check bool) "hint suggests a01..a09" true
+       (String.length h > 0)
+   | Error (_, None) -> Alcotest.fail "expected hint for a01..a09");
+  (match Domain_registry.expand_symbolic_range ~lo:"k10" ~hi:"k01" with
+   | Ok _ -> Alcotest.fail "descending must fail"
+   | Error _ -> ());
+  (match Domain_registry.expand_symbolic_range ~lo:"k00" ~hi:"k9999999999999" with
+   | Ok _ -> Alcotest.fail "overflow must fail before allocation"
+   | Error _ -> ())
 
 let test_resolve_axes () =
   let reg = Domain_registry.empty in
@@ -148,5 +167,6 @@ let () =
     ];
     "ordering", [
       Alcotest.test_case "as_ordered and adjacent_pairs" `Quick test_ordered_domain_and_adjacent_pairs;
+      Alcotest.test_case "symbolic range expansion" `Quick test_symbolic_range_expansion;
     ];
   ]

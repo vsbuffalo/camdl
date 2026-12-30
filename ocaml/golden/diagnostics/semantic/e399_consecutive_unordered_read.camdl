@@ -1,0 +1,22 @@
+# invariant: consecutive(D) requires an ordered dimension (inline list, symbolic range, or read(..., order_by = "..."))
+# spec: §9.4
+# expect: E399 Error
+time_unit = 'days
+dimensions {
+  patch = read("../../data/seir_defines_pop.tsv", column = "patch")
+}
+compartments { S, I }
+stratify(by = patch)
+parameters {
+  beta  : rate in [0.01, 1.0]
+  alpha : rate in [0.01, 1.0]
+}
+transitions {
+  inf[p in patch] : S[p] --> I[p] @ beta * S[p]
+  move[(p, q) in consecutive(patch)] : S[p] --> S[q] @ alpha * S[p]
+}
+init {
+  S[p in patch] = 100
+  I[p in patch] = 1
+}
+simulate { from = 0 'days  to = 10 'days }

@@ -253,6 +253,7 @@ rule token = parse
 
   (* Two-character operators — must come before single-char *)
   | "-->"   { ARROW }
+  | ".."    { DOTDOT }
   | "=="    { EQ2 }
   | "!="    { NEQ }
   | "<="    { LE }

@@ -612,6 +612,8 @@ let render_model ?(name = "model") ?(expand = []) (decls : declaration list) : r
       (fun (de : dimensions_entry) ->
         match de.desrc with
         | DInline levels when List.mem de.dename expand -> Some (de.dename, levels)
+        | DInlineItems items when List.mem de.dename expand ->
+          Some (de.dename, Domain_registry.expand_dim_items_best_effort items)
         | _ -> None)
       dims
   in
@@ -636,7 +638,10 @@ let render_model ?(name = "model") ?(expand = []) (decls : declaration list) : r
     rm_dims =
       List.filter_map
         (fun (de : dimensions_entry) ->
-          match de.desrc with DInline levels -> Some (de.dename, levels) | DRead _ -> None)
+          match de.desrc with
+          | DInline levels -> Some (de.dename, levels)
+          | DInlineItems items -> Some (de.dename, Domain_registry.expand_dim_items_best_effort items)
+          | DRead _ -> None)
         dims;
     rm_params = List.concat_map (function DParameters ps -> List.map param_entry ps | _ -> []) decls;
     rm_definitions =
@@ -1067,6 +1072,8 @@ let build_graph ?(name = "model") (decls : declaration list) : model_graph =
         (fun (de : dimensions_entry) ->
           match de.desrc with
           | DInline levels -> { gp_name = de.dename; gp_levels = levels }
+          | DInlineItems items ->
+            { gp_name = de.dename; gp_levels = Domain_registry.expand_dim_items_best_effort items }
           | DRead _ -> { gp_name = de.dename; gp_levels = [] })
         dims;
     mg_edges = List.concat_map fst per_transition;

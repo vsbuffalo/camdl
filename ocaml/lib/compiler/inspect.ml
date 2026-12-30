@@ -365,6 +365,22 @@ let run_summary ppf (model : Ir.model) ctx (sum : Expander.model_summary) =
         Fmt.pf ppf "%s" v
       ) vs;
       Fmt.pf ppf "]";
+      (match Domain_registry.find_by_name ctx.Expander.domains sd.sdim with
+       | Some info ->
+         let ord_tag =
+           match info.ordering, info.source with
+           | Ordered Declared, Src_range -> " (ordered: range)"
+           | Ordered Declared, _ -> " (ordered: declared)"
+           | Ordered (By_key col), Src_file { path; _ } ->
+             Printf.sprintf " (ordered: order_by %S from %S)" col path
+           | Ordered (By_key col), _ ->
+             Printf.sprintf " (ordered: order_by %S)" col
+           | Unordered, Src_file { path; _ } ->
+             Printf.sprintf " (unordered: %S)" path
+           | Unordered, _ -> " (unordered)"
+         in
+         Term_style.dim_style Fmt.string ppf ord_tag
+       | None -> ());
       (* Append the dimension's `#'` doc text, if any (dims are not in the IR,
          so the summary is their surfacing point). *)
       (match List.find_opt (fun (de : dimensions_entry) -> de.dename = sd.sdim)

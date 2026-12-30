@@ -13,6 +13,36 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## 2026-12-30 — Ordered symbolic dimensions: ranges (`k00..k44`), `read(..., order_by = "...")`, and hard `E399` for unordered `consecutive(D)`
+
+**What.**
+
+1. **Symbolic ranges in `dimensions {}`.** Inline dimensions now accept
+   inclusive symbolic ranges such as `cohort = [k00..k44, adult]` or
+   `band = [a8..a12]`. Endpoints share a nonempty prefix and maximal trailing
+   decimal digits; when either endpoint uses leading zeros, both must have equal
+   digit widths (`a01..a9` is **E428**, suggesting `a01..a09`). Duplicate levels
+   and oversized/descending ranges are **E428**.
+2. **Explicit file ordering via `order_by`.**
+   `read(file, column = "col", order_by = "key")` orders a file-read dimension
+   by ascending finite numeric key (fractional and negative keys accepted).
+   Missing/non-numeric/non-finite keys, disagreeing repeated rows, ties across
+   distinct levels, and `order_by` on inline lists are refused with **E428**.
+3. **Hard refusal for `consecutive(D)` on unordered file dimensions (`E399`).**
+   A file-read dimension without `order_by` remains valid for ordinary binders
+   and keyed lookups (preserving first-occurrence order), but `consecutive(D)`
+   now requires an explicitly ordered dimension.
+
+**Breaking change.** Any model that applied `consecutive(D)` to a `read(...)`
+dimension without `order_by` is now rejected at compile time.
+
+- **Migration:** Add `order_by = "<numeric_column>"` to the `read(...)`
+  declaration in `dimensions {}`, or declare the levels inline.
+- **Diagnostic:** `E399` naming the construct, source file, column, and
+  `order_by` migration.
+
+---
+
 ## 2026-12-30 — Nominal dimension checking on index binders (`E398`)
 
 **What.** Each declaration in `dimensions {}` now carries a distinct nominal

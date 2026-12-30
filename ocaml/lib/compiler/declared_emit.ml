@@ -376,8 +376,14 @@ let schedule_core env pos : Ast.schedule_core -> D.schedule_core = function
 let dimension env (de : dimensions_entry) : D.dimension_decl =
   { dd_name = de.dename;
     dd_source = (match de.desrc with
-      | DInline _ -> DsInline
-      | DRead { path; col; _ } -> DsRead { ds_path = path; ds_column = col });
+      | DInline _ | DInlineItems _ -> DsInline
+      | DRead { path; kwargs; _ } ->
+        let col =
+          match List.find_opt (fun (k, _, _) -> k = "column") kwargs with
+          | Some (_, v, _) -> v
+          | None -> (match kwargs with (_, v, _) :: _ -> v | [] -> "")
+        in
+        DsRead { ds_path = path; ds_column = col });
     dd_levels = Expander.dim_levels_or_empty env.ctx de.dename;
     dd_text = text env de.despan }
 

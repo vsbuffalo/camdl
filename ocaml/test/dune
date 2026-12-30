@@ -271,6 +271,11 @@
  (libraries compiler ir alcotest))
 
 (test
+ (name test_ordered_dimensions)
+ (modules test_ordered_dimensions)
+ (libraries compiler ir alcotest yojson unix))
+
+(test
  (name test_grouped_transfer_ir)
  (modules test_grouped_transfer_ir)
  (libraries compiler ir alcotest yojson))

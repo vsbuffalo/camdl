@@ -1212,18 +1212,36 @@ stratified model reads and writes individual cells by index.
 
 ```camdl
 dimensions {
-  age   = [child, adult]
-  sex   = [female, male]
-  patch = read("data/lga_pop.tsv", column = "patch")   # levels from data column
+  age    = [child, adult]
+  cohort = [k00..k44, adult]                           # symbolic range + literal
+  sex    = [female, male]
+  patch  = read("data/lga_pop.tsv", column = "patch")  # unordered file levels
 }
 stratify(by = age)
 stratify(by = sex)
 stratify(by = patch)
 ```
 
-`dimensions {}` declares each dimension once, by an inline list of levels or by
-`read(...)` from a data file (§6.3); a second declaration of the same name is
-**E212**. `stratify(by = D)` applies `D` to every compartment, and
+`dimensions {}` declares each dimension once, by an inline list of levels (with
+optional symbolic ranges) or by `read(...)` from a data file (§6.3); a second
+declaration of the same name is **E212**, and duplicate levels within one
+declaration are **E428**.
+
+A **symbolic range** `lo..hi` inside `[...]` expands in place into an ascending
+inclusive sequence of level names. Each endpoint is split at its maximal
+trailing run of decimal digits; both endpoints must share the same nonempty
+symbolic prefix, have ascending inclusive bounds (`lo <= hi`, with equal
+endpoints yielding one level), and stay within the compiler's range-size bound
+(**E428**). Without leading zeros, `a8..a12` expands to `a8, a9, a10, a11, a12`.
+When either endpoint has a leading zero (two or more digits starting with `0`),
+both endpoints must have the same digit width and that width is preserved
+(`k00..k44` yields `k00, k01, ..., k44`; `a01..a9` is **E428**, suggesting
+`a01..a09`). Numeric suffixes remain part of symbolic level names and confer no
+units or arithmetic. Inline lists and symbolic ranges are explicitly ordered by
+declaration order. `order_by` is not allowed on an inline dimension list
+(**E428**).
+
+`stratify(by = D)` applies `D` to every compartment, and
 `stratify(by = D, only = [C, …])` to the listed compartments only. A
 `stratify` naming a dimension that `dimensions {}` does not declare is
 **E214**. A compartment's dimensions are ordered by its `stratify`
@@ -1674,25 +1692,39 @@ correspond by position.
 ### 6.3 Data-Derived Dimension Levels: `dimensions { dim = read(...) }`
 
 `dim = read(file, column = "col")` in `dimensions {}` takes a dimension's levels
-from a column of a data file: the distinct values of the column, in the order
-of their first occurrence.
+from a column of a data file. Without `order_by`, the dimension is **unordered**:
+ordinary binders and keyed lookups enumerate the distinct values in first-occurrence
+order, while order-dependent constructs (`consecutive(dim)` in §9.4 and
+`advance(dim)` in §13.5) are refused with **E399**.
+
+To give a file-read dimension an explicit adjacency order, supply a finite
+numeric key column with `order_by = "key_col"`:
 
 ```camdl
 dimensions {
-  patch = read("data/lga_pop.tsv", column = "patch")
-}
-
-stratify(by = patch)
-
-tables {
-  pop[patch] : count = read("data/lga_pop.tsv")
+  patch  = read("data/lga_pop.tsv", column = "patch")
+  cohort = read("data/cohorts.tsv", column = "cohort", order_by = "ordinal")
 }
 ```
 
-Every table indexed by `patch` is checked against these levels (§6.2). A
-dimension is declared once, inline or by `read(...)` (**E212**). A table that
-names an undeclared dimension is **E263**, and the hint lists the declared
-dimensions.
+Fractional and negative finite numbers are accepted as keys, and gaps between
+keys are allowed. Levels are ordered by ascending key value. The compiler
+refuses (**E428**, naming the file, column, and affected levels):
+
+- a missing `order_by` column, or a row with a missing, blank, non-numeric, or
+  non-finite (`NaN`, `Inf`) key;
+- two distinct levels with the same key (ties are never broken by level name);
+- repeated rows for one level that disagree on its key (consistent duplicate
+  rows still collapse with **W311**);
+- `order_by` on an inline dimension list.
+
+The `order_by` key orders only the dimension itself; it never reorders list
+schedules or the rows of other tables.
+
+Every table indexed by a file-read dimension is checked against its levels
+(§6.2). A dimension is declared once, inline or by `read(...)` (**E212**). A
+table that names an undeclared dimension is **E263**, and the hint lists the
+declared dimensions.
 
 ### 6.4 Multiple Tables from One File
 
@@ -3026,7 +3058,10 @@ removes every combination is warning **W200**.
 ### 9.4 Consecutive Pair Iterator
 
 The binder `(a, a_next) in consecutive(dim)` binds each pair of adjacent levels
-of `dim`, in declaration order:
+of `dim` in its explicit level order. `dim` must be an **ordered** dimension —
+declared inline, by a symbolic range (§5), or by `read(..., order_by = "...")`
+(§6.3). Using `consecutive(dim)` on a file-read dimension without `order_by` is
+refused with **E399**:
 
 ```camdl-doctest-preamble consecutive-aging
 compartments { S, I, R }

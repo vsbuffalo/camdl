@@ -41,7 +41,7 @@ type domain_info = {
 
 type ordered_domain = {
   od_info : domain_info;
-  od_source : order_source option;
+  od_source : order_source;
 }
 
 module StringMap = Map.Make (String)
@@ -149,11 +149,10 @@ let resolve_axes reg pairs =
 let resolve_dim_axes reg dims =
   resolve_axes reg (List.map (fun d -> (d, d)) dims)
 
-let as_ordered ?(allow_unordered = false) reg id ~use ~use_construct =
+let as_ordered reg id ~use ~use_construct =
   let info = find_by_id reg id in
   match info.ordering with
-  | Ordered src -> Ok { od_info = info; od_source = Some src }
-  | Unordered when allow_unordered -> Ok { od_info = info; od_source = None }
+  | Ordered src -> Ok { od_info = info; od_source = src }
   | Unordered ->
     let detail =
       match info.source with
@@ -183,3 +182,107 @@ let adjacent_pairs od =
 
 let ordered_id od = od.od_info.id
 let ordered_source od = od.od_source
+
+let max_symbolic_range_levels = 10_000
+
+let is_ascii_digit c = c >= '0' && c <= '9'
+
+let split_trailing_digits s =
+  let n = String.length s in
+  let rec scan i =
+    if i > 0 && is_ascii_digit s.[i - 1] then scan (i - 1) else i
+  in
+  let cut = scan n in
+  (String.sub s 0 cut, String.sub s cut (n - cut))
+
+let has_leading_zero digits =
+  String.length digits > 1 && digits.[0] = '0'
+
+let expand_symbolic_range ~lo ~hi =
+  let p_lo, d_lo = split_trailing_digits lo in
+  let p_hi, d_hi = split_trailing_digits hi in
+  if d_lo = "" || d_hi = "" then
+    Error
+      ( Printf.sprintf
+          "symbolic range '%s..%s' requires endpoints ending in decimal digits"
+          lo hi,
+        Some "example: [k00..k44, adult] or [a8..a12]" )
+  else if p_lo = "" || p_hi = "" then
+    Error
+      ( Printf.sprintf
+          "symbolic range '%s..%s' requires a nonempty symbolic prefix"
+          lo hi,
+        Some "write a letter prefix before the digits, e.g. [k00..k44]" )
+  else if not (String.equal p_lo p_hi) then
+    Error
+      ( Printf.sprintf
+          "symbolic range '%s..%s' has mismatched prefixes ('%s' vs '%s')"
+          lo hi p_lo p_hi,
+        Some "both endpoints of a symbolic range must share the same prefix" )
+  else
+    let w_lo = String.length d_lo in
+    let w_hi = String.length d_hi in
+    let padded = has_leading_zero d_lo || has_leading_zero d_hi in
+    if padded && w_lo <> w_hi then begin
+      let target_w = max w_lo w_hi in
+      let hint =
+        match Int64.of_string_opt d_lo, Int64.of_string_opt d_hi with
+        | Some n_lo, Some n_hi ->
+          Some
+            (Printf.sprintf "use equal zero-padded widths: %s%0*Ld..%s%0*Ld"
+               p_lo target_w n_lo p_hi target_w n_hi)
+        | _ ->
+          Some "when either endpoint has leading zeros, both endpoints must have equal digit widths"
+      in
+      Error
+        ( Printf.sprintf
+            "symbolic range '%s..%s' mixes zero-padded and unpadded widths (%d vs %d digits)"
+            lo hi w_lo w_hi,
+          hint )
+    end else if w_lo > 12 || w_hi > 12 then
+      Error
+        ( Printf.sprintf
+            "symbolic range '%s..%s' numeric suffix is too large (overflow guard)"
+            lo hi,
+          Some (Printf.sprintf "ranges are limited to at most %d levels" max_symbolic_range_levels) )
+    else
+      match Int64.of_string_opt d_lo, Int64.of_string_opt d_hi with
+      | None, _ | _, None ->
+        Error
+          ( Printf.sprintf "symbolic range '%s..%s' has invalid numeric bounds" lo hi,
+            None )
+      | Some n_lo, Some n_hi ->
+        if n_hi < n_lo then
+          Error
+            ( Printf.sprintf
+                "symbolic range '%s..%s' has descending bounds (%Ld > %Ld)"
+                lo hi n_lo n_hi,
+              Some (Printf.sprintf "write ascending bounds, e.g. %s..%s" hi lo) )
+        else
+          let count = Int64.add (Int64.sub n_hi n_lo) 1L in
+          if count > Int64.of_int max_symbolic_range_levels then
+            Error
+              ( Printf.sprintf
+                  "symbolic range '%s..%s' would expand to %Ld levels, exceeding the limit of %d"
+                  lo hi count max_symbolic_range_levels,
+                Some "use a smaller range or load levels from a file with read(..., order_by = \"...\")" )
+          else
+            let n = Int64.to_int count in
+            let lo_i = Int64.to_int n_lo in
+            let levels =
+              List.init n (fun i ->
+                let k = lo_i + i in
+                if padded then Printf.sprintf "%s%0*d" p_lo w_lo k
+                else Printf.sprintf "%s%d" p_lo k)
+            in
+            Ok levels
+
+let expand_dim_items_best_effort items =
+  List.concat_map (function
+    | Ast.DItemLevel (s, _) -> [ s ]
+    | Ast.DItemRange (lo, hi, _) ->
+      (match expand_symbolic_range ~lo ~hi with
+       | Ok ls -> ls
+       | Error _ -> [ lo; hi ])
+    | Ast.DItemBadKw _ -> []
+  ) items
