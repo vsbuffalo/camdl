@@ -266,6 +266,11 @@
  (libraries compiler ir alcotest))
 
 (test
+ (name test_nominal_indices)
+ (modules test_nominal_indices)
+ (libraries compiler ir alcotest))
+
+(test
  (name test_grouped_transfer_ir)
  (modules test_grouped_transfer_ir)
  (libraries compiler ir alcotest yojson))

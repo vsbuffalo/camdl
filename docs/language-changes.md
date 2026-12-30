@@ -13,6 +13,34 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## 2026-12-30 — Nominal dimension checking on index binders (`E398`)
+
+**What.** Each declaration in `dimensions {}` now carries a distinct nominal
+type `level(D)`. An index binder (`a in D`, `(a, a_next) in consecutive(D)`,
+`sum(a in D, ...)`, or an indexed `init` binder) has type `level(D)` and is
+checked against every indexed axis it enters — positional or named, across
+tables, parameters, compartments, `let` bindings (used or unused), forcings,
+noise, transitions, initial conditions, `where` guards, sums, schedules, events,
+interventions, observations, quantities, and `--define` — **before** binder
+substitution or `where` guard pruning. Previously, passing a binder of dimension
+`risk` to a table or compartment indexed by `age` silently succeeded whenever
+`age` and `risk` shared level names (such as `[low, high]`). Active binders also
+take precedence over literal level names and are never reinterpreted as matching
+literals. Contextual literals not bound in scope are unchanged.
+
+**Breaking change.** Models that accidentally or intentionally indexed one
+dimension with a binder of a different dimension that happened to share level
+labels are now rejected at compile time.
+
+- **Migration:** Use a binder of the target dimension (for example `a in age`
+  instead of `r in risk`), write explicit per-level references, or link the two
+  dimensions explicitly (for example via a membership table or separate
+  declarations per level).
+- **Diagnostic:** `E398` naming the reference, expected and actual `level(...)`
+  types, axis label, and binding site.
+
+---
+
 ## 2026-12-26 — Stream-local accumulated flow bindings, exact `beta_binomial` boundaries, and strict undefined-draw refusal (IR 0.57)
 
 **What.**

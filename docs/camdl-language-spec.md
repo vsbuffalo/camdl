@@ -1317,8 +1317,13 @@ S[child]                # ERROR (E287) — a partial index has no defined cell;
 
 A level given in a slot whose dimension does not have it names a cell that
 does not exist, which is refused (**E100** in a rate, **E503** in
-stoichiometry). When two dimensions share level names, a swapped pair names a
-different existing cell and compiles without a diagnostic.
+stoichiometry). A literal level is resolved in the dimension of its slot, so
+two dimensions that share level names accept those shared literals in their own
+slots; a swapped pair of literal levels from two dimensions that share names
+still names an existing cell unless named indices distinguish the axes. A
+**binder** always carries the nominal identity of the dimension it ranges over,
+so passing a binder of one dimension to an axis of another dimension is refused
+with **E398** even when the two dimensions share level names (§5.2).
 
 **Named.** Each level is labelled with its dimension, in any order:
 
@@ -1328,11 +1333,12 @@ S[sex = female, age = child]      # order doesn't matter
 S[age = child]                    # ERROR (E287) — still a partial index
 ```
 
-A label that is not a dimension of the compartment is **E332**, and a level
-that is not a level of its labelled dimension names no cell (**E100**). A named
+A label that is not a dimension of the compartment is **E332**, a level
+that is not a level of its labelled dimension names no cell (**E100**), and a
+binder of another dimension passed to the labelled axis is **E398**. A named
 index keeps its meaning when the `stratify` declarations are reordered and
-cannot name the wrong cell when dimensions share level names. One reference
-uses one style: `S[child, sex = female]` is **E326**.
+distinguishes repeated axes of the same dimension. One reference uses one
+style: `S[child, sex = female]` is **E326**.
 
 **Arity.** Every index gives every dimension of the compartment, or none:
 
@@ -1367,20 +1373,37 @@ transition is indexed instead (§9.2).
 
 ### 5.2 Index Variables
 
-An index variable is bound by a transition's or `let`'s index list, or by
-`sum`, and ranges over the levels of the dimension named after `in`:
+Each declaration in `dimensions {}` introduces a distinct nominal type
+`level(D)`. An index variable is bound by a declaration's index list, by
+`consecutive(D)`, by `init`, or by `sum`, and carries the nominal type
+`level(D)` of the dimension named after `in`:
 
 ```
-[i in age]                     # binds i to iterate over age values
-sum(j in age, expr)            # binds j, sums expr over age values
+[i in age]                     # binds i : level(age)
+[(a, a_next) in consecutive(age)]  # binds a, a_next : level(age)
+sum(j in age, expr)            # binds j : level(age), sums expr over age
 sum(j in age, k in patch, e)   # binds several axes in one sum (§8.2)
 ```
 
-An index variable is substituted by each of its levels in turn, and the
-levels are checked against the indexed dimension: a table indexed by a variable
-of another dimension is **E263** (`'north' is not a level of dimension 'age'`).
-When the two dimensions share level names the substitution names existing cells
-and is not detected.
+Every indexed reference — positional or named, across tables, parameters,
+compartments, `let` bindings, forcings, noise, transitions, initial conditions,
+guards, sums, schedules, events, interventions, observations, and quantities —
+is checked against the expected axis's nominal dimension before binder
+substitution or `where` guard pruning. Passing a binder of dimension `D` to an
+axis of another dimension `E` is refused with **E398**, even when `D` and `E`
+share level spellings and even when the member is unused or pruned by a `where`
+guard. An active binder takes precedence over a literal level name: a binder of
+the wrong dimension is never reinterpreted as a matching literal. Literal level
+names not bound in scope remain contextual and resolve in the expected
+dimension.
+
+Two axes of the same dimension share the same nominal type `level(D)`, so a
+swap between repeated axes (such as origin and destination patches) is not a
+nominal mismatch; use named indices (`C[src = a, dst = b]`) to distinguish
+their roles. Compartment binders (`c in compartments`) and Erlang stage binders
+(`st in stages(E)`) keep their distinct roles and cannot be passed to a
+population-dimension slot (**E398** for compartment binders, **E372** for stage
+binders).
 
 ### 5.3 Partial Stratification in Expressions
 

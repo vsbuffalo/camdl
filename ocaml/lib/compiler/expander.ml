@@ -3911,16 +3911,21 @@ let declared_global_kind ctx name : string option =
   else if table_dims ctx name <> None then Some "table"
   else None
 
-(** Resolve an index token in index position (inside [...]):
+(** Resolve an index token in index position (inside [...]) against the
+    expected dimension [dim]:
     1. Check substitution env  → stratum value via env binding
-    2. Check if it is directly a member of any dimension → use as-is
+    2. Check if it is a member of [dim] → use as-is
     3. Otherwise → emit E100 and return the token unchanged *)
-let resolve_index ctx (env : (string * string) list) idx =
+let resolve_index ctx ~dim (env : (string * string) list) idx =
   match List.assoc_opt idx env with
   | Some concrete -> concrete
   | None ->
-    let all_vals = Domain_registry.all_level_names ctx.domains in
-    if List.mem idx all_vals then idx
+    let in_dim =
+      match Domain_registry.find_by_name ctx.domains dim with
+      | Some info -> Domain_registry.lookup_level ctx.domains info.id idx <> None
+      | None -> false
+    in
+    if in_dim then idx
     else begin
       Diagnostics.error ctx.diags
         ~code:"E100"
@@ -5913,13 +5918,14 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
                  ~declared ~provided:(List.length items) ())
        then Ir.Const 0.0
        else
+       let pdims = Option.value ~default:[] (indexed_param_dims ctx base_name) in
        let items = resolve_index_order ctx ~loc:idx_loc
                      ~what:(Printf.sprintf "parameter '%s'" base_name)
-                     ~dims:(Option.value ~default:[] (indexed_param_dims ctx base_name))
+                     ~dims:pdims
                      items in
-       match items with
-       | [IPosn (EIdent (idx, _))] | [INamed (_, EIdent (idx, _))] ->
-         let concrete = resolve_index ctx env idx in
+       match items, pdims with
+       | ([IPosn (EIdent (idx, _))] | [INamed (_, EIdent (idx, _))]), [dim] ->
+         let concrete = resolve_index ctx ~dim env idx in
          Ir.Param (base_name ^ "_" ^ concrete)
        | _ ->
          (* multi-item or non-ident index: fall through to name mangling *)
@@ -19355,6 +19361,415 @@ let lower_lets_on_own ctx (lbs : let_binding list) : Ir.let_entry list =
     effect of the resolution undone, so it adds nothing to the model but its
     entry; its declared kind, and its expression, are recorded for the
     dimension checker. *)
+(* ── Pre-expansion nominal index checking ────────────────────────────────── *)
+
+(** Checks every indexed reference, `init` binder, and `where` guard against
+    the nominal dimension identities in [ctx.domains] before binder
+    substitution or guard pruning can erase mismatched domains. *)
+let check_nominal_expr_in ?(obs_flow_axes = []) ?(quantity_axes = []) ctx
+    ~(default_loc : Diagnostics.loc) (env : Index_resolver.binder_env)
+    (root_expr : expr) : unit =
+  let reg = ctx.domains in
+  let emit_all ds = List.iter (Diagnostics.emit ctx.diags) ds in
+  let axes_of_dims dims =
+    match Domain_registry.resolve_dim_axes reg dims with
+    | Ok axes -> Some axes
+    | Error _ -> None
+  in
+  let table_axes tname =
+    match find_table_decl ctx tname with
+    | None -> None
+    | Some td ->
+      let pairs = List.map (fun (a : table_axis_decl) -> (a.ta_label, a.ta_dim)) td.taxes in
+      (match Domain_registry.resolve_axes reg pairs with
+       | Ok axes -> Some axes
+       | Error _ -> None)
+  in
+  let comp_axes_for base items =
+    let dims =
+      match residence_of ctx base with
+      | Some r when is_residence_ref r items ->
+        List.filter (fun d -> d <> r.res_stage_dim) (comp_dims ctx base)
+      | _ -> comp_dims ctx base
+    in
+    axes_of_dims dims
+  in
+  let check_comp_ref ~loc env base items =
+    match Index_resolver.lookup_binder env base with
+    | Some { kind = Index_resolver.BK_comp; _ } ->
+      (* `c[items]` under `c in compartments`: check against each integer
+         compartment whose stratification is non-empty. *)
+      List.iter (fun (cd : compartment_decl) ->
+        match cd.ckind with
+        | Real -> ()
+        | Integer ->
+          (match comp_axes_for cd.cname items with
+           | Some axes ->
+             emit_all (Index_resolver.check_reference reg env ~loc ~base ~axes ~items)
+           | None -> ())
+      ) ctx.comp_decls
+    | _ ->
+      (match comp_axes_for base items with
+       | Some axes ->
+         emit_all (Index_resolver.check_reference reg env ~loc ~base ~axes ~items)
+       | None -> ())
+  in
+  let check_transition_ref ~loc env tr items =
+    match axes_of_dims (transition_dims ctx tr) with
+    | Some axes ->
+      emit_all (Index_resolver.check_reference reg env ~loc ~base:tr ~axes ~items)
+    | None -> ()
+  in
+  let check_obs_ref ~loc env stream items =
+    match axes_of_dims (obs_dims ctx stream) with
+    | Some axes ->
+      emit_all (Index_resolver.check_reference reg env ~loc ~base:stream ~axes ~items)
+    | None -> ()
+  in
+  let check_noise_ref ~loc env = function
+    | EIndex (base, items, l) ->
+      let loc = if l.line > 0 then diag_loc_of_ast_ctx ctx l else loc in
+      (match Hashtbl.find_opt ctx.noise_tbl base with
+       | Some nd ->
+         (match axes_of_dims (noise_decl_axes nd) with
+          | Some axes ->
+            emit_all (Index_resolver.check_reference reg env ~loc ~base ~axes ~items)
+          | None -> ())
+       | None -> ())
+    | _ -> ()
+  in
+  let rec walk visiting env (e : expr) =
+    match e with
+    | EConst _ | EUnit _ | EObsAccess _ | ERunMember _ -> ()
+    | EIdent (name, l) ->
+      (* Unindexed `let` bodies may reference use-site binders from enclosing
+         transitions/sums; check them under the active binder env unless [name]
+         is shadowed by an active binder. *)
+      if Index_resolver.lookup_binder env name = None then
+        (match Hashtbl.find_opt ctx.let_tbl name with
+         | Some lb when lb.lindices = [] && lb.lshape = None
+                        && not (Hashtbl.mem ctx.cyclic_lets name)
+                        && not (List.mem name visiting) ->
+           let _ = l in
+           walk (name :: visiting) env lb.lbody
+         | _ -> ())
+    | EIndex (name, items, l) ->
+      let loc = if l.line > 0 then diag_loc_of_ast_ctx ctx l else default_loc in
+      List.iter (function IPosn sub | INamed (_, sub) | IStage sub -> walk visiting env sub) items;
+      (match List.assoc_opt name obs_flow_axes with
+       | Some dims ->
+         (match axes_of_dims dims with
+          | Some axes ->
+            emit_all (Index_resolver.check_reference reg env ~loc ~base:name ~axes ~items)
+          | None -> ())
+       | None ->
+         match List.assoc_opt name quantity_axes with
+         | Some dims ->
+           (match axes_of_dims dims with
+            | Some axes ->
+              emit_all (Index_resolver.check_reference reg env ~loc ~base:name ~axes ~items)
+            | None -> ())
+         | None ->
+           match Index_resolver.lookup_binder env name with
+           | Some { kind = Index_resolver.BK_comp; _ } ->
+             check_comp_ref ~loc env name items
+           | _ ->
+             match find_table_decl ctx name with
+             | Some _ ->
+               (match table_axes name with
+                | Some axes ->
+                  emit_all (Index_resolver.check_reference reg env ~loc ~base:name ~axes ~items)
+                | None -> ())
+             | None ->
+               match Hashtbl.find_opt ctx.let_tbl name with
+               | Some lb when lb.lshape <> None ->
+                 (match axes_of_dims (Option.get lb.lshape) with
+                  | Some axes ->
+                    emit_all (Index_resolver.check_reference reg env ~loc ~base:name ~axes ~items)
+                  | None -> ())
+               | Some lb when lb.lindices <> [] ->
+                 (match axes_of_dims (dims_of_index_bindings lb.lindices) with
+                  | Some axes ->
+                    emit_all (Index_resolver.check_reference reg env ~loc ~base:name ~axes ~items)
+                  | None -> ());
+                 if not (Hashtbl.mem ctx.cyclic_lets name)
+                    && not (List.mem name visiting) then begin
+                   let lb_loc = diag_loc_of_ast_ctx ctx lb.lloc in
+                   let inner = Index_resolver.env_of_bindings reg ~loc:lb_loc lb.lindices in
+                   walk (name :: visiting) (inner @ env) lb.lbody
+                 end
+               | _ ->
+                 match Hashtbl.find_opt ctx.func_tbl name with
+                 | Some fd ->
+                   (match axes_of_dims (dims_of_index_bindings fd.findices) with
+                    | Some axes ->
+                      emit_all (Index_resolver.check_reference reg env ~loc ~base:name ~axes ~items)
+                    | None -> ())
+                 | None ->
+                   match indexed_param_dims ctx name with
+                   | Some dims ->
+                     (match axes_of_dims dims with
+                      | Some axes ->
+                        emit_all (Index_resolver.check_reference reg env ~loc ~base:name ~axes ~items)
+                      | None -> ())
+                   | None ->
+                     if Hashtbl.mem ctx.comp_tbl name then
+                       check_comp_ref ~loc env name items
+                     else if Hashtbl.mem ctx.noise_tbl name then
+                       check_noise_ref ~loc env e
+                     else if List.exists (fun (t : transition_decl) -> t.trname = name) ctx.transitions then
+                       check_transition_ref ~loc env name items)
+    | EBinOp (_, a, b) -> walk visiting env a; walk visiting env b
+    | EUnOp (_, a) -> walk visiting env a
+    | ECond (p, t, f) -> walk visiting env p; walk visiting env t; walk visiting env f
+    | ESum (v, d, guard_opt, body, sum_loc) ->
+      let loc = if sum_loc.line > 0 then diag_loc_of_ast_ctx ctx sum_loc else default_loc in
+      let env' = Index_resolver.push_sum_binder reg ~loc ~var:v ~dim:d env in
+      Option.iter (fun g ->
+        emit_all (Index_resolver.check_guard reg env' ~loc ~table_axes g)) guard_opt;
+      walk visiting env' body
+    | ESumStages (_, _, body, _) -> walk visiting env body
+    | EFuncCall ("overdispersed", args) ->
+      List.iter (fun (k, a) ->
+        if k = "noise" then check_noise_ref ~loc:default_loc env a
+        else walk visiting env a) args
+    | EFuncCall ("incidence", args) ->
+      List.iter (fun (k, a) ->
+        if k = "" then
+          (match a with
+           | EIndex (tr, idxs, l) ->
+             let loc = if l.line > 0 then diag_loc_of_ast_ctx ctx l else default_loc in
+             check_transition_ref ~loc env tr idxs
+           | _ -> walk visiting env a)
+        else walk visiting env a) args
+    | EFuncCall (("observed" | "sum_observed"), args) ->
+      List.iter (fun (k, a) ->
+        if k = "" then
+          (match a with
+           | EIndex (stream, idxs, l) ->
+             let loc = if l.line > 0 then diag_loc_of_ast_ctx ctx l else default_loc in
+             check_obs_ref ~loc env stream idxs
+           | _ -> walk visiting env a)
+        else walk visiting env a) args
+    | EFuncCall (_, args) -> List.iter (fun (_, a) -> walk visiting env a) args
+    | EList es -> List.iter (walk visiting env) es
+    | ERange (a, b) -> walk visiting env a; walk visiting env b
+  in
+  walk [] env root_expr
+
+let check_nominal_indices ctx : unit =
+  let reg = ctx.domains in
+  let emit_all ds = List.iter (Diagnostics.emit ctx.diags) ds in
+  let axes_of_dims dims =
+    match Domain_registry.resolve_dim_axes reg dims with
+    | Ok axes -> Some axes
+    | Error _ -> None
+  in
+  let table_axes tname =
+    match find_table_decl ctx tname with
+    | None -> None
+    | Some td ->
+      let pairs = List.map (fun (a : table_axis_decl) -> (a.ta_label, a.ta_dim)) td.taxes in
+      (match Domain_registry.resolve_axes reg pairs with
+       | Ok axes -> Some axes
+       | Error _ -> None)
+  in
+  let comp_axes_for base items =
+    let dims =
+      match residence_of ctx base with
+      | Some r when is_residence_ref r items ->
+        List.filter (fun d -> d <> r.res_stage_dim) (comp_dims ctx base)
+      | _ -> comp_dims ctx base
+    in
+    axes_of_dims dims
+  in
+  let check_comp_ref ~loc env base items =
+    match Index_resolver.lookup_binder env base with
+    | Some { kind = Index_resolver.BK_comp; _ } ->
+      List.iter (fun (cd : compartment_decl) ->
+        match cd.ckind with
+        | Real -> ()
+        | Integer ->
+          (match comp_axes_for cd.cname items with
+           | Some axes ->
+             emit_all (Index_resolver.check_reference reg env ~loc ~base ~axes ~items)
+           | None -> ())
+      ) ctx.comp_decls
+    | _ ->
+      (match comp_axes_for base items with
+       | Some axes ->
+         emit_all (Index_resolver.check_reference reg env ~loc ~base ~axes ~items)
+       | None -> ())
+  in
+  let check_schedule ~loc env = function
+    | SAtTimes ps ->
+      List.iter (fun p -> check_nominal_expr_in ctx ~default_loc:loc env (Time_pos.expr p)) ps
+    | SAtList p ->
+      check_nominal_expr_in ctx ~default_loc:loc env (Time_pos.expr p)
+    | SRecurring { every; from; until } ->
+      check_nominal_expr_in ctx ~default_loc:loc env (Time_pos.expr every);
+      Option.iter (fun p -> check_nominal_expr_in ctx ~default_loc:loc env (Time_pos.expr p)) from;
+      Option.iter (fun p -> check_nominal_expr_in ctx ~default_loc:loc env (Time_pos.expr p)) until
+    | SEveryAtDay { every; at_day } ->
+      check_nominal_expr_in ctx ~default_loc:loc env (Time_pos.expr every);
+      check_nominal_expr_in ctx ~default_loc:loc env (Time_pos.expr at_day)
+  in
+  let check_action ~loc env = function
+    | ATransfer kwargs ->
+      List.iter (fun (_, e) -> check_nominal_expr_in ctx ~default_loc:loc env e) kwargs
+    | ASet (comp, idxs, e) | AAdd (comp, idxs, e) ->
+      check_comp_ref ~loc env comp idxs;
+      check_nominal_expr_in ctx ~default_loc:loc env e
+  in
+  (* 1. All let bindings (used or unused) *)
+  List.iter (fun (lb : let_binding) ->
+    let loc = diag_loc_of_ast_ctx ctx lb.lloc in
+    let env = Index_resolver.env_of_bindings reg ~loc lb.lindices in
+    check_nominal_expr_in ctx ~default_loc:loc env lb.lbody
+  ) ctx.let_bindings;
+  (* 2. Derived compartments *)
+  List.iter (fun (dc : derived_compartment_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx dc.dcloc in
+    check_nominal_expr_in ctx ~default_loc:loc [] dc.dcexpr
+  ) ctx.derived_decls;
+  (* 3. Transitions (guards, stoichiometry, branch weights, rates/noise) *)
+  List.iter (fun (tr : transition_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx tr.trloc in
+    let env = Index_resolver.env_of_bindings reg ~loc tr.trindices in
+    Option.iter (fun g ->
+      emit_all (Index_resolver.check_guard reg env ~loc ~table_axes g)) tr.trguard;
+    List.iter (fun (c, idxs) -> check_comp_ref ~loc env c idxs) tr.trsrc;
+    (match tr.trdst with
+     | DstSum refs ->
+       List.iter (fun (c, idxs) -> check_comp_ref ~loc env c idxs) refs
+     | DstBranch brs ->
+       List.iter (fun ((c, idxs), w) ->
+         check_comp_ref ~loc env c idxs;
+         check_nominal_expr_in ctx ~default_loc:loc env w) brs);
+    List.iter (check_nominal_expr_in ctx ~default_loc:loc env) (trans_dynamics_exprs tr.trdyn)
+  ) ctx.transitions;
+  (* 4. Noise declarations *)
+  List.iter (fun (nd : noise_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx nd.ndloc in
+    let env = match nd.ndindexing with
+      | NoiseBinders ibs -> Index_resolver.env_of_bindings reg ~loc ibs
+      | NoiseAxes _ | NoiseMixed -> []
+    in
+    List.iter (fun (_, e) -> check_nominal_expr_in ctx ~default_loc:loc env e) nd.ndargs
+  ) ctx.noise_decls;
+  (* 5. Forcings *)
+  List.iter (fun (fd : func_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx fd.fspan in
+    let env = Index_resolver.env_of_bindings reg ~loc fd.findices in
+    List.iter (fun (_, fv) ->
+      match farg_expr_opt fv with
+      | Some e -> check_nominal_expr_in ctx ~default_loc:loc env e
+      | None -> ()) fd.fargs
+  ) ctx.func_decls;
+  (* 6. Initial conditions (both ibindings and iindices, plus RHS) *)
+  List.iter (fun (ie : init_entry) ->
+    let loc = diag_loc_of_ast_ctx ctx ie.iloc in
+    let env = Index_resolver.env_of_bindings reg ~loc ie.ibindings in
+    if ie.ibindings <> [] then
+      (match comp_axes_for ie.icomp [] with
+       | Some axes ->
+         emit_all (Index_resolver.check_init_bindings reg ~loc ~comp:ie.icomp ~axes ~bindings:ie.ibindings)
+       | None -> ());
+    if ie.iindices <> [] then
+      check_comp_ref ~loc env ie.icomp ie.iindices;
+    List.iter (check_nominal_expr_in ctx ~default_loc:loc env) (init_value_exprs ie.ivalue)
+  ) ctx.init_entries;
+  (* 7. Observations (flow lets, projections, measurements) *)
+  List.iter (fun (od : obs_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx od.oloc in
+    let env = Index_resolver.env_of_bindings reg ~loc od.oindices in
+    let obs_flow_axes =
+      List.filter_map (fun (fl : obs_flow_let) ->
+        if fl.ofl_indices = [] then None
+        else Some (fl.ofl_name, dims_of_index_bindings fl.ofl_indices)) od.oflow_lets
+    in
+    List.iter (fun (fl : obs_flow_let) ->
+      let fl_loc = diag_loc_of_ast_ctx ctx fl.ofl_loc in
+      let fl_env = Index_resolver.env_of_bindings reg ~loc:fl_loc fl.ofl_indices @ env in
+      check_nominal_expr_in ~obs_flow_axes ctx ~default_loc:fl_loc fl_env fl.ofl_body
+    ) od.oflow_lets;
+    (match od.oprojection with
+     | Some (ProjDerived e) ->
+       check_nominal_expr_in ~obs_flow_axes ctx ~default_loc:loc env e
+     | Some (ProjIncidence (tr, idxs)) ->
+       (match axes_of_dims (transition_dims ctx tr) with
+        | Some axes ->
+          emit_all (Index_resolver.check_reference reg env ~loc ~base:tr ~axes ~items:idxs)
+        | None -> ())
+     | None -> ());
+    (match od.omeasurement with
+     | Some om ->
+       List.iter (fun (_, e) ->
+         check_nominal_expr_in ~obs_flow_axes ctx ~default_loc:loc env e)
+         (likelihood_kwargs om.om_lik)
+     | None -> ());
+    (match od.oschedule with
+     | Some (SchedEvery p) ->
+       check_nominal_expr_in ~obs_flow_axes ctx ~default_loc:loc env (Time_pos.expr p)
+     | Some (SchedAt ps) ->
+       List.iter (fun p ->
+         check_nominal_expr_in ~obs_flow_axes ctx ~default_loc:loc env (Time_pos.expr p)) ps
+     | None -> ())
+  ) ctx.obs_decls;
+  (* 8. Interventions and events (guards, actions, schedules) *)
+  let check_iv (iv : intervention_decl) =
+    let loc = diag_loc_of_ast_ctx ctx iv.ivloc in
+    let env = Index_resolver.env_of_bindings reg ~loc iv.ivindices in
+    Option.iter (fun g ->
+      emit_all (Index_resolver.check_guard reg env ~loc ~table_axes g)) iv.ivguard;
+    List.iter (check_action ~loc env) iv.ivaction;
+    check_schedule ~loc env iv.ivschedule
+  in
+  List.iter check_iv ctx.interv_decls;
+  List.iter check_iv ctx.event_decls;
+  (* 9. Reactive interventions *)
+  let rec check_trig ~loc env = function
+    | TgAtom e -> check_nominal_expr_in ctx ~default_loc:loc env e
+    | TgAnd (a, b) | TgOr (a, b) -> check_trig ~loc env a; check_trig ~loc env b
+    | TgNot a -> check_trig ~loc env a
+  in
+  List.iter (fun (rx : reactive_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx rx.rxloc in
+    let env = Index_resolver.env_of_bindings reg ~loc rx.rxindices in
+    Option.iter (fun g ->
+      emit_all (Index_resolver.check_guard reg env ~loc ~table_axes g)) rx.rxguard;
+    check_trig ~loc env rx.rxwhen;
+    Option.iter (fun p -> check_nominal_expr_in ctx ~default_loc:loc env (Time_pos.expr p)) rx.rxafter;
+    Option.iter (fun p -> check_nominal_expr_in ctx ~default_loc:loc env (Time_pos.expr p)) rx.rxcooldown;
+    check_action ~loc env rx.rxaction
+  ) ctx.reactive_decls;
+  (* 10. Quantities *)
+  let quantity_axes =
+    List.filter_map (fun (qd : quantity_decl) ->
+      if qd.qd_indices = [] then None
+      else Some (qd.qd_name, dims_of_index_bindings qd.qd_indices)) ctx.quantity_decls
+  in
+  List.iter (fun (qd : quantity_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx qd.qd_loc in
+    let env = Index_resolver.env_of_bindings reg ~loc qd.qd_indices in
+    check_nominal_expr_in ~quantity_axes ctx ~default_loc:loc env qd.qd_body
+  ) ctx.quantity_decls;
+  (* 11. ODE equations, balance, reparameterizations *)
+  List.iter (fun (od : ode_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx od.odspan in
+    check_nominal_expr_in ctx ~default_loc:loc [] od.oderiv
+  ) ctx.ode_decls;
+  Option.iter (fun (bd : balance_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx bd.bspan in
+    check_nominal_expr_in ctx ~default_loc:loc [] bd.bexpr
+  ) ctx.balance_decl;
+  List.iter (fun (rp : reparam_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx rp.rp_loc in
+    List.iter (fun (ma : map_assign) ->
+      check_nominal_expr_in ctx ~default_loc:loc [] ma.ma_rhs)
+      (rp.rp_to_model @ rp.rp_from_model)
+  ) ctx.reparam_decls
+
 let lower_define ctx (lb : let_binding) : (Ir.let_entry, Diagnostics.diagnostic list) result =
   let loc = diag_loc_of_ast_ctx ctx lb.lloc in
   let taken =
@@ -19373,6 +19788,7 @@ let lower_define ctx (lb : let_binding) : (Ir.let_entry, Diagnostics.diagnostic 
     let saved = save_resolve_state ctx in
     ctx.suppress_hoist <- true;
     ctx.diags.Diagnostics.diags <- [];
+    check_nominal_expr_in ctx ~default_loc:loc [] lb.lbody;
     let outcome =
       match resolve_expr ctx [] lb.lbody with
       | e -> Ok (normalize_expr e)
@@ -19894,13 +20310,17 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
   check_hierarchical_cycles ctx;
   (* E217: guard expressions reference only dim levels and loop vars *)
   check_guards ctx;
+  (* Save original transitions before desugaring so transition_dims sees them
+     during nominal checking as well as expansion. *)
+  ctx.orig_transitions <- ctx.transitions;
+  (* E398: nominal dimension identity on every indexed reference, init binder,
+     and where guard, before substitution or guard pruning can hide mismatches. *)
+  check_nominal_indices ctx;
   (* Surface time-typing (E320, E321, E360) and the time positions inside
      ordinary expressions. Runs before resolve_expr drops unit-literal
      provenance from the AST. *)
   check_surface_time_typing ctx;
   check_expression_positions ctx decls;
-  (* Save original transitions before desugaring *)
-  ctx.orig_transitions <- ctx.transitions;
   (* Resolve tables before transition expansion: tables are compile-time
      constants (they depend only on dimensions, not transitions), and a
      restricted-sum `where` predicate needs their values during resolve_expr.

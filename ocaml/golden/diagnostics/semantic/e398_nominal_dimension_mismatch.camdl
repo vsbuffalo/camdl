@@ -1,0 +1,22 @@
+# invariant: a binder of one dimension cannot index an axis of another dimension even when they share level labels
+# spec: §5.2
+# expect: E398 Error
+time_unit = 'days
+dimensions {
+  age  = [low, high]
+  risk = [low, high]
+}
+compartments { S, I }
+stratify(by = risk)
+tables {
+  mu[age] : rate 'per_year = [0.01, 0.05]
+}
+let wrong[r in risk] = mu[r]
+transitions {
+  inf[r in risk] : S[r] --> I[r] @ mu[r] * S[r]
+}
+init {
+  S[r in risk] = 100
+  I[r in risk] = 1
+}
+simulate { from = 0 'days  to = 10 'days }
