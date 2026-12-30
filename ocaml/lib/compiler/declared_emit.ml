@@ -568,6 +568,8 @@ let action env pos : action_decl -> D.action = function
   | AAdd (c, idx, e) ->
     AcAdd { aa_compartment = c; aa_indices = items env pos idx;
             aa_count = dexpr env pos e }
+  | AAdvance (dim, _) ->
+    AcTransfer (args env pos [ ("advance", EIdent (dim, dummy_loc)) ])
 
 let intervention env (iv : Ast.intervention_decl) : D.intervention_decl =
   let pos = with_binders top iv.ivindices in

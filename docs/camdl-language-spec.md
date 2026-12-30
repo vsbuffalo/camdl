@@ -4973,15 +4973,16 @@ lower to the IR), §26 (the error table).
 
 ### 13.1 Actions
 
-There are three actions. `transfer` and `add` are written as calls; a `set`
-is written inside the block form as `COMP = EXPR`, and there is no `set(...)`
-call.
+There are four action forms. `transfer`, `add`, and (in `events {}` only)
+`advance` are written as calls; a `set` is written inside the block form as
+`COMP = EXPR`, and there is no `set(...)` call.
 
 ```camdl
-# transfer and add — function-call action forms
+# transfer, add, and advance — function-call action forms
 NAME : transfer(fraction = EXPR, from = COMP, to = COMP) at [...]   # move fraction
 NAME : transfer(count = EXPR, from = COMP, to = COMP) at [...]       # move count
 NAME : add(COMP, EXPR) at [...]                                       # add a count
+NAME : advance(DIM) at [...]                                          # events {} only (§13.5)
 
 # set — block form, one or more `COMP = EXPR` assignments plus a schedule
 NAME : { COMP = EXPR  at = [...] }                                    # override value
@@ -5310,6 +5311,54 @@ events {
   importation : add(I, 10) at [30]
 }
 ```
+
+#### Scheduled Cohort Advancement: `advance(DIM)`
+
+`advance(DIM)` is a compiler-provided action available in `events {}` only
+(refused in `interventions {}` and `reactive_interventions {}` with **E429**;
+`advance` is contextual and not globally reserved). It takes one declared,
+explicitly ordered population dimension `DIM` (§5, §6.3; an unordered
+file-read dimension is **E399**) with at least two levels (**E429**). The
+declaration must be unindexed, have no `where` guard, and use an ordinary
+`transfer` schedule (`at [...]`, `at <list_table>`, `at date_range(...)`, or
+`{ every = ... }`; `every ... at_day ...` is **E429**).
+
+```camdl
+events {
+  promote : advance(cohort) at term_starts
+}
+```
+
+At compile time, `advance(DIM)` lowers to one simultaneous
+`transfer(fraction = 1, from = F[..., a, ...], to = F[..., a_next, ...])` for
+every stored integer compartment family `F` carrying `DIM`, every combination
+of `F`'s other population dimensions, and every adjacent pair `(a, a_next)` in
+`DIM`'s level order, sharing the event's schedule. For an isolated vector
+$(x_0, x_1, \dots, x_{n-1})$ ($n \ge 2$), one firing yields
+$(0, x_0, \dots, x_{n-2} + x_{n-1})$: the first slot clears and the terminal
+slot retains its occupants (explicit terminal exit transfers may drain the
+terminal slot on the same date).
+
+Eligibility and timing rules:
+
+- **Stored integer families carrying `DIM`** are enrolled automatically,
+  preserving all other population axes and same-family Erlang stages (`via
+  erlang`, lowered as `GroupedTransfer`). Adding a new integer family carrying
+  `DIM` automatically enrolls it; `camdlc inspect` reports the enrolled
+  families, excluded derived families, unaffected families, and generated
+  transfer count.
+- **Derived compartments** hold no independent state and are excluded.
+- **Real compartments carrying `DIM`** are refused (**E429**), as are
+  `hyper_erlang` compartments carrying `DIM` (**E368**), and models with no
+  eligible integer family carrying `DIM` (**E429**).
+- **Simultaneous semantics (§13.10).** All generated transfers read the same
+  snapshot after inflows (`add`) and (on discrete steps) after transitions.
+  Because `advance(DIM)` drains 100% of every nonterminal source cell, another
+  positive event drain from any nonterminal source at the same provable
+  in-window time is refused at compile time (**E429**); external, out-of-window,
+  parameter-dependent, and discrete-grid-snapped collisions remain checked at
+  preflight and runtime. Optional destination policies (such as school-entry
+  vaccination) belong in `interventions {}`, which run after `events {}`.
 
 ### 13.6 The `add` Action
 

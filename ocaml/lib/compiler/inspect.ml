@@ -397,7 +397,20 @@ let run_summary ppf (model : Ir.model) ctx (sum : Expander.model_summary) =
   (* Interventions *)
   lbl "  interventions   ";
   num sum.interv_count;
-  Fmt.pf ppf " (0 active by default)@\n"
+  Fmt.pf ppf " (0 active by default)@\n";
+  (* Scheduled advancement reports, when any advance(D) events are declared *)
+  List.iter
+    (fun (ev_name, dim_name, enrolled, excluded_derived, unaffected, n_actions) ->
+       lbl "  advancement     ";
+       Fmt.pf ppf "%s: advance(%s) -> %d generated transfers@\n"
+         ev_name dim_name n_actions;
+       Fmt.pf ppf "                  enrolled: [%s]" (String.concat ", " enrolled);
+       if excluded_derived <> [] then
+         Fmt.pf ppf "; excluded derived: [%s]" (String.concat ", " excluded_derived);
+       if unaffected <> [] then
+         Fmt.pf ppf "; unaffected: [%s]" (String.concat ", " unaffected);
+       Fmt.pf ppf "@\n")
+    ctx.Expander.advance_reports
 
 (* ── --cost-report ───────────────────────────────────────────────────────────
    A read-only cost analysis of the compiled IR: where the per-step

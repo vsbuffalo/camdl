@@ -422,6 +422,7 @@ let action_exprs (a : action_decl) : expr list =
   | ATransfer kws -> List.map snd kws
   | ASet (_, items, e) | AAdd (_, items, e) ->
     e :: List.map (function IPosn x | INamed (_, x) | IStage x -> x) items
+  | AAdvance _ -> []
 
 let schedule_core_found (s : schedule_core) : found =
   match s with

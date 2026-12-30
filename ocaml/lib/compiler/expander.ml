@@ -505,6 +505,10 @@ type context = {
           of an inflow into a [hyper_erlang] compartment), by expanded name,
           with the member as written that it stands for, for the dimension
           checker's diagnostics. Newest first. *)
+  mutable advance_reports      : (string * string * string list * string list * string list * int) list;
+      (** Inspection metadata for lowered [advance(D)] events:
+          [(event_name, dim_name, enrolled_families, excluded_derived,
+            unaffected_families, generated_transfer_count)]. *)
 }
 
 (* Stratification-name predicates. Expanded names are [base] itself or a leaf
@@ -603,6 +607,7 @@ let empty_context ?(source_dir = "") ?(filename = "<input>") () = {
   via_calls            = [];
   hyper_entries        = [];
   lowered_sources      = [];
+  advance_reports      = [];
 }
 
 (* ── Dimension registry accessor ─────────────────────────────────────────── *)
@@ -2469,6 +2474,7 @@ let apply_via_rewrite ctx (rw : expr -> expr) : unit =
         if k = "fraction" || k = "count" then (k, rw e) else (k, e)) kwargs)
     | ASet (c, idxs, e) -> ASet (c, idxs, rw e)
     | AAdd (c, idxs, e) -> AAdd (c, idxs, rw e)
+    | AAdvance _ as a -> a
   in
   let rw_iv (iv : intervention_decl) =
     { iv with ivaction = List.map rw_action iv.ivaction } in
@@ -13800,6 +13806,220 @@ let resolve_intervention_action ctx env ~name ~family ~loc ~binders (action : ac
        check_action_target ctx ~name ~loc ~verb:"adds to" ~base ~concrete;
        [Ir.AddAction { Ir.add_compartment = concrete; Ir.add_count = resolve_expr ctx env expr;
                      Ir.add_count_grad = [] }])
+  | AAdvance (dim, aloc) ->
+    let _ = (dim, aloc) in
+    (* Handled directly by [lower_advance_action] in [expand_scheduled_actions]
+       and refused in [expand_reactive]. *)
+    []
+
+(** Lowers [advance(D)] in an [events {}] declaration into one simultaneous
+    [transfer(fraction = 1, from = F[..., a, ...], to = F[..., a_next, ...])]
+    per eligible integer compartment family, Cartesian tuple of its other
+    population dimensions, and adjacent pair of ordered dimension [D]. *)
+let lower_advance_action ctx ~(iv : intervention_decl) ~(kind : Ir.intervention_kind)
+    ~(dim : string) ~(aloc : loc) : Ir.action list =
+  let iv_loc = diag_loc_of_ast_ctx ctx iv.ivloc in
+  let act_loc = if aloc.line > 0 then diag_loc_of_ast_ctx ctx aloc else iv_loc in
+  let surface_ok = ref true in
+  if kind <> Ir.Event then begin
+    surface_ok := false;
+    Diagnostics.error ctx.diags ~code:"E429" ~loc:act_loc
+      ~message:(Printf.sprintf
+        "intervention '%s': `advance(%s)` is only allowed in `events {}`, not `interventions {}`"
+        iv.ivname dim)
+      ~hint:"move `advance(...)` into an `events {}` block — structural advancement always fires and cannot be toggled per scenario"
+      ()
+  end;
+  if iv.ivindices <> [] then begin
+    surface_ok := false;
+    Diagnostics.error ctx.diags ~code:"E429" ~loc:iv_loc
+      ~message:(Printf.sprintf
+        "event '%s': `advance(%s)` must be unindexed (remove index binders)"
+        iv.ivname dim)
+      ~hint:(Printf.sprintf "write `%s : advance(%s) ...` without `[...]` binders" iv.ivname dim)
+      ()
+  end;
+  if iv.ivguard <> None then begin
+    surface_ok := false;
+    Diagnostics.error ctx.diags ~code:"E429" ~loc:iv_loc
+      ~message:(Printf.sprintf
+        "event '%s': `advance(%s)` does not accept a `where` guard"
+        iv.ivname dim)
+      ~hint:"use explicit indexed `transfer(...)` events when advancement is conditional"
+      ()
+  end;
+  (match iv.ivschedule with
+   | SEveryAtDay _ ->
+     surface_ok := false;
+     Diagnostics.error ctx.diags ~code:"E429" ~loc:iv_loc
+       ~message:(Printf.sprintf
+         "event '%s': `advance(%s)` does not accept `every ... at_day ...` (add-only schedule)"
+         iv.ivname dim)
+       ~hint:"use `at [...]`, `at <list_table>`, `at date_range(...)`, or `{ every = ... from = ... to = ... }`"
+       ()
+   | SAtTimes _ | SAtList _ | SRecurring _ -> ());
+  if not !surface_ok then []
+  else
+    match Domain_registry.find_by_name ctx.domains dim with
+    | None ->
+      let known =
+        Domain_registry.all ctx.domains
+        |> List.filter_map (fun (info : Domain_registry.domain_info) ->
+             match info.source with
+             | Domain_registry.Src_synthesized_stage -> None
+             | _ -> Some info.name)
+      in
+      Diagnostics.error ctx.diags ~code:"E429" ~loc:act_loc
+        ~message:(Printf.sprintf
+          "event '%s': `advance(%s)` names undeclared dimension '%s'"
+          iv.ivname dim dim)
+        ~hint:(match known with
+          | [] -> "declare the dimension in `dimensions { ... }`"
+          | ds -> Printf.sprintf "declared dimensions: %s" (String.concat ", " ds))
+        ();
+      []
+    | Some info ->
+      (match info.source with
+       | Domain_registry.Src_synthesized_stage ->
+         Diagnostics.error ctx.diags ~code:"E429" ~loc:act_loc
+           ~message:(Printf.sprintf
+             "event '%s': `advance(%s)` cannot target an internal Erlang stage dimension"
+             iv.ivname dim)
+           ~hint:"`advance(D)` applies only to declared population dimensions"
+           ();
+         []
+       | _ ->
+         match Domain_registry.as_ordered ctx.domains info.id
+                 ~use:act_loc ~use_construct:(Printf.sprintf "advance(%s)" dim) with
+         | Error diag ->
+           Diagnostics.emit ctx.diags diag;
+           []
+         | Ok od ->
+           let pairs = Domain_registry.adjacent_pairs od in
+           if pairs = [] then begin
+             Diagnostics.error ctx.diags ~code:"E429" ~loc:act_loc
+               ~message:(Printf.sprintf
+                 "event '%s': `advance(%s)` requires at least 2 levels, but '%s' has %d"
+                 iv.ivname dim dim (Array.length info.levels))
+               ~hint:"add at least two ordered levels to the dimension"
+               ();
+             []
+           end else begin
+             (* Check hyper_erlang compartments carrying D (either already
+                lowered into ctx.hyper_staged or declared on orig_transitions). *)
+             let hyper_on_dim = ref false in
+             List.iter (fun (tr : transition_decl) ->
+               match tr.trdyn with
+               | Via ("hyper_erlang", _) ->
+                 List.iter (fun (src_c, _) ->
+                   let pdims = comp_dims ctx src_c in
+                   if List.mem dim pdims then begin
+                     hyper_on_dim := true;
+                     Diagnostics.error ctx.diags ~code:"E368" ~loc:act_loc
+                       ~message:(Printf.sprintf
+                         "event '%s': `advance(%s)` cannot advance '%s', whose dwell time is set by `via hyper_erlang(...)` on '%s'"
+                         iv.ivname dim src_c tr.trname)
+                       ~hint:(Printf.sprintf
+                         "a `hyper_erlang` compartment is held in separate per-branch chains; use `via erlang(...)` on '%s' or write explicit transfers per branch stage"
+                         src_c)
+                       ()
+                   end
+                 ) tr.trsrc
+               | _ -> ()
+             ) ctx.orig_transitions;
+             let pop_dims_of cname =
+               let all = comp_dims ctx cname in
+               match residence_of ctx cname with
+               | Some r -> List.filter (fun d -> d <> r.res_stage_dim) all
+               | None -> all
+             in
+             let enrolled = ref [] in
+             let unaffected = ref [] in
+             let real_conflicts = ref [] in
+             List.iter (fun (cd : compartment_decl) ->
+               let pdims = pop_dims_of cd.cname in
+               if List.mem dim pdims then
+                 match cd.ckind with
+                 | Real -> real_conflicts := cd.cname :: !real_conflicts
+                 | Integer -> enrolled := (cd.cname, pdims) :: !enrolled
+               else
+                 unaffected := cd.cname :: !unaffected
+             ) ctx.comp_decls;
+             let excluded_derived =
+               List.map (fun (dc : derived_compartment_decl) -> dc.dcname) ctx.derived_decls
+             in
+             let real_conflicts = List.rev !real_conflicts in
+             let enrolled = List.rev !enrolled in
+             let unaffected = List.rev !unaffected in
+             List.iter (fun rname ->
+               Diagnostics.error ctx.diags ~code:"E429" ~loc:act_loc
+                 ~message:(Printf.sprintf
+                   "event '%s': `advance(%s)` cannot advance real compartment '%s'"
+                   iv.ivname dim rname)
+                 ~hint:(Printf.sprintf
+                   "real compartment '%s' carries '%s'; write explicit transfers if it should move with cohorts, or remove '%s' from its `stratify` if it stays fixed"
+                   rname dim dim)
+                 ()
+             ) real_conflicts;
+             if real_conflicts <> [] || !hyper_on_dim then []
+             else if enrolled = [] then begin
+               Diagnostics.error ctx.diags ~code:"E429" ~loc:act_loc
+                 ~message:(Printf.sprintf
+                   "event '%s': `advance(%s)` has no eligible integer compartment families carrying '%s'"
+                   iv.ivname dim dim)
+                 ~hint:(Printf.sprintf "stratify at least one integer compartment by `%s`" dim)
+                 ();
+               []
+             end else begin
+               let level_pairs =
+                 List.map (fun (a, b) ->
+                   (Domain_registry.level_label ctx.domains a,
+                    Domain_registry.level_label ctx.domains b)) pairs
+               in
+               let rec cart_dims = function
+                 | [] -> [ [] ]
+                 | d :: rest ->
+                   let lvls = dim_levels_or_empty ctx d in
+                   let tails = cart_dims rest in
+                   List.concat_map (fun lv ->
+                     List.map (fun tl -> (d, lv) :: tl) tails) lvls
+               in
+               let generated_actions =
+                 List.concat_map (fun (cname, pdims) ->
+                   let other_dims = List.filter (fun d -> d <> dim) pdims in
+                   let tuples = cart_dims other_dims in
+                   List.concat_map (fun other_assoc ->
+                     List.concat_map (fun (la, lb) ->
+                       let mk_items target_lvl =
+                         List.map (fun d ->
+                           let lv = if d = dim then target_lvl else List.assoc d other_assoc in
+                           IPosn (EIdent (lv, aloc))) pdims
+                       in
+                       let transfer_ast =
+                         ATransfer
+                           [ ("fraction", EConst 1.0);
+                             ("from", EIndex (cname, mk_items la, aloc));
+                             ("to", EIndex (cname, mk_items lb, aloc)) ]
+                       in
+                       resolve_intervention_action ctx [] ~name:iv.ivname ~family:iv.ivname
+                         ~loc:act_loc ~binders:[] transfer_ast
+                     ) level_pairs
+                   ) tuples
+                 ) enrolled
+               in
+               let enrolled_labels =
+                 List.map (fun (cname, _) ->
+                   match residence_of ctx cname with
+                   | Some _ -> cname ^ " (staged)"
+                   | None -> cname) enrolled
+               in
+               ctx.advance_reports <-
+                 ctx.advance_reports
+                 @ [ (iv.ivname, dim, enrolled_labels, excluded_derived, unaffected,
+                      List.length generated_actions) ];
+               generated_actions
+             end
+           end)
 
 (** Refuses (E421) an indexed effect family (scheduled intervention, event, or
     reactive policy) whose instances do not differ from one another. Two instances
@@ -14140,10 +14360,14 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
           (Ir.Recurring { Ir.start = t_start; Ir.period; Ir.end_ = t_end; Ir.at_day = Some at_day }, [])
       in
       let actions =
-        List.concat_map
-          (resolve_intervention_action ctx env ~name:iv_name ~family:iv.ivname
-             ~loc:iv_loc ~binders:(loop_vars_of_indices iv.ivindices))
-          iv.ivaction
+        List.concat_map (fun act ->
+          match act with
+          | AAdvance (dim, aloc) ->
+            lower_advance_action ctx ~iv ~kind ~dim ~aloc
+          | _ ->
+            resolve_intervention_action ctx env ~name:iv_name ~family:iv.ivname
+              ~loc:iv_loc ~binders:(loop_vars_of_indices iv.ivindices) act
+        ) iv.ivaction
       in
       Some (env, { Ir.name = iv_name; Ir.base_name;
                    Ir.fire = Ir.Scheduled schedule; Ir.actions; Ir.kind;
@@ -14399,8 +14623,19 @@ let expand_reactive ctx decls =
                  repeating rate-limited policy set once = false"
           ();
       let actions =
-        resolve_intervention_action ctx env ~name:rx_name ~family:rx.rxname
-          ~loc:rx_loc ~binders:(loop_vars_of_indices rx.rxindices) rx.rxaction
+        match rx.rxaction with
+        | AAdvance (dim, aloc) ->
+          let act_loc = if aloc.line > 0 then diag_loc_of_ast_ctx ctx aloc else rx_loc in
+          Diagnostics.error ctx.diags ~code:"E429" ~loc:act_loc
+            ~message:(Printf.sprintf
+              "reactive intervention '%s': `advance(%s)` is only allowed in `events {}`, not `reactive_interventions {}`"
+              rx_name dim)
+            ~hint:"move `advance(...)` into an `events {}` block"
+            ();
+          []
+        | act ->
+          resolve_intervention_action ctx env ~name:rx_name ~family:rx.rxname
+            ~loc:rx_loc ~binders:(loop_vars_of_indices rx.rxindices) act
       in
       let trigger : Ir.reactive_trigger =
         { Ir.when_; Ir.after; Ir.once; Ir.cooldown }
@@ -14415,10 +14650,133 @@ let expand_reactive ctx decls =
     List.map snd instances
   ) decls
 
+(** Static check for provable simultaneous constant event fraction drains
+    summing above 1.0 on the same source compartment at the same in-window
+    effective time (e.g. an [advance(D)] event colliding with another positive
+    drain from a nonterminal cell on the same day). External schedules,
+    out-of-window times, parameter-dependent fractions/times, and distinct
+    sub-grid times that only snap together on a discrete grid are left to
+    runtime/preflight checks. *)
+let check_static_event_drain_conflicts ctx (events : Ir.intervention list) : unit =
+  if sim_to_is_anchored ctx then ()
+  else
+    let t_start = sim_t_start ctx in
+    let t_end = sim_t_end_baked ctx in
+    let in_window t = t >= t_start -. 1e-10 && t <= t_end +. 1e-10 in
+    let rec const_float = function
+      | Ir.Const f when Float.is_finite f -> Some f
+      | Ir.UnOp { op = Ir.Neg; arg } -> Option.map Float.neg (const_float arg)
+      | Ir.UncheckedDim { inner; _ } -> const_float inner
+      | _ -> None
+    in
+    let const_fire_times (iv : Ir.intervention) : float list =
+      match iv.Ir.fire with
+      | Ir.Reactive _ -> []
+      | Ir.Scheduled (Ir.AtTimes fs) -> List.filter in_window fs
+      | Ir.Scheduled (Ir.AtTimesExpr es) ->
+        List.filter_map (fun e ->
+          match const_float e with
+          | Some t when in_window t -> Some t
+          | _ -> None) es
+      | Ir.Scheduled (Ir.AtUnbound _) -> []
+      | Ir.Scheduled (Ir.Recurring r) ->
+        if r.at_day <> None then []
+        else if r.period <= 0.0 || not (Float.is_finite r.period) then []
+        else
+          let lo = max t_start r.start in
+          let hi = min t_end r.end_ in
+          if hi < lo -. 1e-10 then []
+          else
+            let count = int_of_float (Float.floor ((hi -. r.start) /. r.period)) + 1 in
+            if count <= 0 || count > 10_000 then []
+            else
+              let rec gen k acc =
+                if k >= count then List.rev acc
+                else
+                  let t = r.start +. float_of_int k *. r.period in
+                  if t >= lo -. 1e-10 && t <= hi +. 1e-10 then gen (k + 1) (t :: acc)
+                  else gen (k + 1) acc
+              in
+              gen 0 []
+    in
+    (* Collect (src_cell, time, frac, event_name) for constant positive drains. *)
+    let by_src : (string, (float * float * string) list) Hashtbl.t = Hashtbl.create 32 in
+    let add_drain src t f ev_name =
+      let prev = Option.value ~default:[] (Hashtbl.find_opt by_src src) in
+      Hashtbl.replace by_src src ((t, f, ev_name) :: prev)
+    in
+    List.iter (fun (iv : Ir.intervention) ->
+      let times = const_fire_times iv in
+      if times <> [] then
+        List.iter (fun act ->
+          match act with
+          | Ir.FractionTransfer { src; fraction; _ } ->
+            (match const_float fraction with
+             | Some f when f > 0.0 ->
+               List.iter (fun t -> add_drain src t f iv.Ir.name) times
+             | _ -> ())
+          | Ir.GroupedTransfer { pairs; amount = Ir.GroupedFraction { fraction; _ } } ->
+            (match const_float fraction with
+             | Some f when f > 0.0 ->
+               List.iter (fun (src, _) ->
+                 List.iter (fun t -> add_drain src t f iv.Ir.name) times) pairs
+             | _ -> ())
+          | _ -> ()
+        ) iv.Ir.actions
+    ) events;
+    let find_event_loc name =
+      match List.find_opt (fun (d : intervention_decl) -> d.ivname = name) ctx.event_decls with
+      | Some d -> diag_loc_of_ast_ctx ctx d.ivloc
+      | None -> Diagnostics.no_loc
+    in
+    let sorted_srcs =
+      Hashtbl.to_seq_keys by_src |> List.of_seq |> List.sort String.compare
+    in
+    List.iter (fun src ->
+      let entries =
+        Hashtbl.find by_src src
+        |> List.sort (fun (t1, _, _) (t2, _, _) -> Float.compare t1 t2)
+      in
+      let rec check_groups = function
+        | [] -> ()
+        | (t0, _, _) :: _ as rest ->
+          let rec take_same grp = function
+            | (t, f, nm) :: tl when Float.abs (t -. t0) <= 1e-10 ->
+              take_same ((t, f, nm) :: grp) tl
+            | tl -> (List.rev grp, tl)
+          in
+          let grp, tail = take_same [] rest in
+          let total = List.fold_left (fun acc (_, f, _) -> acc +. f) 0.0 grp in
+          if total > 1.0 +. 1e-12 && List.length grp >= 2 then begin
+            let parts =
+              List.map (fun (_, f, nm) -> Printf.sprintf "%s (%g)" nm f) grp
+            in
+            let loc =
+              match List.rev grp with
+              | (_, _, nm) :: _ -> find_event_loc nm
+              | [] -> Diagnostics.no_loc
+            in
+            Diagnostics.error ctx.diags ~code:"E429" ~loc
+              ~message:(Printf.sprintf
+                "simultaneous event drains from '%s' at t = %g sum to %g (> 1.0): %s"
+                src t0 total (String.concat ", " parts))
+              ~detail:(Printf.sprintf
+                "All events due at t = %g read the same snapshot; combined drain fractions on '%s' cannot exceed 1.0 (an `advance(...)` event already drains 1.0 of every nonterminal source)."
+                t0 src)
+              ~hint:"move an optional destination action to `interventions {}` (which runs after events), drain a disjoint/terminal cell, or schedule the events at separate times"
+              ()
+          end;
+          check_groups tail
+      in
+      check_groups entries
+    ) sorted_srcs
+
 let expand_interventions ctx =
-  expand_scheduled_actions ctx ctx.interv_decls ~kind:Ir.Scenario
-  @ expand_scheduled_actions ctx ctx.event_decls ~kind:Ir.Event
-  @ expand_reactive ctx ctx.reactive_decls
+  let scenarios = expand_scheduled_actions ctx ctx.interv_decls ~kind:Ir.Scenario in
+  let events = expand_scheduled_actions ctx ctx.event_decls ~kind:Ir.Event in
+  check_static_event_drain_conflicts ctx events;
+  let reactive = expand_reactive ctx ctx.reactive_decls in
+  scenarios @ events @ reactive
 
 (* Every observation stream a reactive trigger reads must be a declared
    observation (E279). Run as a post-pass once both interventions and
@@ -17639,6 +17997,7 @@ let check_no_shadowing ctx =
   let walk_action decl seed = function
     | ATransfer kwargs -> List.iter (fun (_, e) -> walk decl seed e) kwargs
     | ASet (_, _, e) | AAdd (_, _, e) -> walk decl seed e
+    | AAdvance _ -> ()
   in
   (* interventions and events share intervention_decl (the same [p in dim]
      index binder + expr actions). *)
@@ -17829,7 +18188,8 @@ let check_surface_time_typing ctx =
       List.iter (fun a -> match a with
        | ATransfer kws -> List.iter (fun (_, e) -> walk ~loc ~context:label e) kws
        | ASet (_, _, e) -> walk ~loc ~context:label e
-       | AAdd (_, _, e) -> walk ~loc ~context:label e) iv.ivaction
+       | AAdd (_, _, e) -> walk ~loc ~context:label e
+       | AAdvance _ -> ()) iv.ivaction
     ) ivs
   in
   check_actions ctx.interv_decls ~label:"intervention";
@@ -19334,7 +19694,8 @@ let lower_stage_forms ctx : unit =
     | ASet (c, items, e) ->
       ASet (c, reference vars comp_vars at c items, expr vars comp_vars at e)
     | AAdd (c, items, e) ->
-      AAdd (c, reference vars comp_vars at c items, expr vars comp_vars at e) in
+      AAdd (c, reference vars comp_vars at c items, expr vars comp_vars at e)
+    | AAdvance _ as a -> a in
   let transition (t : transition_decl) : transition_decl =
     let trindices, vars, comp_vars = binders t.trloc t.trindices in
     (* The stage binder goes last, where the lowering puts the one it adds,
@@ -19840,6 +20201,7 @@ let check_nominal_indices ctx : unit =
     | ASet (comp, idxs, e) | AAdd (comp, idxs, e) ->
       check_comp_ref ~loc env comp idxs;
       check_nominal_expr_in ctx ~default_loc:loc env e
+    | AAdvance _ -> ()
   in
   (* 1. All let bindings (used or unused) *)
   List.iter (fun (lb : let_binding) ->

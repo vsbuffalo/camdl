@@ -13,6 +13,24 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## 2026-12-30 — Scheduled cohort advancement (`advance(D)`) in `events {}`
+
+**What.** Models can now write `promote : advance(D) <schedule>` inside
+`events {}` to shift every stored integer compartment family carrying an ordered
+population dimension `D` forward by one level simultaneously on each scheduled
+date, preserving all other population axes and same-family Erlang stages
+(`via erlang(...)`), sharing one schedule in the compiled IR. Derived
+compartments and unaffected families are excluded and reported by
+`camdlc inspect`. `advance` is contextual (not globally reserved). Invalid
+placements (in `interventions {}` or `reactive_interventions {}`, indexed,
+guarded, `at_day`, `< 2` levels, unknown dim, real family carrying `D`, no
+eligible families) and provable static simultaneous drain conflicts (> 1.0 at
+the same in-window time) are refused with **E429**; unordered file-read
+dimensions are refused with **E399**; `hyper_erlang` families carrying `D` are
+refused with **E368**. No breaking changes to existing models.
+
+---
+
 ## 2026-12-30 — Ordered symbolic dimensions: ranges (`k00..k44`), `read(..., order_by = "...")`, and hard `E399` for unordered `consecutive(D)`
 
 **What.**

@@ -1107,6 +1107,10 @@ type action_decl =
   | AAdd      of string * index_item list * expr
       (** [add(I, 5)]: adds the rounded value to a compartment, by name and
           optional indices; a negative value removes individuals. *)
+  | AAdvance  of string * loc
+      (** [advance(D)]: scheduled cohort advancement along ordered dimension
+          [D]. Valid only in [events {}], unindexed, with no [where] guard or
+          [at_day] schedule. *)
 
 (** When an intervention or event fires. *)
 type schedule_decl =

@@ -1520,6 +1520,34 @@ intervention_decl:
           ivguard = guard;
           ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
           ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
+  (* advance(DIM) at ... / { every = ... } / every ... at_day ... (contextual, not reserved) *)
+  | name = IDENT ibs = index_bindings_opt COLON fn = IDENT LPAREN dim = IDENT RPAREN AT_KW sched = schedule_at guard = where_clause_opt
+      { let aloc = Parser_errors.ast_loc_of ~sp:$startpos(fn) ~ep:$endpos(dim) in
+        if fn <> "advance" then
+          Parser_errors.push_error ~sp:$startpos(fn) ~ep:$endpos(fn) ~code:"E105"
+            ~msg:(Printf.sprintf "unknown action '%s(...)' — expected `transfer(...)`, `add(...)`, or `advance(<dimension>)`" fn);
+        { ivname = name; ivindices = ibs; ivaction = [AAdvance (dim, aloc)]; ivschedule = sched; ivguard = guard;
+          ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
+          ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
+  | name = IDENT ibs = index_bindings_opt COLON fn = IDENT LPAREN dim = IDENT RPAREN LBRACE sched = recurring_body RBRACE guard = where_clause_opt
+      { let aloc = Parser_errors.ast_loc_of ~sp:$startpos(fn) ~ep:$endpos(dim) in
+        if fn <> "advance" then
+          Parser_errors.push_error ~sp:$startpos(fn) ~ep:$endpos(fn) ~code:"E105"
+            ~msg:(Printf.sprintf "unknown action '%s(...)' — expected `transfer(...)`, `add(...)`, or `advance(<dimension>)`" fn);
+        { ivname = name; ivindices = ibs; ivaction = [AAdvance (dim, aloc)]; ivschedule = sched; ivguard = guard;
+          ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
+          ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
+  | name = IDENT ibs = index_bindings_opt COLON fn = IDENT LPAREN dim = IDENT RPAREN EVERY period = expr AT_DAY day = expr guard = where_clause_opt
+      { let aloc = Parser_errors.ast_loc_of ~sp:$startpos(fn) ~ep:$endpos(dim) in
+        if fn <> "advance" then
+          Parser_errors.push_error ~sp:$startpos(fn) ~ep:$endpos(fn) ~code:"E105"
+            ~msg:(Printf.sprintf "unknown action '%s(...)' — expected `transfer(...)`, `add(...)`, or `advance(<dimension>)`" fn);
+        { ivname = name; ivindices = ibs; ivaction = [AAdvance (dim, aloc)];
+          ivschedule = SEveryAtDay { every = tpos Time_pos.Cadence period ~sp:$startpos(period) ~ep:$endpos(period);
+                                     at_day = tpos Time_pos.Phase day ~sp:$startpos(day) ~ep:$endpos(day) };
+          ivguard = guard;
+          ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
+          ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
 
 (* ── Reactive interventions (gh#204) ─────────────────────────────────────────
    `name[idx]? : when <predicate> { action = .., after = .., once = .., ... }`.
@@ -1597,6 +1625,12 @@ reactive_action:
       { ATransfer kwargs }
   | ADD LPAREN tgt = stoich_ref_item COMMA count = expr RPAREN
       { AAdd (fst tgt, snd tgt, count) }
+  | fn = IDENT LPAREN dim = IDENT RPAREN
+      { let aloc = Parser_errors.ast_loc_of ~sp:$startpos(fn) ~ep:$endpos(dim) in
+        if fn <> "advance" then
+          Parser_errors.push_error ~sp:$startpos(fn) ~ep:$endpos(fn) ~code:"E105"
+            ~msg:(Printf.sprintf "unknown reactive action '%s(...)' — expected `transfer(...)` or `add(...)`" fn);
+        AAdvance (dim, aloc) }
 
 (* Recurring schedule body: kwargs in any order, newline-separated
    (matches the rest of camdl's block style — no commas required). *)

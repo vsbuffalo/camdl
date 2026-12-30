@@ -1,0 +1,23 @@
+# invariant: advance(D) refuses models where a real compartment family carries D
+# spec: §13.5
+# expect: E429 Error
+time_unit = 'days
+dimensions {
+  age = [young, middle, old]
+}
+compartments {
+  S,
+  W : real
+}
+stratify(by = age)
+ode {
+  W = 0
+}
+init {
+  S[a in age] = 100
+  W[a in age] = 1.0
+}
+events {
+  promote : advance(age) at [1, 2]
+}
+simulate { from = 0 'days  to = 2 'days }
