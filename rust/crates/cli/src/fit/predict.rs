@@ -2143,6 +2143,11 @@ fn predict_rolling_inner(
     let last_reads = SourceReads::of(out, &last_args, compile, &last_source)?;
     let particles = PredictParticles::resolve(last_args.flags.particles, last_reads.fit_particles)?;
     let (mut last_model, _) = crate::util::load_ir(&last_reads.compiled_ir)?;
+    if crate::obs_anchor::fit_resolves(&last_model, &last_reads.config) {
+        crate::obs_anchor::resolve_for_fit(&mut last_model, &last_reads.config).map_err(|e| {
+            format!("resolving this model's start and observation anchors from the fit's data: {e}")
+        })?;
+    }
     let dt = last_reads.config.config.dt;
     let eval = sim::compiled_model::EvalSettings {
         allow_degenerate_rates: last_reads.config.config.allow_degenerate_rates,
@@ -2313,6 +2318,55 @@ fn predict_rolling_inner(
         }
     }
 
+    // Resolve `--covariate` statements across all requested origins before
+    // running the rolling filter pass. A `--covariate F=STMT` is accepted
+    // whenever at least one origin depends on rows of `F` after that origin,
+    // applied to the origins that need it and omitted from origins that read
+    // no row after their origin so each stored prediction matches a standalone
+    // `--origin` run.
+    let horizon = req_last
+        .forecast_reach()
+        .ok_or_else(|| "internal error: --origins has no forecast horizon".to_string())?;
+    let rolling_draw_lags = crate::fit::forecast_covariates::draw_lags(&compiled_rolling, &unique_param_sets)?;
+    let fixed_point_without_holdout = is_fixed_point && args.fixed_point.holdout_after.is_none();
+    let origin_readings: Vec<crate::fit::forecast_covariates::OriginReadings<'_>> = origins
+        .iter()
+        .map(|(orig_t, orig_str)| {
+            let extent = if fixed_point_without_holdout {
+                *orig_t
+            } else {
+                training_rows.partition.extent()
+            };
+            let span = crate::fit::forecast_covariates::ForecastSpan {
+                t_start: last_model.simulation.t_start,
+                extent,
+                origin: *orig_t,
+                reach_end: *orig_t + horizon,
+            };
+            crate::fit::forecast_covariates::OriginReadings {
+                label: orig_str.as_str(),
+                readings: crate::fit::forecast_covariates::classify(
+                    &last_model,
+                    &compiled_rolling,
+                    span,
+                    &rolling_draw_lags,
+                ),
+                ctx: crate::fit::forecast_covariates::ReachContext {
+                    origin: *orig_t,
+                    reach_end: *orig_t + horizon,
+                    calendar: &calendar,
+                },
+            }
+        })
+        .collect();
+    let resolved_covariates = crate::fit::forecast_covariates::Covariates::resolve_origins(
+        &origin_readings,
+        &args.flags.covariate,
+    )?;
+    for note in &resolved_covariates.notes {
+        out.say(format_args!("predict: {note}"));
+    }
+
     // Run ONE checkpointed filter pass per unique parameter draw when there are
     // no multi-arm scenario/sweep comparisons (multi-arm falls back cleanly to
     // per-origin filtering with FilterSharedPoint).
@@ -2345,6 +2399,7 @@ fn predict_rolling_inner(
         let mut args_j = args.clone();
         args_j.flags.origin = Some(orig_str.clone());
         args_j.flags.origins = None;
+        args_j.flags.covariate = resolved_covariates.per_origin[j].clone();
         let source_j = if j == last_idx {
             last_source_opt.take().expect("last_source consumed once")
         } else if !is_fixed_point {

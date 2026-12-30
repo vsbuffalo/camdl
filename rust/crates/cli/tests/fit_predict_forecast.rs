@@ -1307,3 +1307,227 @@ simulate {
         stderr(&extra)
     );
 }
+
+/// Under `--origins`, a step forcing (`method = constant`) whose jump interval
+/// exceeds `--horizon` is read past the origin at some origins and stays
+/// constant across the reach at others. Passing `--covariate` must succeed
+/// whenever at least one origin depends on rows after its origin, omit the
+/// statement from origins where no post-origin row is read (preserving exact
+/// single-origin identity and cache reuse, and scoring cleanly via
+/// `score --from-manifest`), and refuse when no origin reads past its origin.
+#[test]
+fn rolling_origins_step_forcing_with_jump_interval_exceeding_horizon_succeeds_and_scores() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+
+    // Termly step forcing: jumps at t = 0 and t = 98 (interval = 98 days > 56-day horizon).
+    std::fs::write(dir.join("intake.tsv"), "time\tvalue\n0\t1.0\n98\t1.2\n196\t1.0\n").unwrap();
+    let model = r#"
+time_unit = 'days
+
+compartments { S, I, R }
+
+parameters {
+  beta  : rate
+  gamma : rate
+  rho   : probability
+  I0    : count
+}
+
+forcing {
+  intake : interpolated 'ratio {
+    data      = "intake.tsv"
+    time_col  = "time"
+    value_col = "value"
+    method    = constant
+  }
+}
+
+transitions {
+  infection : S --> I @ beta * intake * S * I / (S + I + R)
+  recovery  : I --> R @ gamma * I
+}
+
+observations {
+  cases {
+    columns       { time : time, cases : count }
+    covers        = closing_at(time, 7 'days)
+    projected     = incidence(infection)
+    emit_schedule = every 7 'days
+    cases         ~ poisson(rate = rho * projected + 0.1)
+  }
+}
+
+init {
+  S = 5000 - I0
+  I = I0
+}
+
+simulate {
+  from = 0 'days
+  to   = 126 'days
+  dt   = 1 'days
+}
+"#;
+    std::fs::write(dir.join("model.camdl"), model).unwrap();
+    std::fs::write(dir.join("params.toml"), "beta = 0.14\ngamma = 0.12\nrho = 0.5\nI0 = 20\n").unwrap();
+
+    let mut cases_tsv = String::from("time\tcases\n");
+    for w in 1..=18 {
+        cases_tsv.push_str(&format!("{}\t15\n", w * 7));
+    }
+    std::fs::write(dir.join("cases.tsv"), cases_tsv).unwrap();
+
+    // Origin 21 (reach 77 < 98): intake does not jump within reach (`NoStepInReach`).
+    // Origin 56 (reach 112 >= 98): intake jumps at t = 98 within reach (`Table`).
+    let roll = run(
+        dir,
+        &[
+            "predict",
+            "model.camdl",
+            "--params",
+            "params.toml",
+            "--data",
+            "cases=cases.tsv",
+            "--origins",
+            "21,56",
+            "--horizon",
+            "56 days",
+            "--particles",
+            "50",
+            "--covariate",
+            "intake=realised",
+            "--manifest",
+            "roll.json",
+            "-o",
+            "roll_out",
+        ],
+    );
+    assert!(roll.status.success(), "rolling predict failed:\n{}", stderr(&roll));
+    assert!(
+        stderr(&roll).contains("applies to 1 of 2 origins"),
+        "expected partial-origin note on stderr:\n{}",
+        stderr(&roll)
+    );
+
+    // Origin 21's forecast.json has no covariates block; origin 56's records `intake=realised`.
+    let fc21 = read_json(&dir.join("roll_out/origin_21/forecast.json"));
+    assert!(fc21.get("covariates").is_none(), "origin 21 read no row of intake after 21: {fc21}");
+    let fc56 = read_json(&dir.join("roll_out/origin_56/forecast.json"));
+    let cov56 = fc56["covariates"]["forcings"].as_array().expect("origin 56 covariates.forcings");
+    assert_eq!(cov56.len(), 1);
+    assert_eq!(cov56[0]["forcing"], "intake");
+    assert_eq!(cov56[0]["statement"], "realised");
+
+    // Standalone single-origin predict at origin 21 without `--covariate intake=...` resolves
+    // to the exact same prediction id as origin 21 in the `--origins` run.
+    let single21 = run(
+        dir,
+        &[
+            "predict",
+            "model.camdl",
+            "--params",
+            "params.toml",
+            "--data",
+            "cases=cases.tsv",
+            "--origin",
+            "21",
+            "--horizon",
+            "56 days",
+            "--particles",
+            "50",
+            "--manifest",
+            "single21.json",
+        ],
+    );
+    assert!(single21.status.success(), "standalone origin 21 failed:\n{}", stderr(&single21));
+    let origins_tsv = std::fs::read_to_string(dir.join("roll_out/origins.tsv")).unwrap();
+    let origin21_id = origins_tsv
+        .lines()
+        .skip(1)
+        .find(|l| l.starts_with("21\t"))
+        .and_then(|l| l.split('\t').nth(2))
+        .expect("origin 21 row in origins.tsv");
+    let single21_manifest = read_json(&dir.join("single21.json"));
+    let single21_id = single21_manifest["results"]
+        .as_array()
+        .expect("single21 results array")
+        .iter()
+        .find(|r| r["kind"].as_str() == Some("prediction"))
+        .and_then(|r| r["run_id"].as_str())
+        .expect("single21 prediction run_id in manifest");
+    assert_eq!(
+        single21_id, origin21_id,
+        "standalone origin 21 prediction id must match rolling origin 21 prediction id"
+    );
+
+    // `score --from-manifest` scores both origins cleanly (reposing origin 21 without intake
+    // and origin 56 with intake=realised).
+    let scored = run(
+        dir,
+        &[
+            "score",
+            "--from-manifest",
+            "roll.json",
+            "--data",
+            "cases=cases.tsv",
+            "-o",
+            "scores_out",
+        ],
+    );
+    assert!(scored.status.success(), "score --from-manifest failed:\n{}", stderr(&scored));
+    let index = std::fs::read_to_string(dir.join("scores_out/scores.tsv")).unwrap();
+    assert_eq!(index.lines().count(), 3, "expected header + 2 origins in scores.tsv:\n{index}");
+
+    // Refused when NO origin in `--origins` reads past its origin (both 14 and 21 stop <= 77 < 98).
+    let none_read = run(
+        dir,
+        &[
+            "predict",
+            "model.camdl",
+            "--params",
+            "params.toml",
+            "--data",
+            "cases=cases.tsv",
+            "--origins",
+            "14,21",
+            "--horizon",
+            "56 days",
+            "--particles",
+            "50",
+            "--covariate",
+            "intake=realised",
+        ],
+    );
+    assert!(!none_read.status.success(), "expected refusal when no origin reads intake past origin");
+    assert!(
+        stderr(&none_read).contains("intake") && stderr(&none_read).contains("any of the 2 origins"),
+        "expected multi-origin unused refusal:\n{}",
+        stderr(&none_read)
+    );
+
+    // Refused when `--covariate intake=...` is omitted and origin 56 crosses t = 98.
+    let missing = run(
+        dir,
+        &[
+            "predict",
+            "model.camdl",
+            "--params",
+            "params.toml",
+            "--data",
+            "cases=cases.tsv",
+            "--origins",
+            "21,56",
+            "--horizon",
+            "56 days",
+            "--particles",
+            "50",
+        ],
+    );
+    assert!(!missing.status.success(), "expected refusal when intake statement is omitted");
+    assert!(
+        stderr(&missing).contains("origin 56") && stderr(&missing).contains("intake"),
+        "expected origin 56 missing-covariate refusal:\n{}",
+        stderr(&missing)
+    );
+}

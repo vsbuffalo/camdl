@@ -488,9 +488,14 @@ forcing referenced only inside `init {}` (evaluated exclusively at `t_start`,
 whose value at `t_start` depends on no row after the origin), periodic forcings,
 `piecewise` forcings and `bspline`s need none, and a statement for one is
 refused; a forecast whose reach passes a `piecewise` breakpoint says so in a
-note. The statements are part of the prediction's identity, so the three
-forecasts above are three predictions. The rules are in the run spec, §2.2.2,
-"Forcings read after the origin".
+note. Under `--origins`, a `--covariate` statement is accepted whenever at least
+one origin in the schedule depends on rows of that forcing after its origin,
+applied to the origins that read past their origin and omitted from the stored
+prediction of origins that do not (so each origin matches a standalone
+`--origin` run); it is still refused if no origin in the schedule depends on
+rows after its origin. The statements are part of the prediction's identity, so
+the three forecasts above are three predictions. The rules are in the run spec,
+§2.2.2, "Forcings read after the origin".
 
 It writes `forecast/<stream>.tsv` (one row per target: `t_start`, `t_stop`,
 `periods_ahead`, `lead`, `quantity`, the mean, the `q05…q95` band, `n_samples`

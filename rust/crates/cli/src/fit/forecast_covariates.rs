@@ -839,6 +839,23 @@ pub(crate) struct Stated {
     pub table: TableRead,
 }
 
+/// One origin's classified forcings and message context, for rolling-origin
+/// covariate resolution across `--origins`.
+pub(crate) struct OriginReadings<'a> {
+    pub label: &'a str,
+    pub readings: Vec<Reading>,
+    pub ctx: ReachContext<'a>,
+}
+
+/// Per-origin `--covariate` lists resolved for a `--origins` forecast, plus
+/// one-line notes for any statement that applies only to a proper subset of
+/// the origins.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ResolvedOriginCovariates {
+    pub per_origin: Vec<Vec<CovariateSpec>>,
+    pub notes: Vec<String>,
+}
+
 /// The statements of one forecast, and the notes on the forcings that need
 /// none.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -849,6 +866,130 @@ pub(crate) struct Covariates {
 }
 
 impl Covariates {
+    /// Resolve one `--covariate` list across every origin of a `--origins`
+    /// rolling forecast.
+    ///
+    /// A `--covariate FORCING=STATEMENT` is accepted whenever at least one
+    /// origin depends on rows of `FORCING` after that origin, applied to the
+    /// origins that require a statement for `FORCING`, and omitted from the
+    /// per-origin argument list where `FORCING` classifies as
+    /// `ReadKind::NoStatement(_)` so each stored origin prediction keeps the
+    /// exact same identity as a standalone single-origin `predict --origin`.
+    /// Unknown forcings, duplicates, forcings that need no statement at any
+    /// origin, and per-origin incompatibilities (such as a missing statement,
+    /// `hold` on a spline, or `realised` past a table's end) are all refused
+    /// before any filter runs.
+    pub(crate) fn resolve_origins(
+        origins: &[OriginReadings<'_>],
+        specs: &[CovariateSpec],
+    ) -> Result<ResolvedOriginCovariates, String> {
+        let Some(first) = origins.first() else {
+            return Ok(ResolvedOriginCovariates { per_origin: Vec::new(), notes: Vec::new() });
+        };
+        if origins.len() == 1 {
+            Self::resolve(&first.readings, specs, &first.ctx)
+                .map_err(|e| format!("origin {}: {e}", first.label))?;
+            return Ok(ResolvedOriginCovariates {
+                per_origin: vec![specs.to_vec()],
+                notes: Vec::new(),
+            });
+        }
+
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut notes = Vec::new();
+        for s in specs {
+            if !first.readings.iter().any(|r| r.forcing == s.forcing) {
+                let names: Vec<&str> = first.readings.iter().map(|r| r.forcing.as_str()).collect();
+                return Err(format!(
+                    "--covariate {}={}: the model has no forcing `{}`{}.",
+                    s.forcing,
+                    s.statement.as_str(),
+                    s.forcing,
+                    if names.is_empty() {
+                        "; it declares none".to_string()
+                    } else {
+                        format!("; its forcings are {}", names.join(", "))
+                    }
+                ));
+            }
+            if !seen.insert(s.forcing.as_str()) {
+                return Err(format!("--covariate names forcing `{}` twice; state it once.", s.forcing));
+            }
+            let needed_count = origins
+                .iter()
+                .filter(|o| {
+                    o.readings
+                        .iter()
+                        .find(|r| r.forcing == s.forcing)
+                        .is_some_and(|r| !matches!(r.kind, ReadKind::NoStatement(_)))
+                })
+                .count();
+            if needed_count == 0 {
+                let reasons: Vec<String> = origins
+                    .iter()
+                    .filter_map(|o| {
+                        let r = o.readings.iter().find(|r| r.forcing == s.forcing)?;
+                        match &r.kind {
+                            ReadKind::NoStatement(why) => Some(describe_unread(why, &o.ctx)),
+                            _ => None,
+                        }
+                    })
+                    .collect();
+                let first_reason = reasons.first().cloned().unwrap_or_default();
+                let all_same = reasons.iter().all(|r| r == &first_reason);
+                return Err(if all_same {
+                    format!(
+                        "--covariate {}={}: forcing `{}` needs no statement at any of the {} origins: \
+                         {first_reason}. A statement is given only for a table whose rows after the origin \
+                         at least one forecast depends on; drop it.",
+                        s.forcing,
+                        s.statement.as_str(),
+                        s.forcing,
+                        origins.len(),
+                    )
+                } else {
+                    format!(
+                        "--covariate {}={}: forcing `{}` needs no statement at any of the {} origins \
+                         (e.g. at origin {}: {first_reason}). A statement is given only for a table whose \
+                         rows after the origin at least one forecast depends on; drop it.",
+                        s.forcing,
+                        s.statement.as_str(),
+                        s.forcing,
+                        origins.len(),
+                        first.label,
+                    )
+                });
+            }
+            if needed_count < origins.len() {
+                notes.push(format!(
+                    "--covariate {}={} applies to {needed_count} of {} origins (at the other {}, no row \
+                     after the origin is read)",
+                    s.forcing,
+                    s.statement.as_str(),
+                    origins.len(),
+                    origins.len() - needed_count,
+                ));
+            }
+        }
+
+        let mut per_origin = Vec::with_capacity(origins.len());
+        for o in origins {
+            let specs_j: Vec<CovariateSpec> = specs
+                .iter()
+                .filter(|s| {
+                    o.readings
+                        .iter()
+                        .find(|r| r.forcing == s.forcing)
+                        .is_some_and(|r| !matches!(r.kind, ReadKind::NoStatement(_)))
+                })
+                .cloned()
+                .collect();
+            Self::resolve(&o.readings, &specs_j, &o.ctx)
+                .map_err(|e| format!("origin {}: {e}", o.label))?;
+            per_origin.push(specs_j);
+        }
+        Ok(ResolvedOriginCovariates { per_origin, notes })
+    }
     /// The statements `specs` give for the forcings `readings` classify,
     /// checked: each names a forcing of the model, at most once, that the
     /// forecast reads after its origin, and `hold` names no cubic-spline
@@ -2036,5 +2177,103 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("init {}") && err.contains("start_pre"), "{err}");
+    }
+
+    #[test]
+    fn resolve_origins_accepts_step_forcing_read_at_some_origins_and_omits_it_where_unread() {
+        // Step forcing jumps every 120 days (t = 0, 120, 240); horizon is 91 days.
+        // At origin t = 14 (reach 105), next jump at 120 is past the reach (`NoStepInReach`).
+        // At origin t = 56 (reach 147), the jump at 120 falls inside the reach (`Table`).
+        // Also include an init-only forcing to confirm unused forcings are still refused.
+        let (mut m, _) = model(vec![
+            forcing(
+                "intake",
+                TimeFuncKind::Interpolated(Interpolated::knots(
+                    [0.0, 120.0, 240.0].map(Expr::const_).to_vec(),
+                    [10.0, 20.0, 15.0].map(Expr::const_).to_vec(),
+                    InterpMethod::Constant,
+                )),
+                None,
+            ),
+            forcing(
+                "start_pop",
+                TimeFuncKind::Interpolated(Interpolated::knots(
+                    vec![Expr::const_(0.0)],
+                    vec![Expr::const_(5000.0)],
+                    InterpMethod::Constant,
+                )),
+                None,
+            ),
+        ]);
+        m.initial_conditions.0.insert(
+            "S".into(),
+            ir::model::InitSpec::Deterministic(ir::expr::Expr::TimeFunc(ir::expr::TimeFuncWrap {
+                time_func: ir::expr::TimeFuncRef { name: "start_pop".into() },
+            })),
+        );
+        m.transitions[0].rate = ir::expr::Expr::bin_op(
+            ir::expr::BinOp::Mul,
+            m.transitions[0].rate.clone(),
+            ir::expr::Expr::TimeFunc(ir::expr::TimeFuncWrap {
+                time_func: ir::expr::TimeFuncRef { name: "intake".into() },
+            }),
+        );
+        let compiled = sim::CompiledModel::new(m.clone()).unwrap();
+        let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
+
+        let mk = |label: &'static str, origin: f64| {
+            let span = ForecastSpan { t_start: 0.0, extent: origin, origin, reach_end: origin + 91.0 };
+            OriginReadings {
+                label,
+                readings: classify(&m, &compiled, span, &BTreeMap::new()),
+                ctx: ctx(&cal, origin, 91.0),
+            }
+        };
+
+        // 1. Mixed origins: t = 14 does not cross t = 120, t = 56 does.
+        let mixed = vec![mk("14", 14.0), mk("56", 56.0)];
+        assert!(matches!(kind_of(&mixed[0].readings, "intake"), ReadKind::NoStatement(Unread::NoStepInReach { .. })));
+        assert!(matches!(kind_of(&mixed[1].readings, "intake"), ReadKind::Table(_)));
+
+        let resolved = Covariates::resolve_origins(&mixed, &[spec("intake=realised")]).unwrap();
+        assert!(resolved.per_origin[0].is_empty(), "origin 14 should omit intake: {:?}", resolved.per_origin[0]);
+        assert_eq!(resolved.per_origin[1], vec![spec("intake=realised")]);
+        assert_eq!(resolved.notes.len(), 1);
+        assert!(resolved.notes[0].contains("1 of 2 origins"), "{}", resolved.notes[0]);
+
+        // 2. Omitting `--covariate intake=...` still fails naming origin 56.
+        let missing = Covariates::resolve_origins(&mixed, &[]).unwrap_err();
+        assert!(missing.contains("origin 56") && missing.contains("intake"), "{missing}");
+
+        // 3. Init-only forcing is still refused across multi-origin calls.
+        let init_err =
+            Covariates::resolve_origins(&mixed, &[spec("intake=realised"), spec("start_pop=hold")]).unwrap_err();
+        assert!(init_err.contains("start_pop") && init_err.contains("any of the 2 origins"), "{init_err}");
+
+        // 4. Unknown and duplicate forcings are refused.
+        let unk = Covariates::resolve_origins(&mixed, &[spec("intake=realised"), spec("bogus=hold")]).unwrap_err();
+        assert!(unk.contains("no forcing `bogus`"), "{unk}");
+        let dup = Covariates::resolve_origins(&mixed, &[spec("intake=realised"), spec("intake=hold")]).unwrap_err();
+        assert!(dup.contains("twice"), "{dup}");
+
+        // 5. Two origins where NEITHER crosses a step: refused cleanly.
+        let both_unread = vec![mk("7", 7.0), mk("14", 14.0)];
+        let none_err = Covariates::resolve_origins(&both_unread, &[spec("intake=realised")]).unwrap_err();
+        assert!(none_err.contains("intake") && none_err.contains("any of the 2 origins"), "{none_err}");
+
+        // 6. Single-origin `--origins 14` still refuses `--covariate intake=realised`.
+        let single_unread = vec![mk("14", 14.0)];
+        let single_err = Covariates::resolve_origins(&single_unread, &[spec("intake=realised")]).unwrap_err();
+        assert!(single_err.contains("origin 14") && single_err.contains("intake"), "{single_err}");
+
+        // 7. Extrapolated late origin (past last row at 240) still refuses `realised`.
+        let with_extrap = vec![mk("56", 56.0), mk("245", 245.0)];
+        let extrap_err = Covariates::resolve_origins(&with_extrap, &[spec("intake=realised")]).unwrap_err();
+        assert!(extrap_err.contains("origin 245") && extrap_err.contains("no rows after the origin"), "{extrap_err}");
+        // Holding across both works because t = 56 has a constant step table and t = 245 is extrapolated.
+        let hold_ok = Covariates::resolve_origins(&with_extrap, &[spec("intake=hold")]).unwrap();
+        assert_eq!(hold_ok.per_origin[0], vec![spec("intake=hold")]);
+        assert_eq!(hold_ok.per_origin[1], vec![spec("intake=hold")]);
+        assert!(hold_ok.notes.is_empty());
     }
 }

@@ -1204,7 +1204,14 @@ evaluation at `t_start` depends on no row after the origin.
 
 `--covariate` is refused outside a forecast, for a forcing the model does not
 declare, for a forcing named twice, and for a forcing that needs no statement,
-with the reason. A table that ends before the reach is still refused as
+with the reason. Under `--origins`, a `--covariate` statement is accepted
+whenever at least one origin in the schedule depends on rows of that forcing
+after its origin: it is applied to each origin that requires a statement and
+omitted from origins where the forcing needs none (such as a `method = constant`
+step table whose next row falls past that origin's reach), preserving each
+origin's standalone `--origin` identity; a statement for a forcing that needs no
+statement at any origin in the schedule is refused before the rolling filter
+runs. A table that ends before the reach is still refused as
 `forcing-outside-range` past its end, under `prospective` or `realised`, unless
 `--allow-forcing-extrapolation` holds its last value; a held forcing raises none
 after the origin. An estimated `bspline` past its window is refused the same
