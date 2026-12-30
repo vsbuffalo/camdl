@@ -100,39 +100,27 @@ type un_op = Neg | Exp | Log | Sqrt | Abs | Floor | Ceil
     contain arbitrary arithmetic. *)
 type relop = RLt | RLe | RGt | RGe | REq | RNe
 
-(** The right-hand side of a table-cell comparison in a [where] predicate. *)
+(** The right-hand side of a comparison in a [where] predicate. *)
 type guard_operand =
   | GoNum  of float
-      (** A number literal: the only operand a predicate can compare
-          against. *)
+      (** A number literal. *)
   | GoName of string
-      (** A bare name, as in [dist[p, q] < radius]. A predicate must be
-          decided at compile time, so the expander always rejects this
-          operand (error E284); the parser keeps the name so the error can
-          say which name was used. *)
+      (** A bare name on the right of a numeric table-cell comparison. *)
+  | GoExpr of expr
+      (** A general static index expression (bare ident or nested [level(D)]
+          table lookup, with positional or named axes). *)
 
-(** A [where] predicate: a condition on index values, decided by the compiler
-    for each combination of a declaration's indices, keeping the combinations
-    where it holds.
-
-    It filters the members of a transition, intervention or reactive
-    intervention family and the terms of a [sum]. It may compare index
-    variables with each other or with a dimension's level names, and a
-    constant table's cells with a number; never a parameter or a compartment.
-
-    {@camdl[
-      wane2[a in age] : R[a] --> S[a] @ mu * R[a] where a == adult
-      let near = sum(p in patch, sum(q in patch where dist[p, q] < 20, 1))
-    ]} *)
-type guard =
+and guard =
   | GEq  of string * string
-      (** [a == b]: the two sides name the same level. Each side is an index
-          variable of the declaration or a level name. *)
+      (** [a == b]: the two sides name the same level. *)
   | GNeq of string * string
       (** [a != b]. *)
   | GTab of string * string list * relop * guard_operand
-      (** [dist[p, q] < 20]: the table, the index variables or level names
-          that select its cell, the comparison and the operand. *)
+      (** [dist[p, q] < 20]: simple positional numeric table comparison. *)
+  | GCmp of expr * relop * guard_operand
+      (** Generalized static comparison: level equality ([mixing[a] == g],
+          [province_of[district_of[v]] == north]) or named/nested numeric table
+          comparison ([distance[src = p, dst = q] < 50]). *)
   | GAnd of guard * guard
   | GOr  of guard * guard
 
@@ -143,7 +131,7 @@ type guard =
       infection[a in age] : S[a] --> E[a] @ lam[a] * S[a]
       let kids_inf = I[age = child]
     ]} *)
-type index_item =
+and index_item =
   | IPosn  of expr
       (** [S[a]] or [S[child]]: the index in this position. *)
   | INamed of string * expr
@@ -595,19 +583,22 @@ type table_cell_decl =
       summer_start      : instant[] = external("calendar")
     ]} *)
 type table_decl = {
-  tname  : string;
-  taxes  : table_axis_decl list;
-  tkind  : param_type;
-  tunit  : unit_lit option;
-  tcell  : table_cell_decl;
-  tvalue : expr;
+  tname      : string;
+  taxes      : table_axis_decl list;
+  tkind      : param_type;
+  tlevel_dim : string option;
+      (** [Some d] when declared as [: level(d)] (compile-time symbolic level
+          map); [None] for numeric/time tables. *)
+  tunit      : unit_lit option;
+  tcell      : table_cell_decl;
+  tvalue     : expr;
       (** The data: a list literal, or a call such as [read("pop.tsv")] or
           [external("calendar")]. *)
-  tloc   : loc;
+  tloc       : loc;
       (** The span of the axes (or of the name when there are none). A
           diagnostic about an undeclared axis points here rather than at the
           whole declaration, whose inline value can run to many lines. *)
-  tspan  : loc;
+  tspan      : loc;
 }
 
 (** A compartment named on either side of a transition's arrow, with its

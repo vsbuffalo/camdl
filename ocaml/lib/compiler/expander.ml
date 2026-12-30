@@ -455,6 +455,11 @@ type context = {
       (** Each runtime external table, filled by [build_table_index] so
           schedules referencing it emit [Ir.AtUnbound] and record its
           [ext_name] in [schedule_sources]. *)
+  mutable level_tables :
+    (string, Domain_registry.axis list * Domain_registry.Domain_id.t * int list * Domain_registry.index_val array) Hashtbl.t;
+      (** Compile-time [level(D)] maps: [(axes, out_dim, strides, cells)] in
+          row-major order. Resolved before guards and nominal checks; never
+          emitted to [Ir.model.tables]. *)
   mutable site_tallies : ((loc * string) * site_tally) list;
       (** The {!site_tally} of each source site, keyed by its location and
           code, newest site first. *)
@@ -594,6 +599,7 @@ let empty_context ?(source_dir = "") ?(filename = "<input>") () = {
   table_index          = Hashtbl.create 16;
   list_table_index     = Hashtbl.create 16;
   external_table_map   = Hashtbl.create 16;
+  level_tables         = Hashtbl.create 16;
   site_tallies         = [];
   via_transitions      = [];
   residences           = [];
@@ -4161,13 +4167,60 @@ let resolve_index ctx ~dim (env : (string * string) list) idx =
 
 (* ── Expression resolver ─────────────────────────────────────────────────── *)
 
-let index_item_to_str env item =
+(** Evaluates a compile-time index expression (bare identifier or nested
+    [level(D)] table lookup with positional or named axes) to a concrete level
+    label under binder environment [env]. Returns [None] if any referenced
+    level table or key cannot be resolved. *)
+let rec eval_index_expr ctx env (e : expr) : string option =
+  match e with
+  | EIdent (s, _) -> Some (Option.value ~default:s (List.assoc_opt s env))
+  | EIndex (tname, items, _) ->
+    (match Hashtbl.find_opt ctx.level_tables tname with
+     | None -> None
+     | Some (axes, _out_dim, strides, cells) ->
+       let has_named = List.exists (function INamed _ -> true | _ -> false) items in
+       let has_posn = List.exists (function IPosn _ -> true | _ -> false) items in
+       if has_named && has_posn then None
+       else
+         let ordered_exprs =
+           if has_named then
+             List.map (fun (a : Domain_registry.axis) ->
+               List.find_map (function
+                 | INamed (lbl, sub) when String.equal lbl a.label -> Some sub
+                 | _ -> None) items
+             ) axes
+           else
+             let n_axes = List.length axes in
+             List.init n_axes (fun i ->
+               match List.nth_opt items i with
+               | Some (IPosn sub) -> Some sub
+               | _ -> None)
+         in
+         let rec eval_ords acc ax_list expr_list =
+           match ax_list, expr_list with
+           | [], [] -> Some (List.rev acc)
+           | (ax : Domain_registry.axis) :: ax_tl, Some sub :: e_tl ->
+             (match eval_index_expr ctx env sub with
+              | None -> None
+              | Some lv ->
+                (match Domain_registry.lookup_level ctx.domains ax.domain lv with
+                 | None -> None
+                 | Some iv -> eval_ords (iv.ordinal :: acc) ax_tl e_tl))
+           | _ -> None
+         in
+         match eval_ords [] axes ordered_exprs with
+         | None -> None
+         | Some ords ->
+           let offset = List.fold_left2 (fun acc o s -> acc + o * s) 0 ords strides in
+           if offset >= 0 && offset < Array.length cells then
+             Some (Domain_registry.level_label ctx.domains cells.(offset))
+           else None)
+  | _ -> None
+
+let index_item_to_str ctx env item =
   match item with
-  | IPosn (EIdent (s, _))     -> (match List.assoc_opt s env with Some v -> v | None -> s)
-  | IPosn _                   -> "?"
-  | INamed (_, EIdent (s, _)) -> (match List.assoc_opt s env with Some v -> v | None -> s)
-  | INamed (_, _)             -> "?"
-  | IStage _                  -> "?"   (* replaced by [lower_stage_forms] *)
+  | IPosn e | INamed (_, e) -> Option.value ~default:"?" (eval_index_expr ctx env e)
+  | IStage _                -> "?"   (* replaced by [lower_stage_forms] *)
 
 (** The declared dimension names behind an [index_binding list] — the shape
     [let], forcings, transitions and observation streams store their indices in,
@@ -4310,7 +4363,7 @@ let index_item_dim = function
     compiles while reading the wrong compartment.
 
     [dims] is the declared dimension vector. Returns the items reordered to
-    match it, so callers can apply [List.map (index_item_to_str env)] to the
+    match it, so callers can apply [List.map (index_item_to_str ctx env)] to the
     result.
 
     Diagnostics:
@@ -4415,7 +4468,7 @@ let shape_index ctx ~loc shape items env =
   let items = resolve_index_order ctx ~loc ~what:"shaped let" ~dims:shape items in
   let pairs = List.mapi (fun i dim ->
     let item     = List.nth items i in
-    let val_name = index_item_to_str env item in
+    let val_name = index_item_to_str ctx env item in
     let idx      = int_of_float (dim_value_index ctx ~loc dim val_name) in
     (* Stride only. An undeclared or level-less [dim] gives 0, which makes the
        offset meaningless, but [dim_value_index] on the same expression has
@@ -5169,6 +5222,63 @@ let eval_tab_cell ctx env tname idxs : float option =
                weights in the rate body." tname)
     end
 
+let eval_tab_cell_items ctx env tname (items : index_item list) : float option =
+  let err msg =
+    Diagnostics.error ctx.diags ~code:"E284" ~loc:Diagnostics.no_loc ~message:msg ();
+    None
+  in
+  match Hashtbl.find_opt ctx.table_index tname with
+  | None ->
+    (match find_table_decl ctx tname with
+     | Some td when td.tcell = TCellList ->
+       err (Printf.sprintf
+         "the where-predicate indexes list table '%s' (`%s[]`); only constant scalar tables can be tested in `where`"
+         tname (table_kind_label td.tkind))
+     | Some _ ->
+       err (Printf.sprintf
+         "the where-predicate references external or non-constant table '%s'; the support must be known at compile time"
+         tname)
+     | None ->
+       err (Printf.sprintf
+         "the where-predicate indexes '%s', which is not a declared constant table" tname))
+  | Some (cells, dims) ->
+    let axis_labels =
+      match find_table_decl ctx tname with
+      | Some td -> List.map (fun a -> a.ta_label) td.taxes
+      | None -> dims
+    in
+    if List.length items <> List.length dims then
+      err (Printf.sprintf
+        "the where-predicate passes %d indices to table '%s' (declared with %d)"
+        (List.length items) tname (List.length dims))
+    else begin
+      let ordered =
+        resolve_index_order ctx ~loc:Diagnostics.no_loc
+          ~what:(Printf.sprintf "table '%s'" tname) ~dims:axis_labels items
+      in
+      let idx_vals = List.map (index_item_to_str ctx env) ordered in
+      let sizes = List.map (fun d -> List.length (dim_levels_or_empty ctx d)) dims in
+      let positions = List.map2 (fun d v ->
+        List.find_index (fun x -> x = v) (dim_levels_or_empty ctx d)
+      ) dims idx_vals in
+      if List.exists Option.is_none positions then
+        err (Printf.sprintf
+          "the where-predicate indexes table '%s' with a value that is not a known level of its dimension." tname)
+      else
+        let positions = List.map Option.get positions in
+        let offset = row_major_offset positions sizes in
+        if offset < 0 || offset >= Array.length cells then
+          err (Printf.sprintf "the where-predicate index into table '%s' is out of bounds." tname)
+        else match cells.(offset) with
+          | Ir.Const f -> Some f
+          | _ ->
+            err (Printf.sprintf
+              "the where-predicate references a non-constant (parameterized) cell of \
+               table '%s'; the support must be a compile-time constant. Use a \
+               constant mask/distance table in the predicate and keep fitted \
+               weights in the rate body." tname)
+    end
+
 let rec eval_guard ctx env = function
   | GEq (a, b) ->
     let va = Option.value ~default:a (List.assoc_opt a env) in
@@ -5181,9 +5291,6 @@ let rec eval_guard ctx env = function
   | GTab (tname, idxs, op, operand) ->
     (match operand with
      | GoName n ->
-       (* A name as the threshold. camdl has no compile-time-constant scalars,
-          so it is a parameter (or unknown): a fitted radius would change which
-          patches couple at runtime — an unbounded reduction. Targeted error. *)
        Diagnostics.error ctx.diags ~code:"E284" ~loc:Diagnostics.no_loc
          ~message:(Printf.sprintf
            "the where-predicate compares table '%s' against '%s', but a coupling \
@@ -5194,9 +5301,51 @@ let rec eval_guard ctx env = function
             shape/strength in the rate body instead." tname n n) ();
        false
      | GoNum rhs ->
-       (match eval_tab_cell ctx env tname idxs with
-        | Some cell -> apply_relop op cell rhs
-        | None      -> false))   (* error already emitted; drop the term *)
+       if Hashtbl.mem ctx.level_tables tname then false
+       else
+         (match eval_tab_cell ctx env tname idxs with
+          | Some cell -> apply_relop op cell rhs
+          | None      -> false)
+     | GoExpr rhs_e ->
+       let lhs_e = EIndex (tname, List.map (fun s -> IPosn (EIdent (s, dummy_loc))) idxs, dummy_loc) in
+       eval_guard ctx env (GCmp (lhs_e, op, GoExpr rhs_e)))
+  | GCmp (lhs, op, operand) ->
+    let lhs_is_numeric_table =
+      match lhs with
+      | EIndex (tname, _, _) ->
+        (match find_table_decl ctx tname with
+         | Some td -> td.tlevel_dim = None
+         | None -> false)
+      | _ -> false
+    in
+    if lhs_is_numeric_table then
+      (match lhs, operand with
+       | EIndex (tname, items, _), GoNum rhs ->
+         (match eval_tab_cell_items ctx env tname items with
+          | Some cell -> apply_relop op cell rhs
+          | None      -> false)
+       | EIndex (tname, _, _), (GoName n | GoExpr (EIdent (n, _))) ->
+         Diagnostics.error ctx.diags ~code:"E284" ~loc:Diagnostics.no_loc
+           ~message:(Printf.sprintf
+             "the where-predicate compares table '%s' against '%s', but a coupling \
+              support must be fixed at compile time. If '%s' is a parameter, a \
+              fitted threshold would change which patches couple at runtime (an \
+              unbounded reduction the engine cannot evaluate). Use a literal \
+              threshold (e.g. `< 50`) for the support and fit the kernel's \
+              shape/strength in the rate body instead." tname n n) ();
+         false
+       | _ -> false)
+    else
+      (match op, operand with
+       | (REq | RNe), (GoExpr rhs_e) ->
+         (match eval_index_expr ctx env lhs, eval_index_expr ctx env rhs_e with
+          | Some va, Some vb -> if op = REq then va = vb else va <> vb
+          | _ -> false)
+       | (REq | RNe), GoName n ->
+         (match eval_index_expr ctx env lhs, eval_index_expr ctx env (EIdent (n, dummy_loc)) with
+          | Some va, Some vb -> if op = REq then va = vb else va <> vb
+          | _ -> false)
+       | _ -> false)
   | GAnd (g1, g2) -> eval_guard ctx env g1 && eval_guard ctx env g2
   | GOr  (g1, g2) -> eval_guard ctx env g1 || eval_guard ctx env g2
 
@@ -5992,7 +6141,7 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
         let items = resolve_index_order ctx ~loc:idx_loc
                       ~what:(Printf.sprintf "flow binding '%s'" base_name)
                       ~dims items in
-        let idx_vals = List.map (index_item_to_str env) items in
+        let idx_vals = List.map (index_item_to_str ctx env) items in
         let concrete = String.concat "_" (base_name :: idx_vals) in
         if List.mem concrete ctx.obs_flow_bindings then
           Ir.ObsFlowRef concrete
@@ -6003,7 +6152,10 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
        linear index is: i1*n2*n3*... + i2*n3*... + ... + iN.
        The IR and Rust runtime always expect exactly one index. *)
     | Indexed_table td ->
-    if td.tcell = TCellList then begin
+    if td.tlevel_dim <> None then
+      (* Level-valued table in numeric position is already refused as E431. *)
+      Ir.Const 0.0
+    else if td.tcell = TCellList then begin
       Diagnostics.error ctx.diags ~code:"E385" ~loc:idx_loc
         ~message:(Printf.sprintf
           "table '%s' is a list (`%s[]`) and cannot be indexed as a scalar expression"
@@ -6044,7 +6196,7 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
                     ~dims:axis_labels items in
       let per_dim = List.mapi (fun i item ->
         let dim      = List.nth tdims i in
-        let val_name = index_item_to_str env item in
+        let val_name = index_item_to_str ctx env item in
         (int_of_float (dim_value_index ctx ~loc:idx_loc dim val_name),
          List.length (dim_levels_or_empty ctx dim))
       ) items in
@@ -6078,7 +6230,7 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
           | IComp v | IStages (v, _)           -> v
         in
         let val_name = match List.nth_opt items i with
-          | Some item -> index_item_to_str env item
+          | Some item -> index_item_to_str ctx env item
           | None      -> "?"
         in
         (var_name, val_name)
@@ -6119,7 +6271,7 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
          let items = resolve_index_order ctx ~loc:idx_loc
                        ~what:(Printf.sprintf "forcing '%s'" base_name)
                        ~dims:(dims_of_index_bindings fd.findices) items in
-         let idx_vals = List.map (index_item_to_str env) items in
+         let idx_vals = List.map (index_item_to_str ctx env) items in
          Ir.TimeFunc (String.concat "_" (base_name :: idx_vals)))
     (* 2d. Indexed noise driver used in an ordinary expression — refused (E389) *)
     | Indexed_noise _ ->
@@ -6152,7 +6304,7 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
          Ir.Param (base_name ^ "_" ^ concrete)
        | _ ->
          (* multi-item or non-ident index: fall through to name mangling *)
-         let idx_vals = List.map (index_item_to_str env) items in
+         let idx_vals = List.map (index_item_to_str ctx env) items in
          let concrete = String.concat "_" (base_name :: idx_vals) in
          resolve_ident_name ctx concrete ~loc:Diagnostics.no_loc)
     | Indexed_cell ->
@@ -6180,7 +6332,7 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
     let items = resolve_index_order ctx ~loc:idx_loc
                   ~what:(Printf.sprintf "compartment '%s'" base_name)
                   ~dims:(comp_dims ctx base_name) items in
-    let idx_vals = List.map (index_item_to_str env) items in
+    let idx_vals = List.map (index_item_to_str ctx env) items in
     let concrete = String.concat "_" (base_name :: idx_vals) in
     resolve_ident_name ctx concrete ~loc:idx_loc)
   )
@@ -6864,7 +7016,7 @@ let resolve_stoich_ref ctx (tr : transition_decl) env (cname, items) =
   let items = resolve_index_order ctx ~loc
                 ~what:(Printf.sprintf "compartment '%s'" base)
                 ~dims:(comp_dims ctx base) items in
-  let idx_vals = List.map (index_item_to_str env) items in
+  let idx_vals = List.map (index_item_to_str ctx env) items in
   if idx_vals = [] then begin
     let expansions = expand_compartment_name ctx base in
     match expansions with
@@ -7126,9 +7278,31 @@ let check_guard_compile_time ?(loc = Diagnostics.no_loc)
         ~hint:"a guard compares index variables with each other or with a \
                dimension level; check the spelling of the level name" ()
   in
+  let rec walk_expr = function
+    | EIdent (s, _) -> check_ident s
+    | EIndex (_, items, _) ->
+      List.iter (function IPosn e | INamed (_, e) | IStage e -> walk_expr e) items
+    | _ -> ()
+  in
   let rec walk = function
     | GEq (a, b) | GNeq (a, b) -> check_ident a; check_ident b
     | GTab (_, idxs, _, _) -> List.iter check_ident idxs
+    | GCmp (lhs, _, rhs) ->
+      walk_expr lhs;
+      let lhs_is_numeric_table =
+        match lhs with
+        | EIndex (tname, _, _) ->
+          (match find_table_decl ctx tname with
+           | Some td -> td.tlevel_dim = None
+           | None -> false)
+        | _ -> false
+      in
+      (match rhs with
+       | GoNum _ -> ()
+       | GoName _ when lhs_is_numeric_table -> () (* E284 handles parameter threshold *)
+       | GoExpr (EIdent _) when lhs_is_numeric_table -> () (* E284 handles parameter threshold *)
+       | GoName n -> check_ident n
+       | GoExpr e -> walk_expr e)
     | GAnd (g1, g2) | GOr (g1, g2) -> walk g1; walk g2
   in
   walk guard
@@ -7280,12 +7454,28 @@ let check_guards ctx =
 let guard_to_string g =
   let relop_str = function
     | RLt -> "<" | RLe -> "<=" | RGt -> ">" | RGe -> ">=" | REq -> "==" | RNe -> "!=" in
-  let operand_str = function GoNum f -> Printf.sprintf "%g" f | GoName n -> n in
+  let rec fmt_expr = function
+    | EIdent (s, _) -> s
+    | EIndex (t, items, _) ->
+      let fi = function
+        | IPosn e | IStage e -> fmt_expr e
+        | INamed (l, e) -> Printf.sprintf "%s = %s" l (fmt_expr e)
+      in
+      Printf.sprintf "%s[%s]" t (String.concat "," (List.map fi items))
+    | _ -> "?"
+  in
+  let operand_str = function
+    | GoNum f -> Printf.sprintf "%g" f
+    | GoName n -> n
+    | GoExpr e -> fmt_expr e
+  in
   let rec pp = function
     | GEq  (a, b) -> Printf.sprintf "%s == %s" a b
     | GNeq (a, b) -> Printf.sprintf "%s != %s" a b
     | GTab (t, idxs, op, v) ->
       Printf.sprintf "%s[%s] %s %s" t (String.concat "," idxs) (relop_str op) (operand_str v)
+    | GCmp (lhs, op, v) ->
+      Printf.sprintf "%s %s %s" (fmt_expr lhs) (relop_str op) (operand_str v)
     | GAnd (g1, g2) -> Printf.sprintf "%s and %s" (pp g1) (pp g2)
     | GOr  (g1, g2) -> Printf.sprintf "%s or %s"  (pp g1) (pp g2)
   in
@@ -8042,21 +8232,33 @@ let expand_noise_processes ctx (resolved_tables : Ir.table list) : Ir.noise_proc
              ~hint:"use a non-negative finite intensity (dim T)"
              ()
          | _ -> ());
-        (* Validate `fractions = W` target table (E392 / E393). *)
+        (* Validate `fractions = W` target table (E392 / E393 / E431). *)
         let table_opt = match fractions_expr with
           | EIdent (tname, _) ->
-            (match Hashtbl.find_opt table_by_name tname with
-             | Some t -> Some (tname, t)
-             | None ->
-               Diagnostics.error ctx.diags ~code:"E392" ~loc
-                 ~message:(Printf.sprintf
-                   "noise process '%s': `fractions = %s` does not name a declared table"
-                   nd.ndname tname)
-                 ~hint:(Printf.sprintf
-                   "declare `%s[%s, shock] : probability = [...]` in `tables {}`"
-                   tname (String.concat ", " dims))
-                 ();
-               None)
+            (match find_table_decl ctx tname with
+             | Some td when td.tlevel_dim <> None ->
+               let out_d = Option.get td.tlevel_dim in
+               Diagnostics.emit ctx.diags
+                 (Index_resolver.level_consumer_error ~loc
+                    ~message:(Printf.sprintf
+                      "noise process '%s': `fractions = %s` cannot use `level(%s)` table '%s' as a numeric allocation matrix"
+                      nd.ndname tname out_d tname)
+                    ~hint:(Printf.sprintf "declare a numeric `probability` table for `fractions = ...`, or index a shared noise driver with `noise = env[%s[...]]`" tname)
+                    ());
+               None
+             | _ ->
+               match Hashtbl.find_opt table_by_name tname with
+               | Some t -> Some (tname, t)
+               | None ->
+                 Diagnostics.error ctx.diags ~code:"E392" ~loc
+                   ~message:(Printf.sprintf
+                     "noise process '%s': `fractions = %s` does not name a declared table"
+                     nd.ndname tname)
+                   ~hint:(Printf.sprintf
+                     "declare `%s[%s, shock] : probability = [...]` in `tables {}`"
+                     tname (String.concat ", " dims))
+                   ();
+                 None)
           | _ ->
             Diagnostics.error ctx.diags ~code:"E392" ~loc
               ~message:(Printf.sprintf
@@ -8318,7 +8520,7 @@ let resolve_noise_driver_ref ctx env ~tr_loc (e : expr) : string option =
          let ordered = resolve_index_order ctx ~loc
                          ~what:(Printf.sprintf "noise driver '%s'" base_name)
                          ~dims:axes items in
-         let idx_vals = List.map (index_item_to_str env) ordered in
+         let idx_vals = List.map (index_item_to_str ctx env) ordered in
          let concrete = String.concat "_" (base_name :: idx_vals) in
          if Hashtbl.mem ctx.expanded_noise_tbl concrete then begin
            Hashtbl.replace ctx.used_noise_drivers concrete ();
@@ -11009,6 +11211,8 @@ let parse_inline_list_table ctx ~loc (td : table_decl) (e : expr) : Ir.table_val
 
 let expand_tables ctx =
   List.filter_map (fun (td : table_decl) ->
+    if td.tlevel_dim <> None then None
+    else begin
     let loc = diag_loc_of_ast_ctx ctx td.tloc in
     validate_table_header ctx td;
     Option.iter (fun u ->
@@ -11090,6 +11294,449 @@ let expand_tables ctx =
     Option.map (fun values ->
       { Ir.name = td.tname; Ir.axes = ir_axes; Ir.kind = ir_kind;
         Ir.values; Ir.out_of_bounds = Ir.Error }) values_opt
+    end
+  ) ctx.table_decls
+
+(** Loads and validates compile-time [level(D)] tables into [ctx.level_tables].
+    Refuses units, list cells, missing axes, undeclared output dimensions,
+    [external()], [default = ...], computed/parameter cells, shape mismatches,
+    duplicate rows, missing tuples, blank values, and unknown output levels
+    with [E430]. Never emits [level(D)] tables to [Ir.model.tables]. *)
+let resolve_level_tables ctx : unit =
+  Hashtbl.reset ctx.level_tables;
+  let load_level_file ~loc ~(td : table_decl) ~(axes : Domain_registry.axis list)
+      ~(out_dim_id : Domain_registry.Domain_id.t) ~(out_dim_name : string)
+      ~(strides : int list) ~(total : int) path args =
+    (* Reject default = ... and unknown kwargs; allow ignore = [...] *)
+    let kw_ok = ref true in
+    List.iter (fun (kw, _) ->
+      if kw = "" || kw = "ignore" then ()
+      else if kw = "default" then begin
+        kw_ok := false;
+        Diagnostics.error ctx.diags ~code:"E430" ~loc
+          ~message:(Printf.sprintf
+            "level(%s) table '%s': `default = ...` is not supported; every input tuple must have an explicit row in %s"
+            out_dim_name td.tname path)
+          ~hint:"list every input tuple in the file — an absent classification should be visible"
+          ()
+      end else begin
+        kw_ok := false;
+        Diagnostics.error ctx.diags ~code:"E430" ~loc
+          ~message:(Printf.sprintf
+            "level(%s) table '%s': unknown keyword '%s' in read(...)"
+            out_dim_name td.tname kw)
+          ~hint:"valid keyword for level-table `read(...)`: `ignore = [...]`"
+          ()
+      end
+    ) args;
+    let ignore_cols = parse_table_ignore_arg ctx ~loc td args in
+    if not !kw_ok then None
+    else begin
+      if not (Filename.is_relative path) then
+        Diagnostics.warning ctx.diags ~code:"W104" ~loc
+          ~message:(Printf.sprintf "read() uses an absolute path %S — non-portable model" path)
+          ~hint:"use a path relative to the .camdl source file"
+          ();
+      let abs_path = resolve_data_path ctx path in
+      if not (Sys.file_exists abs_path) then begin
+        Diagnostics.error ctx.diags ~code:"E200" ~loc
+          ~message:(Printf.sprintf "data file not found: %s" path)
+          ~hint:"check the path is relative to the .camdl source file"
+          ();
+        None
+      end else begin
+        ctx.reads <- (path, abs_path) :: ctx.reads;
+        let ext = String.lowercase_ascii (Filename.extension path) in
+        let sep_opt = match ext with
+          | ".csv" -> Some ','
+          | ".tsv" -> Some '\t'
+          | _ ->
+            Diagnostics.error ctx.diags ~code:"E205" ~loc
+              ~message:(Printf.sprintf "unrecognized extension '%s' in %s; use .csv or .tsv" ext path)
+              ();
+            None
+        in
+        match sep_opt with
+        | None -> None
+        | Some sep ->
+          let ic = open_in abs_path in
+          Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+            let row_num = ref 0 in
+            let rec read_header () =
+              let raw = input_line ic in
+              incr row_num;
+              let raw = if !row_num = 1 then strip_utf8_bom raw else raw in
+              let line = strip_line_ending raw in
+              if is_blank_or_comment_line line then read_header ()
+              else List.map trim_spaces (split_by sep line)
+            in
+            match (try Some (read_header ()) with End_of_file -> None) with
+            | None ->
+              Diagnostics.error ctx.diags ~code:"E210" ~loc
+                ~message:(Printf.sprintf "%s: file is empty (no header row)" path)
+                ();
+              None
+            | Some header_cols ->
+              let header_ok = ref true in
+              let seen_hdr = Hashtbl.create (List.length header_cols) in
+              List.iter (fun h ->
+                if h = "" then begin
+                  header_ok := false;
+                  Diagnostics.error ctx.diags ~code:"E430" ~loc
+                    ~message:(Printf.sprintf "%s: header contains a blank column name" path) ()
+                end else if Hashtbl.mem seen_hdr h then begin
+                  header_ok := false;
+                  Diagnostics.error ctx.diags ~code:"E430" ~loc
+                    ~message:(Printf.sprintf "%s: duplicate column header '%s'" path h) ()
+                end else Hashtbl.replace seen_hdr h ()
+              ) header_cols;
+              let col_index name = List.find_index (fun h -> h = name) header_cols in
+              let expected_headers = List.map (fun (a : Domain_registry.axis) -> a.label) axes @ [ td.tname ] in
+              let axis_col_idxs = List.map (fun (a : Domain_registry.axis) ->
+                match col_index a.label with
+                | Some i -> Some i
+                | None ->
+                  header_ok := false;
+                  Diagnostics.error ctx.diags ~code:"E430" ~loc
+                    ~message:(Printf.sprintf
+                      "%s: level(%s) table '%s' expects axis column '%s' (headers: %s)"
+                      path out_dim_name td.tname a.label (String.concat ", " header_cols))
+                    ();
+                  None
+              ) axes in
+              let val_col_idx = match col_index td.tname with
+                | Some i -> Some i
+                | None ->
+                  header_ok := false;
+                  Diagnostics.error ctx.diags ~code:"E430" ~loc
+                    ~message:(Printf.sprintf
+                      "%s: level(%s) table '%s' expects value column '%s' (headers: %s)"
+                      path out_dim_name td.tname td.tname (String.concat ", " header_cols))
+                    ();
+                  None
+              in
+              List.iter (fun ig ->
+                if not (List.mem ig header_cols) then begin
+                  header_ok := false;
+                  Diagnostics.error ctx.diags ~code:"E430" ~loc
+                    ~message:(Printf.sprintf
+                      "%s: table '%s' lists '%s' in `ignore = [...]`, but the file has no column '%s'"
+                      path td.tname ig ig) ()
+                end
+              ) ignore_cols;
+              let declared_dims = Domain_registry.names ctx.domains in
+              let table_dims_set =
+                List.map (fun (a : Domain_registry.axis) ->
+                  (Domain_registry.find_by_id ctx.domains a.domain).name) axes
+              in
+              List.iter (fun h ->
+                if not (List.mem h expected_headers)
+                   && List.mem h declared_dims
+                   && not (List.mem h table_dims_set)
+                   && not (List.mem h ignore_cols) then begin
+                  header_ok := false;
+                  Diagnostics.error ctx.diags ~code:"E430" ~loc
+                    ~message:(Printf.sprintf
+                      "%s: unread column '%s' matches declared dimension '%s', which is not an axis of level(%s) table '%s'"
+                      path h h out_dim_name td.tname)
+                    ~hint:(Printf.sprintf "add `[%s]` as an axis of '%s' or acknowledge with `ignore = [\"%s\"]`" h td.tname h)
+                    ()
+                end
+              ) header_cols;
+              if not !header_ok then None
+              else begin
+                let axis_cols = Array.of_list (List.map Option.get axis_col_idxs) in
+                let axis_arr = Array.of_list axes in
+                let stride_arr = Array.of_list strides in
+                let val_col = Option.get val_col_idx in
+                let cells : Domain_registry.index_val option array = Array.make total None in
+                let row_of_cell : int array = Array.make total 0 in
+                let rows_ok = ref true in
+                let n_hdr = List.length header_cols in
+                (try
+                   while true do
+                     let raw = input_line ic in
+                     incr row_num;
+                     let line = strip_line_ending raw in
+                     if not (is_blank_or_comment_line line) then begin
+                       let cols = Array.of_list (List.map trim_spaces (split_by sep line)) in
+                       if Array.length cols <> n_hdr then begin
+                         rows_ok := false;
+                         Diagnostics.error ctx.diags ~code:"E430" ~loc
+                           ~message:(Printf.sprintf
+                             "%s row %d: expected %d columns, got %d (table '%s')"
+                             path !row_num n_hdr (Array.length cols) td.tname) ()
+                       end else begin
+                         let offset = ref 0 in
+                         let key_parts = ref [] in
+                         let key_ok = ref true in
+                         for i = 0 to Array.length axis_cols - 1 do
+                           let k = cols.(axis_cols.(i)) in
+                           key_parts := k :: !key_parts;
+                           let ax = axis_arr.(i) in
+                           match Domain_registry.lookup_level ctx.domains ax.domain k with
+                           | Some iv -> offset := !offset + iv.ordinal * stride_arr.(i)
+                           | None ->
+                             key_ok := false;
+                             rows_ok := false;
+                             let dinfo = Domain_registry.find_by_id ctx.domains ax.domain in
+                             Diagnostics.error ctx.diags ~code:"E430" ~loc
+                               ~message:(Printf.sprintf
+                                 "%s row %d: table '%s' key '%s' in column '%s' is not a level of dimension '%s'"
+                                 path !row_num td.tname k ax.label dinfo.name)
+                               ~hint:(Printf.sprintf "valid levels of '%s': %s"
+                                        dinfo.name (String.concat ", " (Array.to_list dinfo.levels)))
+                               ()
+                         done;
+                         if !key_ok then begin
+                           let key_desc = String.concat ", " (List.rev !key_parts) in
+                           if cells.(!offset) <> None then begin
+                             rows_ok := false;
+                             Diagnostics.error ctx.diags ~code:"E430" ~loc
+                               ~message:(Printf.sprintf
+                                 "%s row %d: duplicate row for key (%s) in level(%s) table '%s' (first seen at row %d)"
+                                 path !row_num key_desc out_dim_name td.tname row_of_cell.(!offset))
+                               ~hint:"each input tuple must appear exactly once"
+                               ()
+                           end else begin
+                             let raw_v = cols.(val_col) in
+                             if raw_v = "" then begin
+                               rows_ok := false;
+                               Diagnostics.error ctx.diags ~code:"E430" ~loc
+                                 ~message:(Printf.sprintf
+                                   "%s row %d: blank value for key (%s) in level(%s) table '%s'"
+                                   path !row_num key_desc out_dim_name td.tname)
+                                 ~hint:(Printf.sprintf "supply a level of '%s' for every input tuple" out_dim_name)
+                                 ()
+                             end else
+                               match Domain_registry.lookup_level ctx.domains out_dim_id raw_v with
+                               | Some out_iv ->
+                                 cells.(!offset) <- Some out_iv;
+                                 row_of_cell.(!offset) <- !row_num
+                               | None ->
+                                 rows_ok := false;
+                                 let out_info = Domain_registry.find_by_id ctx.domains out_dim_id in
+                                 Diagnostics.error ctx.diags ~code:"E430" ~loc
+                                   ~message:(Printf.sprintf
+                                     "%s row %d: table '%s' value '%s' for key (%s) is not a level of dimension '%s'"
+                                     path !row_num td.tname raw_v key_desc out_dim_name)
+                                   ~hint:(Printf.sprintf "valid levels of '%s': %s"
+                                            out_dim_name (String.concat ", " (Array.to_list out_info.levels)))
+                                   ()
+                           end
+                         end
+                       end
+                     end
+                   done
+                 with End_of_file -> ());
+                (* Verify completeness: every input tuple must have a row *)
+                let missing = ref [] in
+                let sizes_arr =
+                  Array.of_list
+                    (List.map (fun (a : Domain_registry.axis) ->
+                       Domain_registry.level_count ctx.domains a.domain) axes)
+                in
+                for idx = 0 to total - 1 do
+                  if cells.(idx) = None then begin
+                    let rem = ref idx in
+                    let parts =
+                      Array.mapi (fun i st ->
+                        let ord = !rem / st in
+                        rem := !rem mod st;
+                        let ax = axis_arr.(i) in
+                        let info = Domain_registry.find_by_id ctx.domains ax.domain in
+                        if ord < sizes_arr.(i) then info.levels.(ord) else "?"
+                      ) stride_arr
+                    in
+                    missing := Printf.sprintf "(%s)" (String.concat ", " (Array.to_list parts)) :: !missing
+                  end
+                done;
+                let missing = List.rev !missing in
+                if missing <> [] then begin
+                  rows_ok := false;
+                  let shown =
+                    if List.length missing <= 5 then String.concat ", " missing
+                    else
+                      String.concat ", " (List.filteri (fun i _ -> i < 5) missing)
+                      ^ Printf.sprintf " ... (%d missing total)" (List.length missing)
+                  in
+                  Diagnostics.error ctx.diags ~code:"E430" ~loc
+                    ~message:(Printf.sprintf
+                      "%s: level(%s) table '%s' is missing row(s) for input key(s): %s"
+                      path out_dim_name td.tname shown)
+                    ~hint:"every input tuple must have exactly one row in the file"
+                    ()
+                end;
+                if !rows_ok then
+                  Some (Array.map Option.get cells)
+                else None
+              end)
+      end
+    end
+  in
+  List.iter (fun (td : table_decl) ->
+    match td.tlevel_dim with
+    | None -> ()
+    | Some out_dim_name ->
+      let loc = diag_loc_of_ast_ctx ctx td.tloc in
+      let ok = ref true in
+      if td.taxes = [] then begin
+        ok := false;
+        Diagnostics.error ctx.diags ~code:"E430" ~loc
+          ~message:(Printf.sprintf "level(%s) table '%s' must declare at least one input axis"
+            out_dim_name td.tname)
+          ~hint:(Printf.sprintf "write `%s[axis] : level(%s) = [...]`" td.tname out_dim_name)
+          ()
+      end;
+      if td.tunit <> None then begin
+        ok := false;
+        Diagnostics.error ctx.diags ~code:"E430" ~loc
+          ~message:(Printf.sprintf "level(%s) table '%s' cannot carry a physical unit"
+            out_dim_name td.tname)
+          ~hint:"symbolic levels are dimensionless labels; remove the unit suffix"
+          ()
+      end;
+      if td.tcell <> TCellOne then begin
+        ok := false;
+        Diagnostics.error ctx.diags ~code:"E430" ~loc
+          ~message:(Printf.sprintf "level(%s) table '%s' cannot use `[]` list cells"
+            out_dim_name td.tname)
+          ~hint:"each cell of a `level(D)` table holds exactly one symbolic level; use a numeric weights table for many-to-many relations"
+          ()
+      end;
+      validate_table_header ctx td;
+      let out_dim_opt =
+        match Domain_registry.find_by_name ctx.domains out_dim_name with
+        | Some info ->
+          (match info.source with
+           | Domain_registry.Src_synthesized_stage ->
+             ok := false;
+             Diagnostics.error ctx.diags ~code:"E430" ~loc
+               ~message:(Printf.sprintf "level(%s) table '%s' cannot target an internal stage dimension"
+                 out_dim_name td.tname)
+               ();
+             None
+           | _ -> Some info)
+        | None ->
+          ok := false;
+          Diagnostics.error ctx.diags ~code:"E430" ~loc
+            ~message:(Printf.sprintf "table '%s': `level(%s)` names undeclared output dimension '%s'"
+              td.tname out_dim_name out_dim_name)
+            ~hint:(match Domain_registry.names ctx.domains with
+              | [] -> "declare the dimension in `dimensions { ... }`"
+              | ds -> Printf.sprintf "declared dimensions: %s" (String.concat ", " ds))
+            ();
+          None
+      in
+      let axes_opt =
+        let pairs = List.map (fun (a : table_axis_decl) -> (a.ta_label, a.ta_dim)) td.taxes in
+        match Domain_registry.resolve_axes ctx.domains pairs with
+        | Ok axes -> Some axes
+        | Error _ -> ok := false; None
+      in
+      match !ok, out_dim_opt, axes_opt with
+      | true, Some out_info, Some axes ->
+        let sizes = List.map (fun (a : Domain_registry.axis) ->
+          Domain_registry.level_count ctx.domains a.domain) axes in
+        let total = List.fold_left ( * ) 1 sizes in
+        let n_axes = List.length sizes in
+        let stride_arr = Array.make n_axes 1 in
+        for i = n_axes - 2 downto 0 do
+          stride_arr.(i) <- stride_arr.(i + 1) * List.nth sizes (i + 1)
+        done;
+        let strides = Array.to_list stride_arr in
+        let cells_opt =
+          match td.tvalue with
+          | EFuncCall ("read", args) ->
+            (match extract_path_arg ctx "read" args with
+             | None -> None
+             | Some path ->
+               load_level_file ~loc ~td ~axes ~out_dim_id:out_info.id
+                 ~out_dim_name ~strides ~total path args)
+          | EFuncCall ("external", _) ->
+            Diagnostics.error ctx.diags ~code:"E430" ~loc
+              ~message:(Printf.sprintf
+                "level(%s) table '%s' cannot use `external(...)`; level maps must be known at compile time"
+                out_dim_name td.tname)
+              ~hint:"provide the map inline (`[...]`) or with compile-time `read(\"file.tsv\")`"
+              ();
+            None
+          | EList _ as root_list ->
+            let inline_ok = ref true in
+            let rec collect (rem_axes : Domain_registry.axis list) (key_acc : string list) (e : expr)
+                : Domain_registry.index_val list =
+              match rem_axes with
+              | [] ->
+                let key_desc = String.concat ", " (List.rev key_acc) in
+                (match e with
+                 | EIdent (lv, l) ->
+                   let eloc = if l.line > 0 then diag_loc_of_ast_ctx ctx l else loc in
+                   (match Domain_registry.lookup_level ctx.domains out_info.id lv with
+                    | Some iv -> [ iv ]
+                    | None ->
+                      inline_ok := false;
+                      Diagnostics.error ctx.diags ~code:"E430" ~loc:eloc
+                        ~message:(Printf.sprintf
+                          "level(%s) table '%s': cell '%s' at key (%s) is not a level of dimension '%s'"
+                          out_dim_name td.tname lv key_desc out_dim_name)
+                        ~hint:(Printf.sprintf "valid levels of '%s': %s"
+                                 out_dim_name (String.concat ", " (Array.to_list out_info.levels)))
+                        ();
+                      [])
+                 | _ ->
+                   inline_ok := false;
+                   Diagnostics.error ctx.diags ~code:"E430" ~loc
+                     ~message:(Printf.sprintf
+                       "level(%s) table '%s': cell at key (%s) must be a literal symbolic level of '%s' (not a number, parameter, or expression)"
+                       out_dim_name td.tname key_desc out_dim_name)
+                     ();
+                   [])
+              | ax :: rest ->
+                let ax_info = Domain_registry.find_by_id ctx.domains ax.domain in
+                let expected = Array.length ax_info.levels in
+                (match e with
+                 | EList es ->
+                   if List.length es <> expected then begin
+                     inline_ok := false;
+                     Diagnostics.error ctx.diags ~code:"E430" ~loc
+                       ~message:(Printf.sprintf
+                         "level(%s) table '%s': axis '%s' (%s) expects %d entries, got %d"
+                         out_dim_name td.tname ax.label ax_info.name expected (List.length es))
+                       ();
+                     []
+                   end else
+                     List.concat
+                       (List.mapi (fun i sub ->
+                          collect rest (ax_info.levels.(i) :: key_acc) sub) es)
+                 | _ ->
+                   inline_ok := false;
+                   Diagnostics.error ctx.diags ~code:"E430" ~loc
+                     ~message:(Printf.sprintf
+                       "level(%s) table '%s': expected a bracketed list of length %d for axis '%s'"
+                       out_dim_name td.tname expected ax.label)
+                     ();
+                   [])
+            in
+            let flat = collect axes [] root_list in
+            if !inline_ok && List.length flat = total then
+              Some (Array.of_list flat)
+            else None
+          | _ ->
+            Diagnostics.error ctx.diags ~code:"E430" ~loc
+              ~message:(Printf.sprintf
+                "level(%s) table '%s' must be defined by an inline nested list of symbolic levels or `read(...)`"
+                out_dim_name td.tname)
+              ~hint:(Printf.sprintf "example: `%s[%s] : level(%s) = [...]` or `= read(\"file.tsv\")`"
+                       td.tname
+                       (String.concat ", " (List.map (fun a -> a.ta_label) td.taxes))
+                       out_dim_name)
+              ();
+            None
+        in
+        Option.iter (fun cells ->
+          Hashtbl.replace ctx.level_tables td.tname (axes, out_info.id, strides, cells)
+        ) cells_opt
+      | _ -> ()
   ) ctx.table_decls
 
 (* Index compile-time scalar tables, compile-time list tables, and external
@@ -12413,15 +13060,28 @@ let expand_time_function_one ctx fname (env : (string * string) list)
          Ir.Interpolated { source = Ir.Knots { times = []; values = [] }; method_ }
        | None ->
          match List.assoc_opt "table" fargs with
-         | Some (FExpr (EIdent (tbl, _))) ->
-           let knots = table_backed_knots tbl in
-           Ir.Interpolated {
-             source = Ir.Knots {
-               times  = List.map (fun (t, _) -> Ir.Const t) knots;
-               values = List.map (fun (_, c) -> c) knots;
-             };
-             method_;
-           }
+         | Some (FExpr (EIdent (tbl, l))) ->
+           (match find_table_decl ctx tbl with
+            | Some td when td.tlevel_dim <> None ->
+              let floc = if l.line > 0 then diag_loc_of_ast_ctx ctx l else diag_loc_of_ast_ctx ctx fspan in
+              let out_d = Option.get td.tlevel_dim in
+              Diagnostics.emit ctx.diags
+                (Index_resolver.level_consumer_error ~loc:floc
+                   ~message:(Printf.sprintf
+                     "forcing '%s': `table = %s` cannot read `level(%s)` table '%s'; a forcing requires a numeric table"
+                     fname tbl out_d tbl)
+                   ~hint:"supply a numeric table to `table = ...`, or index a numeric table via the level map inside a rate"
+                   ());
+              Ir.Interpolated { source = Ir.Knots { times = []; values = [] }; method_ }
+            | _ ->
+              let knots = table_backed_knots tbl in
+              Ir.Interpolated {
+                source = Ir.Knots {
+                  times  = List.map (fun (t, _) -> Ir.Const t) knots;
+                  values = List.map (fun (_, c) -> c) knots;
+                };
+                method_;
+              })
          | Some (FStr _) ->
            (* `table` names a `tables {}` entry; quotes are for files. *)
            Diagnostics.error ctx.diags ~code:"E412" ~loc:Diagnostics.no_loc
@@ -13266,7 +13926,7 @@ let resolve_action_target ctx ~name ~loc ~verb env comp idxs =
     let pop_dims = List.filter (fun d -> d <> r.res_stage_dim) (comp_dims ctx base) in
     let items = resolve_index_order ctx ~loc
         ~what:(Printf.sprintf "%s target '%s'" verb base) ~dims:pop_dims idxs in
-    let cell = String.concat "_" (base :: List.map (index_item_to_str env) items) in
+    let cell = String.concat "_" (base :: List.map (index_item_to_str ctx env) items) in
     let stage1 = List.hd r.res_stage_levels in
     if verb = "sets" then begin
       Diagnostics.error ctx.diags ~code:"E366" ~loc
@@ -13279,7 +13939,7 @@ let resolve_action_target ctx ~name ~loc ~verb env comp idxs =
           "set one stage (`%s = ...`), or move individuals with `add(...)`, \
            which enters stage 1, or `transfer(...)`, which draws from every \
            stage in proportion to its occupancy"
-          (stage_reference_text base (List.map (index_item_to_str env) items) 1))
+          (stage_reference_text base (List.map (index_item_to_str ctx env) items) 1))
         ();
       None
     end else Some (base, cell ^ "_" ^ stage1)
@@ -13312,7 +13972,7 @@ let resolve_action_target ctx ~name ~loc ~verb env comp idxs =
         ();
       None
     end else
-      Some (base, String.concat "_" (base :: List.map (index_item_to_str env) items))
+      Some (base, String.concat "_" (base :: List.map (index_item_to_str ctx env) items))
 
 (* Refuses (E265) a `set`/`add` target that is not exactly one expanded
    compartment cell (spec §13.1, "Targets of `set` and `add`"). Without the
@@ -13729,7 +14389,7 @@ let resolve_intervention_action ctx env ~name ~family ~loc ~binders (action : ac
                | Some (EIndex (_, items, _)) -> items
                | _ -> [] in
              stage_reference_text d_ep.ep_base
-               (List.map (index_item_to_str env) items) 1 in
+               (List.map (index_item_to_str ctx env) items) 1 in
            Diagnostics.error ctx.diags ~code:"E367" ~loc
              ~message:(Printf.sprintf
                "intervention '%s': `from` names one stage of the staged \
@@ -14179,7 +14839,7 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
                               ~dims:axis_labels items in
                 let per_dim = List.mapi (fun i item ->
                   let dim = List.nth tdims i in
-                  let val_name = index_item_to_str env item in
+                  let val_name = index_item_to_str ctx env item in
                   (int_of_float (dim_value_index ctx ~loc dim val_name),
                    List.length (dim_levels_or_empty ctx dim))
                 ) items in
@@ -14418,7 +15078,7 @@ let lower_obs_quantity ctx env ~name ~loc ~ast_loc (e : expr) : Ir.trigger_quant
            let items = resolve_index_order ctx ~loc
                          ~what:(Printf.sprintf "observation stream '%s'" base)
                          ~dims:(obs_dims ctx base) items in
-           let parts = List.map (index_item_to_str env) items in
+           let parts = List.map (index_item_to_str ctx env) items in
            if parts = [] then base else String.concat "_" (base :: parts)
          | _ ->
            Diagnostics.error ctx.diags ~code:"E270" ~loc
@@ -16049,7 +16709,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
                           ~dims:(transition_dims ctx tr) idxs in
              Some (flow_members ctx ~tname:tr
                      (String.concat "_"
-                        (tr :: List.map (index_item_to_str local_env) idxs)))
+                        (tr :: List.map (index_item_to_str ctx local_env) idxs)))
            (* A bare transition name is admissible only when it names one flow.
               A stratified family reached bare would silently pool its strata —
               the very thing E280 exists to refuse — so it is left to
@@ -16402,7 +17062,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
       in
       match proj_v with
       | ProjIncidence (name, idxs) ->
-        let idx_vals = List.map (index_item_to_str env) idxs in
+        let idx_vals = List.map (index_item_to_str ctx env) idxs in
         let concrete = if idx_vals = [] then name
           else String.concat "_" (name :: idx_vals) in
         flow_projection (flow_members ctx ~tname:name concrete)
@@ -16422,7 +17082,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
           | EIdent (n, _) -> n
           | EIndex (n, idxs, _) ->
             Printf.sprintf "%s[%s]" n
-              (String.concat ", " (List.map (index_item_to_str env) idxs))
+              (String.concat ", " (List.map (index_item_to_str ctx env) idxs))
           | _ -> "<expression>" in
         (* A named argument carries its own span; anything else falls back to
            the observation declaration's. *)
@@ -16457,7 +17117,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
                         ~dims:(transition_dims ctx n) idxs in
            flow_projection
              (flow_members ctx ~tname:n
-                (String.concat "_" (n :: List.map (index_item_to_str env) idxs)))
+                (String.concat "_" (n :: List.map (index_item_to_str ctx env) idxs)))
          | [] ->
            (* Without this E250 the projection would keep the sentinel name
               `"?"` and surface downstream as `E507: unknown transition
@@ -16573,7 +17233,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
           resolve_index_order ctx ~loc:(diag_loc_of_ast_ctx ctx idx_l)
             ~what:(Printf.sprintf "'%s'" name) ~dims idxs
         in
-        let idx_vals = List.map (index_item_to_str env) idxs in
+        let idx_vals = List.map (index_item_to_str ctx env) idxs in
         let concrete = String.concat "_" (name :: idx_vals) in
         (* An indexed let-family reference (e.g. `projected = m[v]` with
            `let m[v in village] = …`) must inline the let body via the
@@ -17138,7 +17798,7 @@ let classify_quantity_body ctx env
         let items = resolve_index_order ctx ~loc:Diagnostics.no_loc
                       ~what:(Printf.sprintf "quantity '%s'" name)
                       ~dims:(List.map fst cell_stratum) items in
-        let levels = List.map (index_item_to_str env) items in
+        let levels = List.map (index_item_to_str ctx env) items in
         let cell_levels = List.map snd cell_stratum in
         if List.for_all (fun lv -> List.mem lv cell_levels) levels then
           scalar_leaf name
@@ -17822,10 +18482,20 @@ let check_shadowing ctx =
 
 (** Does binder [v] occur in a `where` predicate? A predicate names index
     variables directly (never expressions), so this is a name comparison. *)
+let rec gexpr_mentions v = function
+  | EIdent (s, _) -> s = v
+  | EIndex (_, items, _) ->
+    List.exists (function IPosn e | INamed (_, e) | IStage e -> gexpr_mentions v e) items
+  | _ -> false
+
 let rec guard_mentions v = function
   | GEq (a, b) | GNeq (a, b) -> a = v || b = v
   | GTab (_, idxs, _, operand) ->
-    List.mem v idxs || (match operand with GoName n -> n = v | GoNum _ -> false)
+    List.mem v idxs
+    || (match operand with GoName n -> n = v | GoExpr e -> gexpr_mentions v e | GoNum _ -> false)
+  | GCmp (lhs, _, operand) ->
+    gexpr_mentions v lhs
+    || (match operand with GoName n -> n = v | GoExpr e -> gexpr_mentions v e | GoNum _ -> false)
   | GAnd (g1, g2) | GOr (g1, g2) -> guard_mentions v g1 || guard_mentions v g2
 
 (** Does binder [v] occur free in [e]? Descent stops at an inner `sum` that
@@ -18045,7 +18715,11 @@ let check_quadratic_coupling ctx =
   and guard_mentions v = function
     | GEq (a, b) | GNeq (a, b) -> a = v || b = v
     | GTab (_, idxs, _, operand) ->
-      List.mem v idxs || (match operand with GoName n -> n = v | GoNum _ -> false)
+      List.mem v idxs
+      || (match operand with GoName n -> n = v | GoExpr e -> mentions v e | GoNum _ -> false)
+    | GCmp (lhs, _, operand) ->
+      mentions v lhs
+      || (match operand with GoName n -> n = v | GoExpr e -> mentions v e | GoNum _ -> false)
     | GAnd (g1, g2) | GOr (g1, g2) -> guard_mentions v g1 || guard_mentions v g2
   in
   let stoich_ref_vars ((_, items) : stoich_ref) =
@@ -19476,9 +20150,18 @@ let lower_stage_forms ctx : unit =
       if List.mem_assoc n vars then
         stage_var_misused ~loc:at n (List.assoc n vars)
           "is compared in a `where` predicate" in
+    let rec walk_ge = function
+      | EIdent (s, _) -> name s
+      | EIndex (_, items, _) ->
+        List.iter (function IPosn e | INamed (_, e) | IStage e -> walk_ge e) items
+      | _ -> ()
+    in
     match g with
     | GEq (a, b) | GNeq (a, b) -> name a; name b
     | GTab (_, idx, _, _) -> List.iter name idx
+    | GCmp (lhs, _, rhs) ->
+      walk_ge lhs;
+      (match rhs with GoExpr e -> walk_ge e | GoName n -> name n | GoNum _ -> ())
     | GAnd (a, b) | GOr (a, b) -> guard vars at a; guard vars at b
 
   (* One index that is not a stage location. *)
@@ -19947,10 +20630,27 @@ let lower_lets_on_own ctx (lbs : let_binding list) : Ir.let_entry list =
 (** Checks every indexed reference, `init` binder, and `where` guard against
     the nominal dimension identities in [ctx.domains] before binder
     substitution or guard pruning can erase mismatched domains. *)
+let level_table_sig_of ctx (name : string) : Index_resolver.level_table_sig option =
+  match Hashtbl.find_opt ctx.level_tables name with
+  | Some (lt_axes, lt_out_dim, _, _) -> Some { Index_resolver.lt_axes; lt_out_dim }
+  | None ->
+    (* Also expose declared level(D) tables whose body had an E430 error so
+       nominal checks still recognize their output dimension. *)
+    match find_table_decl ctx name with
+    | Some ({ tlevel_dim = Some out_d; taxes; _ }) ->
+      (match Domain_registry.find_by_name ctx.domains out_d,
+             Domain_registry.resolve_axes ctx.domains
+               (List.map (fun a -> (a.ta_label, a.ta_dim)) taxes) with
+       | Some info, Ok lt_axes ->
+         Some { Index_resolver.lt_axes; lt_out_dim = info.id }
+       | _ -> None)
+    | _ -> None
+
 let check_nominal_expr_in ?(obs_flow_axes = []) ?(quantity_axes = []) ctx
     ~(default_loc : Diagnostics.loc) (env : Index_resolver.binder_env)
     (root_expr : expr) : unit =
   let reg = ctx.domains in
+  let level_table = level_table_sig_of ctx in
   let emit_all ds = List.iter (Diagnostics.emit ctx.diags) ds in
   let axes_of_dims dims =
     match Domain_registry.resolve_dim_axes reg dims with
@@ -19960,6 +20660,7 @@ let check_nominal_expr_in ?(obs_flow_axes = []) ?(quantity_axes = []) ctx
   let table_axes tname =
     match find_table_decl ctx tname with
     | None -> None
+    | Some td when td.tlevel_dim <> None -> None
     | Some td ->
       let pairs = List.map (fun (a : table_axis_decl) -> (a.ta_label, a.ta_dim)) td.taxes in
       (match Domain_registry.resolve_axes reg pairs with
@@ -19986,25 +20687,25 @@ let check_nominal_expr_in ?(obs_flow_axes = []) ?(quantity_axes = []) ctx
         | Integer ->
           (match comp_axes_for cd.cname items with
            | Some axes ->
-             emit_all (Index_resolver.check_reference reg env ~loc ~base ~axes ~items)
+             emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base ~axes ~items)
            | None -> ())
       ) ctx.comp_decls
     | _ ->
       (match comp_axes_for base items with
        | Some axes ->
-         emit_all (Index_resolver.check_reference reg env ~loc ~base ~axes ~items)
+         emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base ~axes ~items)
        | None -> ())
   in
   let check_transition_ref ~loc env tr items =
     match axes_of_dims (transition_dims ctx tr) with
     | Some axes ->
-      emit_all (Index_resolver.check_reference reg env ~loc ~base:tr ~axes ~items)
+      emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base:tr ~axes ~items)
     | None -> ()
   in
   let check_obs_ref ~loc env stream items =
     match axes_of_dims (obs_dims ctx stream) with
     | Some axes ->
-      emit_all (Index_resolver.check_reference reg env ~loc ~base:stream ~axes ~items)
+      emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base:stream ~axes ~items)
     | None -> ()
   in
   let check_noise_ref ~loc env = function
@@ -20014,7 +20715,7 @@ let check_nominal_expr_in ?(obs_flow_axes = []) ?(quantity_axes = []) ctx
        | Some nd ->
          (match axes_of_dims (noise_decl_axes nd) with
           | Some axes ->
-            emit_all (Index_resolver.check_reference reg env ~loc ~base ~axes ~items)
+            emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base ~axes ~items)
           | None -> ())
        | None -> ())
     | _ -> ()
@@ -20023,32 +20724,43 @@ let check_nominal_expr_in ?(obs_flow_axes = []) ?(quantity_axes = []) ctx
     match e with
     | EConst _ | EUnit _ | EObsAccess _ | ERunMember _ -> ()
     | EIdent (name, l) ->
-      (* Unindexed `let` bodies may reference use-site binders from enclosing
-         transitions/sums; check them under the active binder env unless [name]
-         is shadowed by an active binder. *)
-      if Index_resolver.lookup_binder env name = None then
-        (match Hashtbl.find_opt ctx.let_tbl name with
-         | Some lb when lb.lindices = [] && lb.lshape = None
-                        && not (Hashtbl.mem ctx.cyclic_lets name)
-                        && not (List.mem name visiting) ->
-           let _ = l in
-           walk (name :: visiting) env lb.lbody
-         | _ -> ())
+      if Index_resolver.lookup_binder env name = None then begin
+        let loc = if l.line > 0 then diag_loc_of_ast_ctx ctx l else default_loc in
+        (match find_table_decl ctx name with
+         | Some { tlevel_dim = Some out_d; _ } ->
+           Diagnostics.emit ctx.diags
+             (Index_resolver.level_consumer_error ~loc
+                ~message:(Printf.sprintf
+                  "'%s' is a `level(%s)` table and cannot be used as a numeric value or schedule"
+                  name out_d)
+                ~detail:"symbolic level tables cannot be used directly in numeric expressions, initial values, forcings, or schedules."
+                ~hint:(Printf.sprintf "use `%s[...]` inside an index slot (e.g. `mu[%s[a]]`) or in a `where` equality guard" name name)
+                ())
+         | _ ->
+           match Hashtbl.find_opt ctx.let_tbl name with
+           | Some lb when lb.lindices = [] && lb.lshape = None
+                          && not (Hashtbl.mem ctx.cyclic_lets name)
+                          && not (List.mem name visiting) ->
+             walk (name :: visiting) env lb.lbody
+           | _ -> ())
+      end
     | EIndex (name, items, l) ->
       let loc = if l.line > 0 then diag_loc_of_ast_ctx ctx l else default_loc in
-      List.iter (function IPosn sub | INamed (_, sub) | IStage sub -> walk visiting env sub) items;
+      (* Index arguments live in index-slot position and are checked
+         recursively by [Index_resolver.check_reference ~level_table], NOT
+         walked as numeric value expressions. *)
       (match List.assoc_opt name obs_flow_axes with
        | Some dims ->
          (match axes_of_dims dims with
           | Some axes ->
-            emit_all (Index_resolver.check_reference reg env ~loc ~base:name ~axes ~items)
+            emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base:name ~axes ~items)
           | None -> ())
        | None ->
          match List.assoc_opt name quantity_axes with
          | Some dims ->
            (match axes_of_dims dims with
             | Some axes ->
-              emit_all (Index_resolver.check_reference reg env ~loc ~base:name ~axes ~items)
+              emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base:name ~axes ~items)
             | None -> ())
          | None ->
            match Index_resolver.lookup_binder env name with
@@ -20056,22 +20768,38 @@ let check_nominal_expr_in ?(obs_flow_axes = []) ?(quantity_axes = []) ctx
              check_comp_ref ~loc env name items
            | _ ->
              match find_table_decl ctx name with
+             | Some ({ tlevel_dim = Some out_d; _ }) ->
+               (* A level(D) lookup in value position is forbidden (E431); also
+                  validate its own index arguments so nested mismatches show. *)
+               (match level_table name with
+                | Some lt ->
+                  emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base:name ~axes:lt.lt_axes ~items)
+                | None -> ());
+               Diagnostics.emit ctx.diags
+                 (Index_resolver.level_consumer_error ~loc
+                    ~message:(Printf.sprintf
+                      "%s has type `level(%s)` and cannot be used as a numeric value or instant"
+                      (Index_resolver.format_ref name items) out_d)
+                    ~detail:"symbolic levels are never coerced to numbers; use a level lookup only inside an index slot or a `where` equality guard."
+                    ~hint:(Printf.sprintf "select a numeric table or parameter with it, e.g. `mu[%s]`"
+                             (Index_resolver.format_ref name items))
+                    ())
              | Some _ ->
                (match table_axes name with
                 | Some axes ->
-                  emit_all (Index_resolver.check_reference reg env ~loc ~base:name ~axes ~items)
+                  emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base:name ~axes ~items)
                 | None -> ())
              | None ->
                match Hashtbl.find_opt ctx.let_tbl name with
                | Some lb when lb.lshape <> None ->
                  (match axes_of_dims (Option.get lb.lshape) with
                   | Some axes ->
-                    emit_all (Index_resolver.check_reference reg env ~loc ~base:name ~axes ~items)
+                    emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base:name ~axes ~items)
                   | None -> ())
                | Some lb when lb.lindices <> [] ->
                  (match axes_of_dims (dims_of_index_bindings lb.lindices) with
                   | Some axes ->
-                    emit_all (Index_resolver.check_reference reg env ~loc ~base:name ~axes ~items)
+                    emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base:name ~axes ~items)
                   | None -> ());
                  if not (Hashtbl.mem ctx.cyclic_lets name)
                     && not (List.mem name visiting) then begin
@@ -20084,14 +20812,14 @@ let check_nominal_expr_in ?(obs_flow_axes = []) ?(quantity_axes = []) ctx
                  | Some fd ->
                    (match axes_of_dims (dims_of_index_bindings fd.findices) with
                     | Some axes ->
-                      emit_all (Index_resolver.check_reference reg env ~loc ~base:name ~axes ~items)
+                      emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base:name ~axes ~items)
                     | None -> ())
                  | None ->
                    match indexed_param_dims ctx name with
                    | Some dims ->
                      (match axes_of_dims dims with
                       | Some axes ->
-                        emit_all (Index_resolver.check_reference reg env ~loc ~base:name ~axes ~items)
+                        emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base:name ~axes ~items)
                       | None -> ())
                    | None ->
                      if Hashtbl.mem ctx.comp_tbl name then
@@ -20107,7 +20835,7 @@ let check_nominal_expr_in ?(obs_flow_axes = []) ?(quantity_axes = []) ctx
       let loc = if sum_loc.line > 0 then diag_loc_of_ast_ctx ctx sum_loc else default_loc in
       let env' = Index_resolver.push_sum_binder reg ~loc ~var:v ~dim:d env in
       Option.iter (fun g ->
-        emit_all (Index_resolver.check_guard reg env' ~loc ~table_axes g)) guard_opt;
+        emit_all (Index_resolver.check_guard ~level_table reg env' ~loc ~table_axes g)) guard_opt;
       walk visiting env' body
     | ESumStages (_, _, body, _) -> walk visiting env body
     | EFuncCall ("overdispersed", args) ->
@@ -20140,6 +20868,7 @@ let check_nominal_expr_in ?(obs_flow_axes = []) ?(quantity_axes = []) ctx
 
 let check_nominal_indices ctx : unit =
   let reg = ctx.domains in
+  let level_table = level_table_sig_of ctx in
   let emit_all ds = List.iter (Diagnostics.emit ctx.diags) ds in
   let axes_of_dims dims =
     match Domain_registry.resolve_dim_axes reg dims with
@@ -20149,6 +20878,7 @@ let check_nominal_indices ctx : unit =
   let table_axes tname =
     match find_table_decl ctx tname with
     | None -> None
+    | Some td when td.tlevel_dim <> None -> None
     | Some td ->
       let pairs = List.map (fun (a : table_axis_decl) -> (a.ta_label, a.ta_dim)) td.taxes in
       (match Domain_registry.resolve_axes reg pairs with
@@ -20173,13 +20903,13 @@ let check_nominal_indices ctx : unit =
         | Integer ->
           (match comp_axes_for cd.cname items with
            | Some axes ->
-             emit_all (Index_resolver.check_reference reg env ~loc ~base ~axes ~items)
+             emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base ~axes ~items)
            | None -> ())
       ) ctx.comp_decls
     | _ ->
       (match comp_axes_for base items with
        | Some axes ->
-         emit_all (Index_resolver.check_reference reg env ~loc ~base ~axes ~items)
+         emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base ~axes ~items)
        | None -> ())
   in
   let check_schedule ~loc env = function
@@ -20219,7 +20949,7 @@ let check_nominal_indices ctx : unit =
     let loc = diag_loc_of_ast_ctx ctx tr.trloc in
     let env = Index_resolver.env_of_bindings reg ~loc tr.trindices in
     Option.iter (fun g ->
-      emit_all (Index_resolver.check_guard reg env ~loc ~table_axes g)) tr.trguard;
+      emit_all (Index_resolver.check_guard ~level_table reg env ~loc ~table_axes g)) tr.trguard;
     List.iter (fun (c, idxs) -> check_comp_ref ~loc env c idxs) tr.trsrc;
     (match tr.trdst with
      | DstSum refs ->
@@ -20237,16 +20967,20 @@ let check_nominal_indices ctx : unit =
       | NoiseBinders ibs -> Index_resolver.env_of_bindings reg ~loc ibs
       | NoiseAxes _ | NoiseMixed -> []
     in
-    List.iter (fun (_, e) -> check_nominal_expr_in ctx ~default_loc:loc env e) nd.ndargs
+    List.iter (fun (k, e) ->
+      if k <> "fractions" then check_nominal_expr_in ctx ~default_loc:loc env e
+    ) nd.ndargs
   ) ctx.noise_decls;
   (* 5. Forcings *)
   List.iter (fun (fd : func_decl) ->
     let loc = diag_loc_of_ast_ctx ctx fd.fspan in
     let env = Index_resolver.env_of_bindings reg ~loc fd.findices in
-    List.iter (fun (_, fv) ->
-      match farg_expr_opt fv with
-      | Some e -> check_nominal_expr_in ctx ~default_loc:loc env e
-      | None -> ()) fd.fargs
+    List.iter (fun (k, fv) ->
+      if k <> "table" then
+        match farg_expr_opt fv with
+        | Some e -> check_nominal_expr_in ctx ~default_loc:loc env e
+        | None -> ()
+    ) fd.fargs
   ) ctx.func_decls;
   (* 6. Initial conditions (both ibindings and iindices, plus RHS) *)
   List.iter (fun (ie : init_entry) ->
@@ -20281,7 +21015,7 @@ let check_nominal_indices ctx : unit =
      | Some (ProjIncidence (tr, idxs)) ->
        (match axes_of_dims (transition_dims ctx tr) with
         | Some axes ->
-          emit_all (Index_resolver.check_reference reg env ~loc ~base:tr ~axes ~items:idxs)
+          emit_all (Index_resolver.check_reference ~level_table reg env ~loc ~base:tr ~axes ~items:idxs)
         | None -> ())
      | None -> ());
     (match od.omeasurement with
@@ -20303,7 +21037,7 @@ let check_nominal_indices ctx : unit =
     let loc = diag_loc_of_ast_ctx ctx iv.ivloc in
     let env = Index_resolver.env_of_bindings reg ~loc iv.ivindices in
     Option.iter (fun g ->
-      emit_all (Index_resolver.check_guard reg env ~loc ~table_axes g)) iv.ivguard;
+      emit_all (Index_resolver.check_guard ~level_table reg env ~loc ~table_axes g)) iv.ivguard;
     List.iter (check_action ~loc env) iv.ivaction;
     check_schedule ~loc env iv.ivschedule
   in
@@ -20319,7 +21053,7 @@ let check_nominal_indices ctx : unit =
     let loc = diag_loc_of_ast_ctx ctx rx.rxloc in
     let env = Index_resolver.env_of_bindings reg ~loc rx.rxindices in
     Option.iter (fun g ->
-      emit_all (Index_resolver.check_guard reg env ~loc ~table_axes g)) rx.rxguard;
+      emit_all (Index_resolver.check_guard ~level_table reg env ~loc ~table_axes g)) rx.rxguard;
     check_trig ~loc env rx.rxwhen;
     Option.iter (fun p -> check_nominal_expr_in ctx ~default_loc:loc env (Time_pos.expr p)) rx.rxafter;
     Option.iter (fun p -> check_nominal_expr_in ctx ~default_loc:loc env (Time_pos.expr p)) rx.rxcooldown;
@@ -20877,6 +21611,10 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
      last declaration and hide the collision. *)
   check_declaration_names ctx;
   build_lookup_tables ctx;
+  (* E430: resolve compile-time level(D) maps before guards, nominal index
+     checking, and expansion so nested lookups and guards can type-check and
+     evaluate against them. *)
+  resolve_level_tables ctx;
   (* E201 for a `let` defined in terms of itself. It must run before any
      expression is resolved, since a cyclic `let` inlined at a use site
      recurses without bound. It needs `let_tbl`, so it sits directly after

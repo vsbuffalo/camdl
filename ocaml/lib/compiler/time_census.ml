@@ -539,7 +539,7 @@ let decl_found ~instant_params (d : declaration) : found =
       | CompDerived { dcexpr; _ } -> Some (in_exprs [dcexpr])) items)
   | DParameters ps -> cat (List.map param_found ps)
   | DTables tds ->
-    cat (List.map (fun { tname = _; taxes = _; tkind = _; tunit = _; tcell = _; tvalue; tloc = _; tspan = _ } ->
+    cat (List.map (fun { tname = _; taxes = _; tkind = _; tlevel_dim = _; tunit = _; tcell = _; tvalue; tloc = _; tspan = _ } ->
       in_exprs [tvalue]) tds)
   | DForcing fs -> cat (List.map forcing_found fs)
   | DNoise ns ->

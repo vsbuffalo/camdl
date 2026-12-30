@@ -1526,11 +1526,12 @@ index count is **E202**, and a level not in the axis's dimension is **E263**.
 row-major order (the last axis varies fastest), nested one bracket layer per
 axis; a cell count or nesting mismatch is **E202**.
 
-**Cell kinds and range checks.** Every table states one of the seven parameter
-kinds (§4.1): `count`, `rate`, `probability`, `duration`, `instant`, `positive`
-or `real`. Compile-time constant values (inline literals and file-loaded cells)
-and `default` values are checked when loaded for finiteness (both as written
-and after unit conversion) and against the kind's range (**E382**):
+**Cell kinds and range checks.** Every numeric table states one of the seven
+parameter kinds (§4.1): `count`, `rate`, `probability`, `duration`, `instant`,
+`positive` or `real`. Compile-time constant values (inline literals and
+file-loaded cells) and `default` values are checked when loaded for finiteness
+(both as written and after unit conversion) and against the kind's range
+(**E382**):
 
 - `rate`, `positive`, `count`, `duration`: `>= 0` (0 accepted);
 - `probability`: in `[0, 1]`;
@@ -1541,6 +1542,39 @@ is refused with **E382**, naming the table, the row or cell, and the value as
 written before unit scaling. Compound parameter expressions in inline cells
 (§6.6) are not range-checked at evaluation time: only their constituent
 parameters are checked against their own kinds and bounds.
+
+**Compile-time level-valued tables (`level(DIM)`).** A table may alternatively
+declare cell kind `level(DIM)` (`level` is contextual and not globally reserved)
+to map one or more input axes to symbolic levels of a declared population
+dimension `DIM`:
+
+```camdl
+tables {
+  district_of[place]    : level(district) = [d1, d1, d2]
+  province_of[district] : level(province) = read("places.csv")
+}
+```
+
+A `level(DIM)` table is a compile-time classification map and is never emitted
+into the runtime IR's numeric table store. It must have at least one input axis,
+cannot carry a physical unit or `[]` list cells, and accepts only an inline
+nested list of literal symbolic levels or `read(...)` (with optional
+`ignore = [...]`; `external(...)`, `default = ...`, computed cells, and
+parameter entries are refused with **E430**). File-backed `level(DIM)` tables
+follow the header and shared-file rules of §§6.2 and 6.4 and require exactly one
+row per input tuple (duplicates, missing tuples, blank values, and unknown
+output levels are **E430**).
+
+A `level(DIM)` lookup may appear in any compatible index slot (nested
+arbitrarily, e.g. `mu[death_band[a]]`, `province_of[district_of[v]]`,
+`env[mixing[a]]`, `campaigns[group_of[a]]`, or named axes
+`C[src = mixing[a], dst = g]`) and in static `where` equality guards (§8.2.1,
+§9.3). Its nominal output dimension is checked against the target axis
+(**E398**). Symbolic levels are never coerced to numbers: using a `level(DIM)`
+table or lookup in a numeric expression, initial value, forcing `table =`,
+noise `fractions =`, or directly as a schedule (`at mixing`, `at [mixing[a]]`)
+is refused with **E431**, while indexing a numeric or schedule table via a
+`level(DIM)` lookup remains valid.
 
 **Units.** A unit literal follows the kind (and precedes `[]` on a list table).
 It states the scale of every value in the table, inline or read from a file,
@@ -2614,11 +2648,19 @@ P patches, in place of P².
 
 A predicate may reference:
 
-- index variables, compared with `==` or `!=`: `q != p`, `q == kano`;
-- cells of a compile-time-constant table (an inline literal or a `read(...)`
-  table), compared with a numeric literal by `<`, `<=`, `>`, `>=`, `==` or
-  `!=`: `dist[p,q] < 50`, `mask[p,q] != 0`. The comparison is numeric and not
-  dimension-checked.
+- **level expressions** (index variables, literal levels, and nested `level(D)`
+  table lookups with positional or named axes) of the same nominal dimension,
+  compared with `==` or `!=`: `q != p`, `q == kano`, `mixing[a] == g`,
+  `mixing[a] != mixing[b]`, `province_of[district_of[v]] == north`. At least one
+  side must establish a dimension via a binder or `level(D)` lookup (ambiguous
+  bare-literal comparisons, ordering operators `<`/`<=`/`>`/`>=` on symbolic
+  levels, and comparing a symbolic level with a number are **E431**; mismatched
+  dimensions are **E398**);
+- **cells of a compile-time-constant numeric table** (inline literal or
+  `read(...)`, positional or named axes, including nested `level(D)` index
+  arguments), compared with a numeric literal by `<`, `<=`, `>`, `>=`, `==` or
+  `!=`: `dist[p,q] < 50`, `distance[src = p, dst = q] < 50`, `mask[p,q] != 0`.
+  The comparison is numeric and not dimension-checked.
 
 A parameter, compartment state, or a table that is external or has a
 parameter entry is **E284**: each is known only when the model runs, and a
@@ -3032,27 +3074,35 @@ transfer[a in age, src in patch, dst in patch] : S[a,src] --> S[a,dst]
 ```
 
 ```
-guard := IDENT '==' IDENT                    # index variable against a variable or level
-       | IDENT '!=' IDENT
-       | IDENT '[' IDENT (',' IDENT)* ']' relop NUMBER
-                                             # a constant table cell against a literal
-       | guard 'and' guard
-       | guard 'or' guard
-       | '(' guard ')'
-relop := '<' | '<=' | '>' | '>=' | '==' | '!='
+index_expr := IDENT | IDENT '[' index_args ']'
+index_args := index_expr (',' index_expr)*
+            | (IDENT '=' index_expr) (',' IDENT '=' index_expr)*
+guard      := index_expr relop (index_expr | NUMBER)
+            | guard 'and' guard
+            | guard 'or' guard
+            | '(' guard ')'
+relop      := '<' | '<=' | '>' | '>=' | '==' | '!='
 ```
 
 `and` binds more tightly than `or`. A guard is evaluated when the model is
 compiled, once per index combination, and only the combinations for which it
-holds are emitted; the IR has no guards. It reads index variables, level names,
-and cells of constant tables indexed by index variables, as in
-`where p != q and dist[p,q] < 50`; the rules for table cells are in §8.2.1.
+holds are emitted; the IR has no guards. The same typed static guard checker
+applies across transitions, events, interventions, reactive interventions,
+restricted `sum(...)`, and observation flow projections (§8.2.1):
 
-**Refused.** A guard that compares a table cell with a parameter is **E284**,
-since the set of emitted transitions cannot depend on a fitted value. A guard
-that names a compartment, such as `where c != S` on a `c in compartments`
-binder, is **E217**. A parameter compared directly, `not`, and an
-ordering of index variables (`p < q`) are syntax errors (E001). A guard that
+- **Level class:** `==` and `!=` between level expressions of the same nominal
+  dimension, with a binder or `level(D)` lookup establishing context.
+- **Numeric class:** a constant numeric table cell on the left (supporting
+  positional or named axes and nested `level(D)` indices) and a numeric literal
+  on the right, with any `relop`.
+
+**Refused.** A guard that compares a numeric table cell with a parameter is
+**E284**, since the set of emitted transitions cannot depend on a fitted value.
+Ordering operators (`<`, `<=`, `>`, `>=`) on symbolic levels, comparing a
+symbolic level with a number, indexing a non-table in a guard, or an ambiguous
+bare-literal comparison with no dimension context are **E431**; cross-dimension
+mismatches are **E398**. A guard that names a compartment, such as `where c != S`
+on a `c in compartments` binder, is **E217**. `not` is a syntax error (E001). A guard that
 removes every combination is warning **W200**.
 
 ### 9.4 Consecutive Pair Iterator
@@ -7908,6 +7958,7 @@ declaration :=
   | stratify_decl                     # stratify(by = ..., ...)
   | tables_block                      # tables { ... }
   | forcing_block                     # forcing { ... }
+  | noise_block                       # noise { ... }
   | let_binding                       # let NAME = EXPR  |  let NAME : TYPE = EXPR
   | transitions_block                 # transitions { ... }
   | ode_block                         # ode { ... }

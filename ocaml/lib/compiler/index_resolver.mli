@@ -1,9 +1,12 @@
-(** Nominal index checking over {!Domain_registry.t}.
+(** Nominal index checking, recursive [index_expr] typing, and static [where]
+    guard checking over {!Domain_registry.t}.
 
     Tracks every active binder with the nominal {!Domain_registry.Domain_id.t}
-    it ranges over (or compartment-iteration role) and checks indexed
-    references, `init` binders, and compile-time `where` guards before
-    substitution or guard pruning can hide cross-dimension mistakes.
+    it ranges over (or compartment-iteration role), resolves nested [level(D)]
+    table lookups in index slots, validates both classes of static [where]
+    comparisons (level equality and constant numeric table cells), and checks
+    forbidden consumers of symbolic levels ([E431]) before substitution or
+    guard pruning can hide mismatches.
 
     Bound variables take precedence over literal level names: a binder of the
     wrong dimension is always rejected with [E398], even when both dimensions
@@ -26,6 +29,13 @@ type binder_entry = {
 (** Active binder environment, innermost binding first. *)
 type binder_env = binder_entry list
 
+(** Signature of a compile-time [level(D)] table: its input axes and output
+    nominal dimension. *)
+type level_table_sig = {
+  lt_axes : Domain_registry.axis list;
+  lt_out_dim : Domain_registry.Domain_id.t;
+}
+
 (** Builds a {!binder_env} from a declaration's index binders. Binders naming
     undeclared dimensions are omitted (reported separately as [E263]). *)
 val env_of_bindings :
@@ -47,11 +57,24 @@ val lookup_binder : binder_env -> string -> binder_entry option
 (** Formats an indexed reference [base[...]] as written, for diagnostics. *)
 val format_ref : string -> Ast.index_item list -> string
 
+(** Formats an index expression ([a] or [f[a]] or [f[src = g[a]]]) as written. *)
+val format_index_expr : Ast.expr -> string
+
+(** Constructs a located [E431] diagnostic for an invalid consumer of a
+    [level(D)] table or symbolic level expression. *)
+val level_consumer_error :
+  loc:Diagnostics.loc ->
+  message:string ->
+  ?detail:string ->
+  ?hint:string ->
+  unit ->
+  Diagnostics.diagnostic
+
 (** Checks an indexed reference [base[items]] against its expected nominal
-    [axes] under [env]. Returns every [E398] mismatch found. Named indices are
-    matched by [axis.label]; positional indices follow [axes] order. Style and
-    label errors ([E326], [E332], [E333]) are left to the order validator. *)
+    [axes] under [env], recursively checking any nested [level(D)] lookups in
+    index slots. Returns every [E398] / [E431] diagnostic found. *)
 val check_reference :
+  ?level_table:(string -> level_table_sig option) ->
   Domain_registry.t ->
   binder_env ->
   loc:Diagnostics.loc ->
@@ -70,10 +93,10 @@ val check_init_bindings :
   bindings:Ast.index_binding list ->
   Diagnostics.diagnostic list
 
-(** Checks nominal dimension consistency inside a `where` guard before pruning
-    runs: mismatched binder-to-binder comparisons, binder-to-foreign-level
-    comparisons, and table-cell index lookups. *)
+(** Checks nominal dimension consistency and comparison validity inside a
+    static `where` guard before pruning runs. *)
 val check_guard :
+  ?level_table:(string -> level_table_sig option) ->
   Domain_registry.t ->
   binder_env ->
   loc:Diagnostics.loc ->

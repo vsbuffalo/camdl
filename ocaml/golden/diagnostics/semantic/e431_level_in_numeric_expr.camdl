@@ -1,0 +1,18 @@
+# invariant: a level(D) table lookup cannot be used as a numeric operand in a rate or expression
+# spec: §6.1
+# expect: E431 Error
+time_unit = 'days
+dimensions {
+  cohort  = [k00, k01]
+  contact = [child, adult]
+}
+compartments { S, I }
+stratify(by = cohort)
+tables {
+  mixing[cohort] : level(contact) = [child, adult]
+}
+transitions {
+  inf[a in cohort] : S[a] --> I[a] @ mixing[a] * S[a]
+}
+init { S[a in cohort] = 100  I[a in cohort] = 1 }
+simulate { from = 0 'days  to = 5 'days }

@@ -568,14 +568,15 @@
     let recovered_axes =
       List.map (fun (d, _) -> { ta_label = d; ta_dim = d; ta_explicit_label = false }) dims
     in
-    { tname  = List.hd names;
-      taxes  = recovered_axes;
-      tkind  = Option.value ~default:PReal kind_opt;
-      tunit  = unit_opt;
-      tcell  = TCellOne;
-      tvalue = v;
-      tloc   = Parser_errors.ast_loc_of ~sp:axes_sp ~ep:axes_ep;
-      tspan  = Parser_errors.ast_loc_of ~sp ~ep }
+    { tname      = List.hd names;
+      taxes      = recovered_axes;
+      tkind      = Option.value ~default:PReal kind_opt;
+      tlevel_dim = None;
+      tunit      = unit_opt;
+      tcell      = TCellOne;
+      tvalue     = v;
+      tloc       = Parser_errors.ast_loc_of ~sp:axes_sp ~ep:axes_ep;
+      tspan      = Parser_errors.ast_loc_of ~sp ~ep }
 %}
 
 (* ── Literals & identifiers ────────────────────────────────────────────── *)
@@ -935,12 +936,28 @@ table_decl_sep:
 table_decl:
   (* Canonical form with axes: NAME[AXIS, ...] : KIND [UNIT]? ([] | [N])? = VALUE *)
   | name = IDENT LBRACKET axes = separated_nonempty_list(COMMA, table_axis) RBRACKET COLON kind = param_kind u = table_unit_opt cell = table_cell_opt EQ v = expr
-      { { tname = name; taxes = axes; tkind = kind; tunit = u; tcell = cell; tvalue = v;
+      { { tname = name; taxes = axes; tkind = kind; tlevel_dim = None; tunit = u; tcell = cell; tvalue = v;
+          tloc = Parser_errors.ast_loc_of ~sp:$startpos(axes) ~ep:$endpos(axes);
+          tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
+  (* Level table with axes: NAME[AXIS, ...] : level(DIM) [UNIT]? ([] | [N])? = VALUE (contextual `level`) *)
+  | name = IDENT LBRACKET axes = separated_nonempty_list(COMMA, table_axis) RBRACKET COLON kw = IDENT LPAREN out_dim = IDENT RPAREN u = table_unit_opt cell = table_cell_opt EQ v = expr
+      { if kw <> "level" then
+          Parser_errors.push_error ~sp:$startpos(kw) ~ep:$endpos(kw) ~code:"E128"
+            ~msg:(Printf.sprintf "unknown table kind '%s(...)' — expected `level(<dimension>)` or a numeric kind" kw);
+        { tname = name; taxes = axes; tkind = PReal; tlevel_dim = Some out_dim; tunit = u; tcell = cell; tvalue = v;
           tloc = Parser_errors.ast_loc_of ~sp:$startpos(axes) ~ep:$endpos(axes);
           tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
   (* Canonical form with no axes (unindexed list): NAME : KIND [UNIT]? ([] | [N])? = VALUE *)
   | name = IDENT COLON kind = param_kind u = table_unit_opt cell = table_cell_opt EQ v = expr
-      { { tname = name; taxes = []; tkind = kind; tunit = u; tcell = cell; tvalue = v;
+      { { tname = name; taxes = []; tkind = kind; tlevel_dim = None; tunit = u; tcell = cell; tvalue = v;
+          tloc = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos(name);
+          tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
+  (* 0-axis level(DIM): parsed so expander reports crisp E430 *)
+  | name = IDENT COLON kw = IDENT LPAREN out_dim = IDENT RPAREN u = table_unit_opt cell = table_cell_opt EQ v = expr
+      { if kw <> "level" then
+          Parser_errors.push_error ~sp:$startpos(kw) ~ep:$endpos(kw) ~code:"E128"
+            ~msg:(Printf.sprintf "unknown table kind '%s(...)' — expected `level(<dimension>)` or a numeric kind" kw);
+        { tname = name; taxes = []; tkind = PReal; tlevel_dim = Some out_dim; tunit = u; tcell = cell; tvalue = v;
           tloc = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos(name);
           tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
   (* Bracketed axes with missing `: KIND` — e.g. `pop[patch] = ...` *)
@@ -949,9 +966,9 @@ table_decl:
             if a.ta_explicit_label then a.ta_label ^ ": " ^ a.ta_dim else a.ta_dim) axes) ^ "]" in
         Parser_errors.push_error_hint ~sp:$startpos ~ep:$endpos ~code:"E128"
           ~msg:(Printf.sprintf "table '%s' is missing its cell kind after `:`" name)
-          ~hint:(Printf.sprintf "write `%s%s : positive = …` (or `real`, `count`, `probability`, `rate 'per_day`, `duration 'days`, `instant`) — see `camdl docs language-changes`"
+          ~hint:(Printf.sprintf "write `%s%s : positive = …` (or `real`, `count`, `probability`, `rate 'per_day`, `duration 'days`, `instant`, `level(DIM)`) — see `camdl docs language-changes`"
                    name axes_str);
-        { tname = name; taxes = axes; tkind = PReal; tunit = None; tcell = TCellOne; tvalue = v;
+        { tname = name; taxes = axes; tkind = PReal; tlevel_dim = None; tunit = None; tcell = TCellOne; tvalue = v;
           tloc = Parser_errors.ast_loc_of ~sp:$startpos(axes) ~ep:$endpos(axes);
           tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
   (* Old forms: refused with E128 naming the exact replacement. *)
@@ -971,7 +988,7 @@ table_decl:
       { (* Untyped 0-axis table (`x = read(...)` or `x = 5`): still flows to
            expander E222 / migration check so existing scalar-seam error fires
            or emits E128 for non-read scalars. *)
-        { tname = name; taxes = []; tkind = PReal; tunit = None; tcell = TCellOne; tvalue = v;
+        { tname = name; taxes = []; tkind = PReal; tlevel_dim = None; tunit = None; tcell = TCellOne; tvalue = v;
           tloc = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos(name);
           tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
 
@@ -1254,11 +1271,27 @@ guard_expr:
   | g1 = guard_expr AND g2 = guard_expr { GAnd (g1, g2) }
   | g1 = guard_expr OR  g2 = guard_expr { GOr  (g1, g2) }
 
+guard_index_expr:
+  | id = IDENT
+      { EIdent (id, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
+  | base = IDENT LBRACKET args = separated_nonempty_list(COMMA, guard_index_arg) RBRACKET
+      { EIndex (base, args, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
+
+guard_index_arg:
+  | e = guard_index_expr
+      { IPosn e }
+  | lbl = axis_label EQ e = guard_index_expr
+      { INamed (lbl, e) }
+
 guard_atom:
-  | a = IDENT EQ2 b = IDENT { GEq  (a, b) }
-  | a = IDENT NEQ  b = IDENT { GNeq (a, b) }
-  | t = IDENT LBRACKET idx = separated_nonempty_list(COMMA, IDENT) RBRACKET op = relop v = guard_operand
-      { GTab (t, idx, op, v) }
+  | lhs = guard_index_expr op = relop rhs = guard_operand
+      { match lhs, op, rhs with
+        | EIdent (a, _), REq, GoExpr (EIdent (b, _)) -> GEq (a, b)
+        | EIdent (a, _), RNe, GoExpr (EIdent (b, _)) -> GNeq (a, b)
+        | EIndex (t, items, _), op, GoNum f
+          when List.for_all (function IPosn (EIdent _) -> true | _ -> false) items ->
+          GTab (t, List.map (function IPosn (EIdent (s, _)) -> s | _ -> "") items, op, GoNum f)
+        | _ -> GCmp (lhs, op, rhs) }
   | LPAREN g = guard_expr RPAREN { g }
 
 relop:
@@ -1270,9 +1303,11 @@ relop:
   | NEQ { RNe }
 
 guard_operand:
-  | i = INT   { GoNum (float_of_int i) }
-  | f = FLOAT { GoNum f }
-  | n = IDENT { GoName n }
+  | i = INT            { GoNum (float_of_int i) }
+  | f = FLOAT          { GoNum f }
+  | MINUS i = INT      { GoNum (-. float_of_int i) }
+  | MINUS f = FLOAT    { GoNum (-. f) }
+  | e = guard_index_expr { GoExpr e }
 
 (* ── Index bindings ─────────────────────────────────────────────────────── *)
 

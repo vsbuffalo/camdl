@@ -60,12 +60,15 @@ fn compile_ir(dir: &Path, name: &str, src: &str) -> PathBuf {
 }
 
 fn run_sim_raw(ir_path: &Path, backend: &str, dt: &str, extra_args: &[&str], traj: &Path) -> std::process::Output {
+    let store_dir = traj.parent().unwrap().join("store");
     let mut cmd = Command::new(camdl_bin());
     cmd.env_remove("CLICOLOR_FORCE")
         .env("CAMDL_SKIP_VERSION_CHECK", "1")
         .args([
             "simulate",
             ir_path.to_str().unwrap(),
+            "--store",
+            store_dir.to_str().unwrap(),
             "--backend",
             backend,
             "--dt",

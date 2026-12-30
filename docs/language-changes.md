@@ -13,6 +13,35 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## 2026-12-30 — Compile-time `level(D)` tables, nested typed index lookups, and generalized static `where` guards
+
+**What.**
+
+1. **`level(D)` classification tables.** `tables {}` now supports compile-time
+   symbolic level maps (`mixing[cohort] : level(contact) = [...]` or
+   `= read("map.csv")`; `level` is contextual and not globally reserved). Maps
+   require at least one input axis, accept no units, `[]` lists, `external()`,
+   `default =`, or computed cells, and enforce exact 1-row-per-tuple
+   completeness (**E430**). They are resolved at compile time and never emitted
+   to `Ir.model.tables`.
+2. **Nested typed index lookups and generalized `where` guards.** Index slots
+   and `where` guards across transitions, events, interventions, reactive
+   interventions, restricted sums, and observation flow projections now accept
+   recursive `level(D)` lookups and named axes (`mu[death_band[a]]`,
+   `province_of[district_of[v]]`, `env[mixing[a]]`, `campaigns[group_of[a]]`,
+   `where mixing[a] == g`, `where distance[src = p, dst = q] < 50`).
+3. **Consumer boundaries (`E431`).** Symbolic levels are never coerced to
+   numbers: using a `level(D)` table or lookup in numeric expressions, `init`
+   values, forcing `table =`, noise `fractions =`, or directly as a schedule
+   (`at mixing`, `at [mixing[a]]`), or applying `<`/`<=`/`>`/`>=`, comparing a
+   level with a number, or writing an ambiguous untyped literal comparison in
+   `where` is refused with **E431**.
+
+No breaking changes to valid models (only ambiguous bare-literal-only `where`
+guards with no dimension binder are now refused with **E431**).
+
+---
+
 ## 2026-12-30 — Scheduled cohort advancement (`advance(D)`) in `events {}`
 
 **What.** Models can now write `promote : advance(D) <schedule>` inside

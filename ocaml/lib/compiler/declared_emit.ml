@@ -146,6 +146,16 @@ let rel_op : Ast.relop -> D.rel_op = function
   | RLt -> D.RLt | RLe -> D.RLe | RGt -> D.RGt | RGe -> D.RGe
   | REq -> D.REq | RNe -> D.RNe
 
+let rec render_guard_expr = function
+  | EIdent (s, _) -> s
+  | EIndex (base, items, _) ->
+    let fmt_item = function
+      | IPosn e | IStage e -> render_guard_expr e
+      | INamed (lbl, e) -> Printf.sprintf "%s = %s" lbl (render_guard_expr e)
+    in
+    Printf.sprintf "%s[%s]" base (String.concat ", " (List.map fmt_item items))
+  | _ -> "?"
+
 let rec guard : Ast.guard -> D.guard = function
   | GEq (a, b)  -> D.GEq (a, b)
   | GNeq (a, b) -> D.GNeq (a, b)
@@ -153,7 +163,24 @@ let rec guard : Ast.guard -> D.guard = function
     D.GTable { gt_table = t; gt_indices = idx; gt_op = rel_op op;
                gt_operand = (match operand with
                  | GoNum f  -> D.GoNum f
-                 | GoName n -> D.GoName n) }
+                 | GoName n -> D.GoName n
+                 | GoExpr e -> D.GoName (render_guard_expr e)) }
+  | GCmp (lhs, op, operand) ->
+    let gt_table, gt_indices =
+      match lhs with
+      | EIndex (t, items, _) ->
+        let fmt_item = function
+          | IPosn e | IStage e -> render_guard_expr e
+          | INamed (lbl, e) -> Printf.sprintf "%s = %s" lbl (render_guard_expr e)
+        in
+        (t, List.map fmt_item items)
+      | other -> (render_guard_expr other, [])
+    in
+    D.GTable { gt_table; gt_indices; gt_op = rel_op op;
+               gt_operand = (match operand with
+                 | GoNum f  -> D.GoNum f
+                 | GoName n -> D.GoName n
+                 | GoExpr e -> D.GoName (render_guard_expr e)) }
   | GAnd (a, b) -> D.GAnd (guard a, guard b)
   | GOr (a, b)  -> D.GOr (guard a, guard b)
 
