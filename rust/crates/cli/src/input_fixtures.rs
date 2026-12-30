@@ -572,8 +572,20 @@ pub(crate) fn profile_starts() -> Option<crate::fit::starts::ChainStarts> {
     Some("lhs".parse().expect("`lhs` is a starts rule"))
 }
 
+pub(crate) fn profile_starts_seed() -> Option<u64> {
+    Some(99)
+}
+
 pub(crate) fn profile_starts_chains() -> Option<crate::chain_selection::ChainSelection> {
     Some(crate::fit::starts::parse_starts_chains("0").expect("`0` is a chain selection"))
+}
+
+pub(crate) fn profile_starts_top() -> Option<usize> {
+    Some(1)
+}
+
+pub(crate) fn profile_starts_jitter() -> Option<crate::fit::starts::NonNegFinite> {
+    Some(crate::fit::starts::NonNegFinite::new(0.05).expect("0.05 is finite and non-negative"))
 }
 
 pub(crate) fn profile_other_cooling() -> Option<f64> {

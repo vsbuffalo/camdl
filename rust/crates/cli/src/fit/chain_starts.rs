@@ -108,6 +108,13 @@ pub enum InitSource {
         jittered: bool,
         path: PathBuf,
     },
+    /// Per-cell end point inherited from a stored profile invocation (`from_profile`).
+    ProfilePoint {
+        source_run_id: String,
+        source_start: u32,
+        origin: String,
+        jittered: bool,
+    },
     /// Row `row` (0-based) of an analyst-supplied start-points TSV.
     TableRow { row: usize, path: PathBuf },
     /// All chains at the point estimate a stored fit's `fit_state.toml`
@@ -128,6 +135,7 @@ impl InitSource {
             InitSource::PriorDraw{..}   => "prior_draw",
             InitSource::PosteriorRow{..}=> "posterior_row",
             InitSource::FitChain{..}    => "fit_chain",
+            InitSource::ProfilePoint{..}=> "profile_point",
             InitSource::TableRow{..}    => "table_row",
             InitSource::MlePoint{..}    => "mle_point",
             InitSource::ParamsPoint{..} => "params_point",
@@ -231,9 +239,9 @@ pub struct DrawnStarts {
 pub fn can_redraw(rule: &ChainStarts) -> bool {
     match rule {
         ChainStarts::Point(_) | ChainStarts::Spread(Spread::FromTable { .. }) => false,
-        ChainStarts::Spread(Spread::FromFit { jitter, .. }) => {
-            jitter.is_some_and(|j| !j.is_zero())
-        }
+        ChainStarts::Spread(
+            Spread::FromFit { jitter, .. } | Spread::FromProfile { jitter, .. },
+        ) => jitter.is_some_and(|j| !j.is_zero()),
         ChainStarts::Spread(Spread::Uniform)
         | ChainStarts::Spread(Spread::Lhs)
         | ChainStarts::Spread(Spread::UniformUnconstrained)
@@ -646,10 +654,11 @@ pub fn refuse_inert_allow_nonconverged(rule: &ChainStarts, run: &str) -> Result<
                     | ChainStarts::Spread(Spread::FromPosterior { .. })) {
         return Ok(());
     }
-    if matches!(rule, ChainStarts::Spread(Spread::FromFit { .. })) {
+    if matches!(rule, ChainStarts::Spread(Spread::FromFit { .. } | Spread::FromProfile { .. })) {
+        let tag = rule.tag();
         return Err(format!(
             "--allow-nonconverged-source lifts the convergence refusal on `from_mle` or \
-             `from_posterior`, and this {run} starts from `from_fit`, which performs \
+             `from_posterior`, and this {run} starts from `{tag}`, which performs \
              structural validation only (unconverged stage-1 scouts are accepted by \
              default), so the flag would change nothing. Drop the flag."
         ));
@@ -682,6 +691,14 @@ pub fn resolve_starts(
         ChainStarts::Point(Point::FromParams { path })
         | ChainStarts::Spread(Spread::FromTable { path }) => {
             return ResolvedStarts::from_file(rule.clone(), path.clone());
+        }
+        ChainStarts::Spread(Spread::FromProfile { .. }) => {
+            return Err(
+                "`from_profile` matches per-cell focal values of a stored `camdl profile` \
+                 invocation and applies to `camdl profile` only; for `camdl fit run`, use \
+                 `from_fit`"
+                    .to_string(),
+            );
         }
         ChainStarts::Spread(Spread::FromPosterior { source, .. })
         | ChainStarts::Spread(Spread::FromFit { source, .. })
@@ -863,7 +880,8 @@ fn is_drawn(cs: &ChainStart) -> bool {
         | InitSource::UnconstrainedDraw { .. }
         | InitSource::LhsCell { .. }
         | InitSource::PriorDraw { .. } => true,
-        InitSource::FitChain { jittered, .. } => jittered,
+        InitSource::FitChain { jittered, .. }
+        | InitSource::ProfilePoint { jittered, .. } => jittered,
         InitSource::WrittenStart
         | InitSource::PosteriorRow { .. }
         | InitSource::TableRow { .. }
@@ -1463,6 +1481,9 @@ fn draw_chain_starts_once(
             out.from_fit_info = Some(info);
             return Ok(out);
         }
+        ChainStarts::Spread(Spread::FromProfile { .. }) => {
+            return Err(InitError::Unresolved { rule: rule.spelled() });
+        }
         ChainStarts::Spread(Spread::FromTable { .. }) => {
             let source = source()?;
             draw_from_table(base_specs, &source.file, &source.text()?, n_chains)?
@@ -2030,7 +2051,7 @@ pub(crate) fn jitter_in_transform(
 
 /// Draw a standard normal variate from `rng` using Box–Muller on two uniform
 /// draws (clamping `u1` away from 0 so `ln(u1)` is always finite).
-fn std_normal_from_rng(rng: &mut StatefulRng) -> f64 {
+pub(crate) fn std_normal_from_rng(rng: &mut StatefulRng) -> f64 {
     let u1 = rng.uniform().max(f64::MIN_POSITIVE);
     let u2 = rng.uniform();
     (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
@@ -2464,7 +2485,10 @@ pub fn unused_start_boxes_and_scales(
         }
         ChainStarts::Point(Point::Declared | Point::FromMle { .. } | Point::FromParams { .. })
         | ChainStarts::Spread(
-            Spread::FromTable { .. } | Spread::FromPosterior { .. } | Spread::FromFit { .. },
+            Spread::FromTable { .. }
+            | Spread::FromPosterior { .. }
+            | Spread::FromFit { .. }
+            | Spread::FromProfile { .. },
         ) => {
             for (name, spec) in estimate {
                 if spec.starts.is_none() && spec.start_scale.is_none() {

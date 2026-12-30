@@ -849,7 +849,10 @@ deterministic per-cell maximum. When `--algorithm` and `--backend` are omitted,
 `camdl profile --fit` inherits both from the `--fit` config's `[method]`
 whenever it uses `if2` or an `nl-*` optimizer (and defaults to `if2` on
 `chain_binomial` otherwise); passing `--algorithm` or `--backend` overrides the
-fit's setting. The resulting curve shows how the MLE changes — revealing
+fit's setting. Under IF2, omitting `--particles`, `--iterations`, `--cooling`,
+or `--cooling-target-iters` also inherits the `--fit` config's `[method]`
+values, with CLI flags overriding and the startup banner reporting each
+setting's source. The resulting curve shows how the MLE changes — revealing
 identifiability, confidence intervals, and parameter correlations.
 
 > **Not `fit run --sweep`.** `camdl fit run --sweep` sweeps a `[fixed]`
@@ -1211,6 +1214,20 @@ Each leaf's `[diagnostics]` block carries the per-start record behind the row:
 iteration applied to every parameter's step, so 1 is uncooled) and
 `loglik_trace` (the per-iteration perturbed log-likelihood). The table does not
 compute an R̂ across starts.
+
+To inspect every individual point (`cell × seed × start`) — including each
+point's stage-1 `origin` lineage, `final_loglik`, parameter estimates, and
+`completed` status — pass `--points-out FILE` to `camdl profile`, or read the
+same table from a stored profile afterwards via
+`camdl cat --manifest profile.json points` (or `camdl cat @LABEL points`). To
+refine a profile in multiple stages (for example, fanning the best
+distinct-origin endpoints of stage 1 out to stage 2 with transformed-scale
+jitter), pass
+`--starts from_profile=@stage1 --starts-top K --starts-jitter SIGMA --starts-distinct-origins`
+(or point `from_profile` at stage 1's output manifest path); every target focal
+cell must match a cell in the source profile, exact copies (`0..k-1`) are never
+silently clipped outside bounds, and each point's stage-1 `origin` is carried
+unchanged across stages.
 
 ---
 

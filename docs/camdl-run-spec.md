@@ -4231,6 +4231,8 @@ camdl path --manifest build/fit.json --kind fit_run --all
 camdl path --manifest build/sweep.json traj --each    # one row per result
 camdl cat  --manifest build/fit.json draws
 camdl cat  --manifest build/sweep.json traj --each
+camdl cat  --manifest build/profile.json points       # every (cell × seed × start) point
+camdl cat  --manifest build/profile.json table        # best-per-cell profile table
 ```
 
 A lookup is among the candidate results its source names:
@@ -9764,32 +9766,48 @@ part of the leaf's identity, and the full objective leaves the key unchanged.
                             lin(min,max,n) | log10(min,max,n). Every value must lie
                             in the parameter's bounds (the model's, narrowed by
                             --fit [estimate]); the swept name is recorded `focal`
---particles N               IF2 particles per cell: required for if2, refused for nl-*
+--particles N               IF2 particles per cell: inherits [method] particles from
+                            an IF2 --fit config when omitted; required when neither
+                            sets it; refused for nl-*
 --fixed NAME=VALUE          pin a parameter (repeatable); with --fit, a name the
                             config lists in [estimate] is refused (move it to
                             [fixed] in a copy of the config)
 --fixed-file TOML           bulk form of the above (repeatable, later files win;
                             a fit artifact's [estimate] names are exempt)
---iterations N              IF2 iterations per grid point (default 50; refused for nl-*)
+--iterations N              IF2 iterations per grid point (inherits [method]
+                            iterations from an IF2 --fit config, else 50; refused
+                            for nl-*)
 --n-starts N                independent starts per grid point (default 3)
 --starts SPEC               where each cell's starts are drawn: the rule grammar
-                            `fit run --starts` takes. Without it, the --fit
-                            config's [method] starts; without either, the
-                            default fit run takes: `from_prior` if every
-                            parameter a cell estimates has a prior to draw
-                            from, `uniform_unconstrained` otherwise. The run
-                            says which. A source binds the cell's estimated set,
-                            so a swept parameter needs no column in it
+                            `fit run --starts` takes, plus `from_profile=@LABEL`
+                            (or a profile output manifest path) to fan out each
+                            cell from the top-k finite endpoints of a prior profile
+                            at the same focal value. Without it, the --fit config's
+                            [method] starts; without either, the default fit run
+                            takes: `from_prior` if every parameter a cell estimates
+                            has a prior to draw from, `uniform_unconstrained`
+                            otherwise. The run says which. A source binds the cell's
+                            estimated set, so a swept parameter needs no column in it
+--starts-seed SEED          dedicated seed for start generation and jitter
+                            (overrides [method] starts_seed; defaults to --seed)
 --starts-chains IDS         restrict a from_posterior rule to these chains of
                             its source, as on fit run (keyed; any other rule,
                             the default included, is refused)
+--starts-top K              with from_profile or from_fit: keep top K finite source
+                            endpoints per cell (or per fit)
+--starts-jitter SIGMA       with from_profile or from_fit: transformed-scale
+                            Gaussian jitter SD for offspring starts beyond top K
+--starts-distinct-origins   with from_profile or from_fit: keep the best finite
+                            endpoint per distinct stage-1 origin before applying top
 --allow-nonconverged-source start from a from_mle / from_posterior source whose
                             verdict is not converged; without it the source is
                             refused, as on fit run
---cooling F                 IF2 cooling fraction (default 0.95), reached at
+--cooling F                 IF2 cooling fraction (inherits [method] cooling from an
+                            IF2 --fit config, else 0.95), reached at
                             --cooling-target-iters as in a fit's `cooling`
                             (refused for nl-*)
---cooling-target-iters N    iteration the fraction is reached at (default 50;
+--cooling-target-iters N    iteration the fraction is reached at (inherits [method]
+                            cooling_target_iters from an IF2 --fit config, else 50;
                             refused for nl-*)
 --rw-sd SPEC                NAME=SD,... or `auto`: every parameter that is not
                             swept, pinned (--fixed, --fixed-file, [fixed]) or a
@@ -9828,6 +9846,11 @@ method's sampler, else btpe)
                             (§2.8): swept values, best loglik over seeds and
                             starts, the estimates there, loglik_spread_starts,
                             starts_n_completed, n_starts, the best run_id
+--points-out FILE           also write every individual point (every cell × seed ×
+                            start) in --format: swept values, seed, start, origin,
+                            final_loglik, estimated parameters, completed, run_id.
+                            Also available via `camdl cat --manifest FILE points`
+                            or `camdl cat @LABEL points`
 --format tsv|json           the table's format (default tsv)
 --label TEXT
 --manifest PATH             write the output manifest once the command succeeds

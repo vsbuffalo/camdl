@@ -1054,16 +1054,41 @@ pub fn cmd_cat(a: &crate::args::CatArgs) {
     }
     // A label named alone: the table its invocation renders, for a
     // `pfilter --sweep-file` design, a profile or a `simulate`.
-    if let (Some(label), None, None, true) = (lookup.label(), name, &selection, lookup.narrow.kind.is_none() && lookup.narrow.run.is_none()) {
-        let root = lookup.store.root().to_path_buf();
-        let text = label.to_string();
-        let table = stored_design_table(&root, &text)
-            .or_else(|| crate::profile_store::invocation_table(&root, &text))
-            .or_else(|| stored_sim_table(&root, &text));
-        if let Some(table) = table {
-            let table = table.unwrap_or_else(|e| out.fail(format!("error: {e}")));
-            let _ = out.data().write_all(&table);
-            return;
+    // A profile label or manifest with `table` or `points` renders the
+    // best-per-cell summary table or the all-points table.
+    if selection.is_none() && lookup.narrow.kind.is_none() && lookup.narrow.run.is_none() {
+        let profile_kind = match name.map(String::as_str) {
+            Some("points") => Some(crate::profile_store::ProfileTableKind::Points),
+            Some("table") => Some(crate::profile_store::ProfileTableKind::Summary),
+            _ => None,
+        };
+        if let Some(kind) = profile_kind {
+            let table = match &lookup.target {
+                Target::Handle(h @ store::Handle::Label { .. }) => {
+                    crate::profile_store::invocation_table_kind(lookup.store.root(), &h.to_string(), kind)
+                }
+                Target::Manifest { path, manifest } => {
+                    crate::profile_store::manifest_table_kind(&lookup.store, manifest, path, kind)
+                }
+                Target::Handle(_) => None,
+            };
+            if let Some(table) = table {
+                let table = table.unwrap_or_else(|e| out.fail(format!("error: {e}")));
+                let _ = out.data().write_all(&table);
+                return;
+            }
+        }
+        if let (Some(label), None) = (lookup.label(), name) {
+            let root = lookup.store.root().to_path_buf();
+            let text = label.to_string();
+            let table = stored_design_table(&root, &text)
+                .or_else(|| crate::profile_store::invocation_table_kind(&root, &text, crate::profile_store::ProfileTableKind::Summary))
+                .or_else(|| stored_sim_table(&root, &text));
+            if let Some(table) = table {
+                let table = table.unwrap_or_else(|e| out.fail(format!("error: {e}")));
+                let _ = out.data().write_all(&table);
+                return;
+            }
         }
     }
     let file = match name {

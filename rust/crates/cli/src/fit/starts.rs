@@ -147,7 +147,7 @@ pub fn parse_starts_jitter(s: &str) -> Result<NonNegFinite, String> {
 }
 
 /// Apply `--starts-top`, `--starts-jitter`, and `--starts-distinct-origins` to
-/// the starts rule in force; only `from_fit` accepts them.
+/// the starts rule in force; only `from_fit` and `from_profile` accept them.
 pub fn apply_from_fit_options(
     rule: Option<ChainStarts>,
     top: Option<usize>,
@@ -164,8 +164,8 @@ pub fn apply_from_fit_options(
     if distinct_origins { flags.push("--starts-distinct-origins"); }
     let flags_str = flags.join(", ");
     let rule = rule.ok_or_else(|| format!(
-        "{flags_str} qualifies a `from_fit` rule, and this {run} names no starts rule; \
-         add `--starts from_fit=@handle`"
+        "{flags_str} qualifies a `from_fit` or `from_profile` rule, and this {run} names no \
+         starts rule; add `--starts from_fit=@handle` or `--starts from_profile=@handle`"
     ))?;
     rule.with_from_fit_options(top, jitter, distinct_origins)
         .map(Some)
@@ -246,6 +246,17 @@ pub enum Spread {
         jitter: Option<NonNegFinite>,
         distinct_origins: bool,
     },
+    /// Top-k per-cell end points of a stored `camdl profile` invocation (label
+    /// or output manifest), matched by focal parameter values and fanned out
+    /// across starts `0..n_starts`: starts `0..k` are bit-exact copies, starts
+    /// `k..n_starts` are jittered on each parameter's canonical unconstrained
+    /// scale. Applies to `camdl profile` only.
+    FromProfile {
+        source: Handle,
+        top: Option<usize>,
+        jitter: Option<NonNegFinite>,
+        distinct_origins: bool,
+    },
     /// One row per chain from an analyst-supplied TSV of start points:
     /// chain `i` starts at row `i` (0-based, no shuffle and no redraw).
     /// The file must have at least as many rows as chains and one column
@@ -287,6 +298,7 @@ pub const BARE_RULES: &str = "uniform_unconstrained, lhs, uniform, from_prior, s
 pub const SOURCED_RULES: &str =
     "{ from_posterior = \"@handle\" } (optionally with `chains = [..]`), \
      { from_fit = \"@handle\" } (optionally with `top`, `jitter`, `distinct_origins`), \
+     { from_profile = \"@handle\" } (optionally with `top`, `jitter`, `distinct_origins`), \
      { from_table = \"starts.tsv\" }, { from_mle = \"@handle\" }, \
      { from_params = \"params.toml\" }";
 
@@ -323,9 +335,9 @@ impl ChainStarts {
                 | Spread::FromPrior
                 | Spread::FromPosterior { .. },
             ) => true,
-            ChainStarts::Spread(Spread::FromFit { jitter, .. }) => {
-                jitter.is_some_and(|j| !j.is_zero())
-            }
+            ChainStarts::Spread(
+                Spread::FromFit { jitter, .. } | Spread::FromProfile { jitter, .. },
+            ) => jitter.is_some_and(|j| !j.is_zero()),
             ChainStarts::Point(_) | ChainStarts::Spread(Spread::FromTable { .. }) => false,
         }
     }
@@ -341,6 +353,7 @@ impl ChainStarts {
             ChainStarts::Spread(Spread::FromPrior) => "from_prior",
             ChainStarts::Spread(Spread::FromPosterior { .. }) => "from_posterior",
             ChainStarts::Spread(Spread::FromFit { .. }) => "from_fit",
+            ChainStarts::Spread(Spread::FromProfile { .. }) => "from_profile",
             ChainStarts::Spread(Spread::FromTable { .. }) => "from_table",
             ChainStarts::Point(Point::Declared) => "single",
             ChainStarts::Point(Point::FromMle { .. }) => "from_mle",
@@ -369,7 +382,11 @@ impl ChainStarts {
         if let Some(chains) = self.chains() {
             return serde_json::json!({ self.tag(): { "chains": kept_ids(chains) } });
         }
-        if let ChainStarts::Spread(Spread::FromFit { top, jitter, distinct_origins, .. }) = self {
+        if let ChainStarts::Spread(
+            Spread::FromFit { top, jitter, distinct_origins, .. }
+            | Spread::FromProfile { top, jitter, distinct_origins, .. },
+        ) = self
+        {
             let jitter = jitter.filter(|j| !j.is_zero());
             if top.is_none() && jitter.is_none() && !*distinct_origins {
                 return serde_json::Value::String(self.tag().to_string());
@@ -392,8 +409,8 @@ impl ChainStarts {
         }
     }
 
-    /// Apply `from_fit` fan-out qualifiers (`top`, `jitter`, `distinct_origins`).
-    /// Only `from_fit` accepts these options; any other rule is refused.
+    /// Apply fan-out qualifiers (`top`, `jitter`, `distinct_origins`).
+    /// Only `from_fit` and `from_profile` accept these options; any other rule is refused.
     pub fn with_from_fit_options(
         self,
         top: Option<usize>,
@@ -415,9 +432,21 @@ impl ChainStarts {
                 jitter: jitter.or(cur_jitter),
                 distinct_origins: cur_distinct || distinct_origins,
             })),
+            ChainStarts::Spread(Spread::FromProfile {
+                source,
+                top: cur_top,
+                jitter: cur_jitter,
+                distinct_origins: cur_distinct,
+            }) => Ok(ChainStarts::Spread(Spread::FromProfile {
+                source,
+                top: top.or(cur_top),
+                jitter: jitter.or(cur_jitter),
+                distinct_origins: cur_distinct || distinct_origins,
+            })),
             other => Err(format!(
-                "rule is `{}`; `top`, `jitter`, and `distinct_origins` apply only to `from_fit`. \
-                 Write `starts = {{ from_fit = \"@handle\", ... }}` or `--starts from_fit=@handle`",
+                "rule is `{}`; `top`, `jitter`, and `distinct_origins` apply only to `from_fit` \
+                 or `from_profile`. Write `starts = {{ from_fit = \"@handle\", ... }}` or \
+                 `--starts from_fit=@handle` (or `from_profile=@handle` on `camdl profile`)",
                 other.tag()
             )),
         }
@@ -460,6 +489,7 @@ impl ChainStarts {
         match self {
             ChainStarts::Spread(Spread::FromPosterior { source, .. })
             | ChainStarts::Spread(Spread::FromFit { source, .. })
+            | ChainStarts::Spread(Spread::FromProfile { source, .. })
             | ChainStarts::Point(Point::FromMle { source }) => Some(source.0.clone()),
             ChainStarts::Spread(Spread::FromTable { path })
             | ChainStarts::Point(Point::FromParams { path }) => {
@@ -472,8 +502,12 @@ impl ChainStarts {
     /// The rule as a reader of `fit.toml` would write it: the tag, then the
     /// source when there is one (`from_mle @mle`).
     pub fn spelled(&self) -> String {
-        if let ChainStarts::Spread(Spread::FromFit { source, top, jitter, distinct_origins }) = self {
-            let mut s = format!("from_fit {}", source.0);
+        if let ChainStarts::Spread(
+            Spread::FromFit { source, top, jitter, distinct_origins }
+            | Spread::FromProfile { source, top, jitter, distinct_origins },
+        ) = self
+        {
+            let mut s = format!("{} {}", self.tag(), source.0);
             if let Some(t) = top {
                 s.push_str(&format!(" top {t}"));
             }
@@ -537,6 +571,15 @@ impl ChainStarts {
             "from_fit" | "from-fit" => {
                 let src = sourced("a stored optimizer/IF2 fit handle")?;
                 Ok(ChainStarts::Spread(Spread::FromFit {
+                    source: Handle(src),
+                    top: None,
+                    jitter: None,
+                    distinct_origins: false,
+                }))
+            }
+            "from_profile" | "from-profile" => {
+                let src = sourced("a stored profile label (@label) or output manifest path")?;
+                Ok(ChainStarts::Spread(Spread::FromProfile {
                     source: Handle(src),
                     top: None,
                     jitter: None,
@@ -728,14 +771,17 @@ impl Serialize for ChainStarts {
     /// hand-written equivalent: a bare string, or a one-key map.
     fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
         match self {
-            ChainStarts::Spread(Spread::FromFit { source, top, jitter, distinct_origins }) => {
+            ChainStarts::Spread(
+                Spread::FromFit { source, top, jitter, distinct_origins }
+                | Spread::FromProfile { source, top, jitter, distinct_origins },
+            ) => {
                 use serde::ser::SerializeMap;
                 let n = 1
                     + usize::from(top.is_some())
                     + usize::from(jitter.is_some())
                     + usize::from(*distinct_origins);
                 let mut m = ser.serialize_map(Some(n))?;
-                m.serialize_entry("from_fit", &source.0)?;
+                m.serialize_entry(self.tag(), &source.0)?;
                 if let Some(t) = top {
                     m.serialize_entry("top", t)?;
                 }
@@ -992,6 +1038,12 @@ mod tests {
                 jitter: None,
                 distinct_origins: false,
             }),
+            ChainStarts::Spread(Spread::FromProfile {
+                source: Handle("@a".into()),
+                top: None,
+                jitter: None,
+                distinct_origins: false,
+            }),
             ChainStarts::Spread(Spread::FromTable { path: "s.tsv".into() }),
             ChainStarts::Point(Point::Declared),
             ChainStarts::Point(Point::FromMle { source: Handle("@a".into()) }),
@@ -1056,5 +1108,23 @@ mod tests {
             let err = parse(toml).expect_err(toml);
             assert!(err.contains(want), "{toml}: {err}");
         }
+
+        let prof = parse("starts = { from_profile = \"@stage1\", top = 10, jitter = 0.05, distinct_origins = true }").unwrap();
+        assert_eq!(
+            prof,
+            ChainStarts::Spread(Spread::FromProfile {
+                source: Handle("@stage1".into()),
+                top: Some(10),
+                jitter: Some(NonNegFinite::new(0.05).unwrap()),
+                distinct_origins: true,
+            })
+        );
+        assert_eq!(prof.spelled(), "from_profile @stage1 top 10 jitter 0.05 distinct_origins");
+        assert_eq!(
+            prof.identity_value(),
+            serde_json::json!({"from_profile": {"top": 10, "jitter": 0.05, "distinct_origins": true}})
+        );
+        let back_prof = toml::to_string(&Doc { starts: prof.clone() }).unwrap();
+        assert_eq!(parse(&back_prof).unwrap(), prof, "{back_prof}");
     }
 }

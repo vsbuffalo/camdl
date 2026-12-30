@@ -876,6 +876,11 @@ fn start_origin(source: &super::chain_starts::InitSource) -> String {
             let kind = if *jittered { "jittered from" } else { "exact copy of" };
             format!("{kind} chain {source_chain} (origin {origin}) of {}", path.display())
         }
+        InitSource::ProfilePoint { source_run_id, source_start, origin, jittered } => {
+            let kind = if *jittered { "jittered from" } else { "exact copy of" };
+            let short = &source_run_id[..12.min(source_run_id.len())];
+            format!("{kind} profile point {short} (start {source_start}, origin {origin})")
+        }
         other => format!("drawn by `{}`", other.tag()),
     }
 }

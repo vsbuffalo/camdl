@@ -75,11 +75,14 @@ stored by run id (run spec §2.10). A later step finds a file through it:
 after checking that the store holds the bytes the manifest records, and
 `camdl cat --manifest build/fit.json draws` prints them. Over a sweep,
 `camdl path --manifest build/sweep.json traj --each` prints one row per cell:
-its run id, its attributes and the path. The lookup rules are run spec §4.5. A
-step that reads a stored fit run or prediction takes the manifest in place of
-its handle: `camdl predict --from-manifest build/fit.json` predicts from the one
-fit run the manifest lists, `camdl score --from-manifest build/pred.json` scores
-every prediction the manifest lists (one or many, such as a rolling-origin
+its run id, its attributes and the path. For a profile manifest (or label),
+`camdl cat --manifest build/profile.json points` prints every
+`(cell × seed × start)` point with its stage-1 `origin`, and `table` prints the
+best-per-cell summary. The lookup rules are run spec §4.5. A step that reads a
+stored fit run or prediction takes the manifest in place of its handle:
+`camdl predict --from-manifest build/fit.json` predicts from the one fit run the
+manifest lists, `camdl score --from-manifest build/pred.json` scores every
+prediction the manifest lists (one or many, such as a rolling-origin
 `predict --origins` manifest), after the same check, and `simulate`, `profile`
 and `pfilter` take it in place of `--fit` (run spec §2.10).
 

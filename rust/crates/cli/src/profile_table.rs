@@ -18,6 +18,8 @@ pub struct StartOutcome {
     pub loglik: f64,
     /// The estimated parameters at this start's optimum, in table order.
     pub estimates: Vec<f64>,
+    /// Whether the start completed with a finite log-likelihood.
+    pub completed: bool,
     /// The point's run id.
     pub run_id: String,
 }
@@ -144,8 +146,91 @@ impl ProfileTable {
     }
 }
 
-/// One start's `mle.toml`, as stored: `final_loglik` and the `[mle]` value
-/// of each name in `estimated`.
+/// One row of the all-points table: one `(cell × seed × start)` point.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointRow {
+    pub focal: Vec<f64>,
+    pub seed: u64,
+    pub start: u32,
+    pub origin: String,
+    pub loglik: f64,
+    pub estimates: Vec<f64>,
+    pub completed: bool,
+    pub run_id: String,
+}
+
+/// Every stored point of a profile invocation, in invocation order.
+#[derive(Debug, Clone)]
+pub struct ProfilePointsTable {
+    pub focal_names: Vec<String>,
+    pub estimated: Vec<String>,
+    pub objective: crate::fit::config_v2::LikelihoodObjective,
+    pub loglik_type: &'static str,
+    pub rows: Vec<PointRow>,
+}
+
+impl ProfilePointsTable {
+    /// One header line, one row per `(cell × seed × start)` point:
+    /// `<focal...>\tseed\tstart\torigin\tfinal_loglik\t<estimated...>\tcompleted\trun_id`.
+    pub fn to_tsv(&self) -> String {
+        let mut header: Vec<&str> = self.focal_names.iter().map(String::as_str).collect();
+        header.extend(["seed", "start", "origin", "final_loglik"]);
+        header.extend(self.estimated.iter().map(String::as_str));
+        header.extend(["completed", "run_id"]);
+        let mut out = header.join("\t");
+        out.push('\n');
+        for row in &self.rows {
+            let mut fields: Vec<String> = row.focal.iter().map(|v| format!("{v}")).collect();
+            fields.push(row.seed.to_string());
+            fields.push(row.start.to_string());
+            fields.push(row.origin.clone());
+            fields.push(format!("{}", row.loglik));
+            for v in &row.estimates {
+                fields.push(format!("{v}"));
+            }
+            fields.push(row.completed.to_string());
+            fields.push(row.run_id.clone());
+            out.push_str(&fields.join("\t"));
+            out.push('\n');
+        }
+        out
+    }
+
+    /// The same points as a JSON document; a non-finite `final_loglik` is `null`.
+    pub fn to_json(&self) -> serde_json::Value {
+        let points: Vec<serde_json::Value> = self.rows.iter().map(|row| {
+            let focal: serde_json::Map<String, serde_json::Value> = self.focal_names.iter()
+                .zip(&row.focal)
+                .map(|(n, v)| (n.clone(), serde_json::json!(v)))
+                .collect();
+            let estimates: serde_json::Map<String, serde_json::Value> = self.estimated.iter()
+                .zip(&row.estimates)
+                .map(|(n, v)| (n.clone(), serde_json::json!(if v.is_finite() { Some(*v) } else { None })))
+                .collect();
+            serde_json::json!({
+                "focal": focal,
+                "seed": row.seed,
+                "start": row.start,
+                "origin": row.origin,
+                "final_loglik": if row.loglik.is_finite() { Some(row.loglik) } else { None },
+                "estimates": estimates,
+                "completed": row.completed,
+                "run_id": row.run_id,
+            })
+        }).collect();
+        serde_json::json!({
+            "focal": self.focal_names,
+            "estimated": self.estimated,
+            "likelihood_objective": self.objective,
+            "loglik_type": self.loglik_type,
+            "points": points,
+        })
+    }
+}
+
+/// One start's `mle.toml`, as stored: `final_loglik`, `[diagnostics] completed`
+/// (defaulting to `final_loglik.is_finite()`), and the `[mle]` value of each
+/// name in `estimated`.
 pub fn read_start(bytes: &[u8], estimated: &[String], run_id: String) -> Result<StartOutcome, String> {
     let what = crate::profile_store::MLE_FILE;
     let text = std::str::from_utf8(bytes).map_err(|e| format!("{what}: {e}"))?;
@@ -160,7 +245,33 @@ pub fn read_start(bytes: &[u8], estimated: &[String], run_id: String) -> Result<
         .map(|n| mle.get(n).and_then(num)
             .ok_or_else(|| format!("{what} [mle] has no value for {n}")))
         .collect::<Result<Vec<f64>, String>>()?;
-    Ok(StartOutcome { loglik, estimates, run_id })
+    let completed = table
+        .get("diagnostics")
+        .and_then(|d| d.as_table())
+        .and_then(|d| d.get("completed"))
+        .and_then(|c| c.as_bool())
+        .unwrap_or_else(|| loglik.is_finite());
+    Ok(StartOutcome { loglik, estimates, completed, run_id })
+}
+
+/// Read `final_loglik` and the entire `[mle]` map from a stored point's
+/// `mle.toml` (used by `from_profile` so a source point can supply any subset
+/// of the target's estimated parameters).
+pub fn read_start_map(bytes: &[u8]) -> Result<(f64, std::collections::HashMap<String, f64>), String> {
+    let what = crate::profile_store::MLE_FILE;
+    let text = std::str::from_utf8(bytes).map_err(|e| format!("{what}: {e}"))?;
+    let table: toml::Table = text.parse().map_err(|e| format!("cannot parse {what}: {e}"))?;
+    let num = |v: &toml::Value| v.as_float().or_else(|| v.as_integer().map(|i| i as f64));
+    let loglik = table.get("final_loglik").and_then(num)
+        .ok_or_else(|| format!("{what} has no numeric final_loglik"))?;
+    let mle = table.get("mle").and_then(|m| m.as_table())
+        .ok_or_else(|| format!("{what} has no [mle] table"))?;
+    let mut map = std::collections::HashMap::with_capacity(mle.len());
+    for (k, v) in mle {
+        let val = num(v).ok_or_else(|| format!("{what} [mle] has non-numeric value for {k}"))?;
+        map.insert(k.clone(), val);
+    }
+    Ok((loglik, map))
 }
 
 #[cfg(test)]
@@ -168,7 +279,7 @@ mod tests {
     use super::*;
 
     fn start(loglik: f64, beta: f64, id: &str) -> Option<StartOutcome> {
-        Some(StartOutcome { loglik, estimates: vec![beta], run_id: id.into() })
+        Some(StartOutcome { loglik, estimates: vec![beta], completed: loglik.is_finite(), run_id: id.into() })
     }
 
     fn table(rows: Vec<CellRow>) -> ProfileTable {
@@ -217,8 +328,51 @@ mod tests {
     fn read_start_takes_an_integral_value_written_bare() {
         let bytes = b"final_loglik = -11\n\n[focal]\nR0 = 25\n\n[mle]\nbeta = 1\n";
         let s = read_start(bytes, &["beta".into()], "id".into()).unwrap();
-        assert_eq!((s.loglik, s.estimates), (-11.0, vec![1.0]));
+        assert_eq!((s.loglik, s.estimates, s.completed), (-11.0, vec![1.0], true));
         assert!(read_start(bytes, &["gamma".into()], "id".into())
             .unwrap_err().contains("no value for gamma"));
+    }
+
+    #[test]
+    fn points_table_renders_every_point_including_origin_and_completion() {
+        let pt = ProfilePointsTable {
+            focal_names: vec!["gamma".into()],
+            estimated: vec!["beta".into()],
+            objective: crate::fit::config_v2::LikelihoodObjective::Full,
+            loglik_type: "if2",
+            rows: vec![
+                PointRow {
+                    focal: vec![0.12],
+                    seed: 7,
+                    start: 0,
+                    origin: "3".into(),
+                    loglik: -29.5,
+                    estimates: vec![0.33],
+                    completed: true,
+                    run_id: "aa".into(),
+                },
+                PointRow {
+                    focal: vec![0.12],
+                    seed: 7,
+                    start: 1,
+                    origin: "3".into(),
+                    loglik: f64::NEG_INFINITY,
+                    estimates: vec![0.9],
+                    completed: false,
+                    run_id: "bb".into(),
+                },
+            ],
+        };
+        assert_eq!(
+            pt.to_tsv(),
+            "gamma\tseed\tstart\torigin\tfinal_loglik\tbeta\tcompleted\trun_id\n\
+             0.12\t7\t0\t3\t-29.5\t0.33\ttrue\taa\n\
+             0.12\t7\t1\t3\t-inf\t0.9\tfalse\tbb\n"
+        );
+        let j = pt.to_json();
+        assert_eq!(j["points"][0]["origin"], "3");
+        assert_eq!(j["points"][0]["completed"], true);
+        assert!(j["points"][1]["final_loglik"].is_null());
+        assert_eq!(j["points"][1]["completed"], false);
     }
 }

@@ -3948,6 +3948,8 @@ impl ChainStarts {
         };
         match self {
             ChainStarts::Spread(Spread::FromPosterior { source, .. })
+            | ChainStarts::Spread(Spread::FromFit { source, .. })
+            | ChainStarts::Spread(Spread::FromProfile { source, .. })
             | ChainStarts::Point(Point::FromMle { source }) => anchor(&mut source.0),
             ChainStarts::Point(Point::FromParams { path })
             | ChainStarts::Spread(Spread::FromTable { path }) => {

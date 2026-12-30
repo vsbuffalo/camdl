@@ -559,8 +559,8 @@ pub(crate) fn point_seed(seed: u64, focal: &BTreeMap<String, Finite>, start: &BT
 }
 
 /// The model file's stem, the focal values as a label
-/// (`beta=0.3000__gamma=0.1000`), the method's name, the seed the user typed
-/// and the start's index in the invocation.
+/// (`beta=0.3000__gamma=0.1000`), the method's name, the seed the user typed,
+/// the start's index in the invocation, and its stage-1 origin lineage.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ProfilePointAttributes {
     pub model: String,
@@ -568,6 +568,80 @@ pub(crate) struct ProfilePointAttributes {
     pub method: String,
     pub seed: u64,
     pub start: u32,
+    /// Plain zero-based integer stage-1 origin id (`"0"`, `"1"`, …), carried
+    /// unchanged through chained `from_profile` stages. `None` only on records
+    /// written before origin tracking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// Full hex run id of the immediate parent `profile_point` when started
+    /// via `from_profile`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_run_id: Option<String>,
+    /// Start-independence ancestry (`independent`, `point_shared`,
+    /// `unknown_external`), carried across chained `from_profile` stages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_ancestry: Option<crate::fit::starts::StartAncestry>,
+}
+
+/// Resolve a stored profile point's stage-1 `(origin, start_ancestry)` from its
+/// invocation/manifest attributes, falling back cleanly to `provenance.json`
+/// and `attributes.start` for older profiles stored before origin tracking.
+pub(crate) fn point_origin_and_ancestry(
+    stored: &store::Stored<ProfilePoint>,
+    attr: &ProfilePointAttributes,
+) -> (String, crate::fit::starts::StartAncestry) {
+    use crate::fit::starts::StartAncestry;
+    if let (Some(origin), Some(ancestry)) = (&attr.origin, attr.start_ancestry) {
+        let origin = if ancestry == StartAncestry::PointShared {
+            "0".to_string()
+        } else {
+            origin.clone()
+        };
+        return (origin, ancestry);
+    }
+    let prov: Option<serde_json::Value> = crate::camdl_store::read_stored(stored, PROVENANCE_FILE)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    let inferred_ancestry = attr.start_ancestry.unwrap_or_else(|| {
+        if let Some(anc) = prov
+            .as_ref()
+            .and_then(|v| v.get("start_origin"))
+            .and_then(|v| v.get("ancestry"))
+            .and_then(|v| v.as_str())
+        {
+            match anc {
+                "point_shared" => return StartAncestry::PointShared,
+                "unknown_external" => return StartAncestry::UnknownExternal,
+                _ => return StartAncestry::Independent,
+            }
+        }
+        let init_prov = prov
+            .as_ref()
+            .and_then(|v| v.get("provenance"))
+            .and_then(|v| v.get("init_provenance"));
+        if init_prov.and_then(|v| v.get("rule_kind")).and_then(|v| v.as_str()) == Some("point") {
+            return StartAncestry::PointShared;
+        }
+        if init_prov.and_then(|v| v.get("rule")).and_then(|v| v.as_str()) == Some("from_table") {
+            return StartAncestry::UnknownExternal;
+        }
+        StartAncestry::Independent
+    });
+    if inferred_ancestry == StartAncestry::PointShared {
+        return ("0".to_string(), StartAncestry::PointShared);
+    }
+    let origin = attr
+        .origin
+        .clone()
+        .or_else(|| {
+            prov.as_ref()
+                .and_then(|v| v.get("start_origin"))
+                .and_then(|v| v.get("origin"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| attr.start.to_string());
+    (origin, inferred_ancestry)
 }
 
 /// The focal values as a label: each `name=value` to four decimals, sorted
@@ -665,6 +739,65 @@ impl Rendering for ProfileTableRendering {
             }
         }
     }
+}
+
+/// All individual profile points (`cell × seed × start`), rendered from an
+/// invocation's or manifest's points in listed order.
+pub(crate) struct ProfilePointsRendering;
+
+#[allow(clippy::result_large_err)]
+impl Rendering for ProfilePointsRendering {
+    type Of = ProfilePoint;
+    type Options = ProfileTableOptions;
+    fn render(members: &[store::Member<ProfilePoint>], options: &ProfileTableOptions, out: &mut dyn Write) -> store::Result<()> {
+        let parse = |why: String| store::Error::Parse { what: "a stored profile point".into(), why };
+        let mut focal_names: Vec<String> = Vec::new();
+        let mut rows: Vec<crate::profile_table::PointRow> = Vec::with_capacity(members.len());
+        for (stored, attr) in members {
+            let focal = &stored.identity().focal;
+            if focal_names.is_empty() {
+                focal_names = focal.keys().cloned().collect();
+            }
+            let bytes = crate::camdl_store::read_stored(stored, MLE_FILE).map_err(parse)?;
+            let outcome = crate::profile_table::read_start(&bytes, &options.estimated, stored.id().key().to_hex()).map_err(parse)?;
+            let (origin, _) = point_origin_and_ancestry(stored, attr);
+            rows.push(crate::profile_table::PointRow {
+                focal: focal.values().map(|v| v.get()).collect(),
+                seed: attr.seed,
+                start: attr.start,
+                origin,
+                loglik: outcome.loglik,
+                estimates: outcome.estimates,
+                completed: outcome.completed,
+                run_id: outcome.run_id,
+            });
+        }
+        let table = crate::profile_table::ProfilePointsTable {
+            focal_names,
+            estimated: options.estimated.clone(),
+            objective: options.objective,
+            loglik_type: options.loglik_type,
+            rows,
+        };
+        let io = |e: std::io::Error| store::Error::Io { op: "write", path: "the profile points table".into(), source: e };
+        match options.format {
+            crate::args::ProfileTableFormat::Tsv => out.write_all(table.to_tsv().as_bytes()).map_err(io),
+            crate::args::ProfileTableFormat::Json => {
+                let mut s = serde_json::to_string_pretty(&table.to_json()).map_err(|e| parse(e.to_string()))?;
+                s.push('\n');
+                out.write_all(s.as_bytes()).map_err(io)
+            }
+        }
+    }
+}
+
+/// Which profile table `camdl cat` renders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProfileTableKind {
+    /// Best start per grid cell (`ProfileTableRendering`).
+    Summary,
+    /// Every `(cell × seed × start)` point (`ProfilePointsRendering`).
+    Points,
 }
 
 // ── Reading stored profiles ──────────────────────────────────────────────────
@@ -768,9 +901,14 @@ pub(crate) fn discover_invocations(store: &store::Store) -> Vec<ProfileInvocatio
     rows
 }
 
-/// The profile table of the invocation a label names, when that invocation
-/// asked for profile points: `None` for any other handle or invocation.
-pub(crate) fn invocation_table(root: &std::path::Path, target: &str) -> Option<Result<Vec<u8>, String>> {
+/// The profile table (summary or all-points) of the invocation a label names,
+/// when that invocation asked for profile points: `None` for any other handle
+/// or invocation.
+pub(crate) fn invocation_table_kind(
+    root: &std::path::Path,
+    target: &str,
+    kind: ProfileTableKind,
+) -> Option<Result<Vec<u8>, String>> {
     let handle: store::Handle = target.parse().ok()?;
     if !matches!(handle, store::Handle::Label { .. }) {
         return None;
@@ -788,11 +926,190 @@ pub(crate) fn invocation_table(root: &std::path::Path, target: &str) -> Option<R
         Err(e) => return Some(Err(e)),
     };
     let mut table = Vec::new();
-    Some(invocation.render_to::<ProfileTableRendering>(&store, &options, &mut table).map(|()| table).map_err(|e| e.to_string()))
+    let res = match kind {
+        ProfileTableKind::Summary => invocation.render_to::<ProfileTableRendering>(&store, &options, &mut table),
+        ProfileTableKind::Points => invocation.render_to::<ProfilePointsRendering>(&store, &options, &mut table),
+    };
+    Some(res.map(|()| table).map_err(|e| e.to_string()))
+}
+
+/// Load and verify every `profile_point` listed in `manifest` against `store`
+/// (checking completion, kind, and SHA-256 / byte size of `mle.toml`). Returns
+/// `Ok(None)` when the manifest lists no `profile_point` entries.
+pub(crate) fn manifest_profile_members(
+    store: &store::Store,
+    manifest: &crate::output_manifest::OutputManifest,
+    path: &std::path::Path,
+) -> Result<Option<Vec<store::Member<ProfilePoint>>>, String> {
+    let point_entries: Vec<&crate::output_manifest::ManifestEntry> =
+        manifest.results.iter().filter(|e| e.kind == ProfilePoint::KIND).collect();
+    if point_entries.is_empty() {
+        return Ok(None);
+    }
+    let shown = path.display();
+    let mut members = Vec::with_capacity(point_entries.len());
+    for entry in point_entries {
+        let located = store.locate(entry.run_id).map_err(|e| {
+            format!(
+                "{shown} lists the profile_point {}, which the run store {} does not hold completed: {e}",
+                entry.run_id.short12(),
+                store.root().display()
+            )
+        })?;
+        if located.kind() != ProfilePoint::KIND {
+            return Err(format!(
+                "{shown} lists {} as `profile_point`, and the store holds a `{}`",
+                entry.run_id.short12(),
+                located.kind()
+            ));
+        }
+        // Verify every result file the manifest promises for this point.
+        for (logical, promised) in &entry.files {
+            match located.result_files().get(promised.file.as_str()) {
+                None => {
+                    return Err(format!(
+                        "{shown} does not describe the stored file `{logical}` of profile_point {}: the store holds no `{}`",
+                        entry.run_id.short12(),
+                        promised.file
+                    ));
+                }
+                Some((sha, bytes)) if *sha != promised.sha256 || *bytes != promised.bytes => {
+                    return Err(format!(
+                        "{shown} does not describe the stored file `{logical}` of profile_point {}: \
+                         the store records sha256 {} and {bytes} bytes, and the manifest sha256 {} and {} bytes; \
+                         run the command that wrote the manifest again",
+                        entry.run_id.short12(),
+                        sha.to_hex(),
+                        promised.sha256.to_hex(),
+                        promised.bytes
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        let stored = store.stored_as::<ProfilePoint>(&located).map_err(|e| e.to_string())?;
+        let attr: ProfilePointAttributes = serde_json::from_value(entry.attributes.clone()).map_err(|e| {
+            format!("{shown}: malformed profile_point attributes for {}: {e}", entry.run_id.short12())
+        })?;
+        members.push((stored, attr));
+    }
+    Ok(Some(members))
+}
+
+/// The profile table (summary or all-points) of an output manifest that lists
+/// `profile_point` results; `None` when the manifest holds no `profile_point`.
+pub(crate) fn manifest_table_kind(
+    store: &store::Store,
+    manifest: &crate::output_manifest::OutputManifest,
+    path: &std::path::Path,
+    kind: ProfileTableKind,
+) -> Option<Result<Vec<u8>, String>> {
+    let members = match manifest_profile_members(store, manifest, path) {
+        Ok(Some(m)) => m,
+        Ok(None) => return None,
+        Err(e) => return Some(Err(e)),
+    };
+    let options = match table_options(store, members[0].0.identity(), crate::args::ProfileTableFormat::Tsv) {
+        Ok(o) => o,
+        Err(e) => return Some(Err(e)),
+    };
+    let mut table = Vec::new();
+    let res = match kind {
+        ProfileTableKind::Summary => ProfileTableRendering::render(&members, &options, &mut table),
+        ProfileTableKind::Points => ProfilePointsRendering::render(&members, &options, &mut table),
+    };
+    Some(res.map(|()| table).map_err(|e| e.to_string()))
+}
+
+/// Load every `profile_point` member of a source profile handle (`@LABEL`,
+/// `@LABEL~N`, or an output manifest file path) for `--starts from_profile=…`.
+pub(crate) fn load_source_profile(
+    store: &store::Store,
+    source: &str,
+) -> Result<Vec<store::Member<ProfilePoint>>, String> {
+    let trimmed = source.trim();
+    if trimmed.starts_with('@') {
+        let handle: store::Handle = trimmed.parse().map_err(|_| {
+            format!("from_profile = \"{trimmed}\": not a valid label (expected @LABEL or @LABEL~N)")
+        })?;
+        let inv = store.invocation(&handle).map_err(|e| {
+            format!("from_profile = \"{trimmed}\": {e}")
+        })?;
+        let listed = inv.members::<ProfilePoint>().map_err(|e| {
+            format!("from_profile = \"{trimmed}\": {e}")
+        })?;
+        if listed.is_empty() {
+            let mut kinds: Vec<String> = inv
+                .entries()
+                .into_iter()
+                .map(|(k, _, _)| k.to_string())
+                .filter(|k| !crate::result_files::is_content(k) && k != crate::fit_store::FitProblem::KIND)
+                .collect();
+            kinds.sort();
+            kinds.dedup();
+            let hint = if kinds.iter().any(|k| k == crate::fit_store::FitRun::KIND) {
+                "; use `from_fit` to start from a stored fit run"
+            } else {
+                ""
+            };
+            return Err(format!(
+                "from_profile = \"{trimmed}\" names an invocation with no `profile_point` results \
+                 (it holds {}){hint}",
+                if kinds.is_empty() { "no primary results".to_string() } else { kinds.join(", ") }
+            ));
+        }
+        let mut members = Vec::with_capacity(listed.len());
+        for (id, attr) in listed {
+            let stored = store
+                .get(&id)
+                .map_err(|e| format!("from_profile = \"{trimmed}\": {e}"))?
+                .ok_or_else(|| {
+                    format!(
+                        "from_profile = \"{trimmed}\": profile_point {} is not completed in the run store",
+                        id.key().short12()
+                    )
+                })?;
+            members.push((stored, attr));
+        }
+        return Ok(members);
+    }
+
+    let path = std::path::Path::new(trimmed);
+    if path.is_file() || trimmed.ends_with(".json") {
+        let manifest = crate::output_manifest::OutputManifest::read(path, "--starts from_profile")?;
+        return match manifest_profile_members(store, &manifest, path)? {
+            Some(members) => Ok(members),
+            None => {
+                let mut kinds: Vec<String> = manifest
+                    .results
+                    .iter()
+                    .map(|e| e.kind.clone())
+                    .filter(|k| !crate::result_files::is_content(k) && k != crate::fit_store::FitProblem::KIND)
+                    .collect();
+                kinds.sort();
+                kinds.dedup();
+                let hint = if kinds.iter().any(|k| k == crate::fit_store::FitRun::KIND) {
+                    "; use `from_fit` to start from a stored fit run"
+                } else {
+                    ""
+                };
+                Err(format!(
+                    "from_profile = \"{trimmed}\": manifest lists no `profile_point` results \
+                     (it holds {}){hint}",
+                    if kinds.is_empty() { "no primary results".to_string() } else { kinds.join(", ") }
+                ))
+            }
+        };
+    }
+
+    Err(format!(
+        "from_profile = \"{trimmed}\" must name a profile invocation label (@LABEL) or an output \
+         manifest JSON file written by `camdl profile --manifest`"
+    ))
 }
 
 /// `camdl show` of a profile point: where it is, its focal values, its
-/// method, its seed and start, and its log-likelihood and estimates.
+/// method, its seed, start and origin, and its log-likelihood and estimates.
 pub(crate) fn show_point(out: &crate::out::Out, point: &store::Stored<ProfilePoint>, rel_path: &str) {
     use crate::out::paint::{self as style, Style};
     let field = |name: &str, value: &dyn std::fmt::Display| {
@@ -804,6 +1121,17 @@ pub(crate) fn show_point(out: &crate::out::Out, point: &store::Stored<ProfilePoi
     field("kind", &ProfilePoint::KIND);
     field("method", &id.method.algorithm);
     field("seed", &id.seed.seed);
+    if let Ok(prov_bytes) = crate::camdl_store::read_stored(point, PROVENANCE_FILE) {
+        if let Ok(prov) = serde_json::from_slice::<serde_json::Value>(&prov_bytes) {
+            if let Some(origin) = prov
+                .get("start_origin")
+                .and_then(|v| v.get("origin"))
+                .and_then(|v| v.as_str())
+            {
+                field("origin", &origin);
+            }
+        }
+    }
     field("run_id", &style::stdout().paint(&point.id().key().to_hex(), Style::Dim));
     for (title, values) in [("focal", &id.focal), ("start", &id.start)] {
         out.report_line(format_args!("{}", style::stdout().paint(title, Style::Dim)));

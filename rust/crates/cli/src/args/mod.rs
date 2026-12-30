@@ -3053,13 +3053,16 @@ pub struct ProfileArgs {
     #[input(expands)]
     pub sweep_file: Option<PathBuf>,
 
-    /// Particles per IF2 cell. Required for `--algorithm if2`; refused for
+    /// Particles per IF2 cell. When omitted, inherits `[method] particles`
+    /// from an IF2 `--fit` config; required when neither sets it. Refused for
     /// an nl-* cell, which runs no particle filter.
     #[arg(long)]
     #[input(identity)]
     pub particles: Option<usize>,
 
-    /// IF2 iterations per grid point (default 50). Refused for an nl-* cell.
+    /// IF2 iterations per grid point. When omitted, inherits `[method]
+    /// iterations` from an IF2 `--fit` config, else defaults to 50. Refused
+    /// for an nl-* cell.
     #[arg(long)]
     #[input(identity)]
     pub iterations: Option<usize>,
@@ -3072,11 +3075,15 @@ pub struct ProfileArgs {
     pub n_starts: usize,
 
     /// Where each cell's chains begin — the same rule grammar
-    /// `camdl fit run --starts` takes. A rule name —
-    /// `uniform_unconstrained`, `lhs`, `uniform`, `from_prior`,
+    /// `camdl fit run --starts` takes, plus `from_profile=@LABEL` (or a
+    /// profile output manifest path) to start each grid cell from the end
+    /// points of an earlier profile invocation at the same focal value. A
+    /// rule name — `uniform_unconstrained`, `lhs`, `uniform`, `from_prior`,
     /// `single` — or a sourced rule with its source:
     /// `from_posterior=@base` (one posterior row per chain),
-    /// `from_table=starts.tsv` (row i for chain i from a TSV),
+    /// `from_fit=@scout` (top-k chain end points of a stored optimizer/IF2
+    /// fit), `from_profile=@stage1` (top-k per-cell end points of a stored
+    /// profile), `from_table=starts.tsv` (row i for chain i from a TSV),
     /// `from_mle=@mle` (every chain at that fit's estimate),
     /// `from_params=theta.toml`. The chains it draws span the
     /// non-focal estimated parameters' bounds, and a source binds those
@@ -3085,11 +3092,17 @@ pub struct ProfileArgs {
     /// `[method] starts`; without either, the default `fit run` takes:
     /// `from_prior` if every parameter a cell estimates has a prior,
     /// `uniform_unconstrained` otherwise. The run says which. Keyed into the
-    /// run's identity. How many chains:
-    /// `--n-starts`.
+    /// run's identity. How many chains: `--n-starts`.
     #[arg(long, value_name = "SPEC")]
     #[input(identity, vary = crate::input_fixtures::profile_starts)]
     pub starts: Option<crate::fit::starts::ChainStarts>,
+
+    /// Dedicated seed for stochastic start generation (spread rules,
+    /// `from_posterior` shuffling, and `from_fit` / `from_profile` jitter),
+    /// overriding `[method] starts_seed` in `--fit`. Defaults to `--seed`.
+    #[arg(long, value_name = "SEED")]
+    #[input(identity, vary = crate::input_fixtures::profile_starts_seed)]
+    pub starts_seed: Option<u64>,
 
     /// Restrict the `from_posterior` rule in force (`--starts`, or the `--fit`
     /// config's `[method] starts`) to these chains of its source,
@@ -3101,6 +3114,28 @@ pub struct ProfileArgs {
     #[input(identity, vary = crate::input_fixtures::profile_starts_chains)]
     pub starts_chains: Option<crate::chain_selection::ChainSelection>,
 
+    /// Keep the top `K` finite end points (per cell for `from_profile`, or
+    /// across chains for `from_fit`), overriding `top` in `[method] starts`.
+    /// Refused for any other rule.
+    #[arg(long, value_name = "K", value_parser = crate::fit::starts::parse_starts_top)]
+    #[input(identity, vary = crate::input_fixtures::profile_starts_top)]
+    pub starts_top: Option<usize>,
+
+    /// Standard deviation of Gaussian jitter on each parameter's transformed
+    /// scale for offspring starts beyond the top `K` under `from_profile` or
+    /// `from_fit`, overriding `jitter` in `[method] starts`. Refused for any
+    /// other rule.
+    #[arg(long, value_name = "SIGMA", value_parser = crate::fit::starts::parse_starts_jitter)]
+    #[input(identity, vary = crate::input_fixtures::profile_starts_jitter)]
+    pub starts_jitter: Option<crate::fit::starts::NonNegFinite>,
+
+    /// Keep only the best finite end point per distinct stage-1 `origin`
+    /// before applying `top` under `from_profile` or `from_fit`. Refused for
+    /// any other rule.
+    #[arg(long)]
+    #[input(identity)]
+    pub starts_distinct_origins: bool,
+
     /// Start from a `from_mle` / `from_posterior` source whose stored verdict
     /// (or, under `--starts-chains`, whose selected chains' R̂) is not
     /// converged, as on `fit run`. Without this the source is refused, since
@@ -3110,17 +3145,19 @@ pub struct ProfileArgs {
     #[input(execution, exercised_by = crate::input_fixtures::profile_allow_nonconverged_source)]
     pub allow_nonconverged_source: bool,
 
-    /// IF2 cooling fraction (default 0.95): the perturbation SD reaches this
-    /// fraction of its initial value at iteration `--cooling-target-iters`,
-    /// then keeps cooling (pomp's `cooling.fraction.50`, the same schedule
-    /// `fit run`'s `cooling` means). Refused for an nl-* cell.
+    /// IF2 cooling fraction: the perturbation SD reaches this fraction of its
+    /// initial value at iteration `--cooling-target-iters`, then keeps cooling
+    /// (pomp's `cooling.fraction.50`, the same schedule `fit run`'s `cooling`
+    /// means). When omitted, inherits `[method] cooling` from an IF2 `--fit`
+    /// config, else defaults to 0.95. Refused for an nl-* cell.
     #[arg(long)]
     #[input(identity, vary = crate::input_fixtures::profile_other_cooling)]
     pub cooling: Option<f64>,
 
-    /// The iteration at which `--cooling` is reached (default 50, pomp's
-    /// `cooling.fraction.50`; `fit run`'s `cooling_target_iters`). Refused
-    /// for an nl-* cell.
+    /// The iteration at which `--cooling` is reached (pomp's
+    /// `cooling.fraction.50`; `fit run`'s `cooling_target_iters`). When
+    /// omitted, inherits `[method] cooling_target_iters` from an IF2 `--fit`
+    /// config, else defaults to 50. Refused for an nl-* cell.
     #[arg(long, value_name = "N")]
     #[input(identity, vary = crate::input_fixtures::profile_other_cooling_target_iters)]
     pub cooling_target_iters: Option<usize>,
@@ -3148,6 +3185,16 @@ pub struct ProfileArgs {
     #[arg(short, long)]
     #[input(export)]
     pub output: Option<PathBuf>,
+
+    /// Also write every individual profile point (every cell × seed × start)
+    /// to PATH in `--format` (`tsv` or `json`): focal values, `seed`, `start`,
+    /// `origin`, `final_loglik`, estimated parameters, `completed`, and
+    /// `run_id`. Pure export; does not change run identity. The same table is
+    /// available afterwards via `camdl cat --manifest FILE points` (or
+    /// `camdl cat @LABEL points`).
+    #[arg(long = "points-out", value_name = "PATH")]
+    #[input(export)]
+    pub points_out: Option<PathBuf>,
 
     /// Format of the collected table: `tsv` (default) or `json`.
     #[arg(long, value_enum, default_value_t = ProfileTableFormat::Tsv)]
@@ -3693,6 +3740,10 @@ Examples:
 
   # Every cell's trajectory of a sweep, as one table with each cell's attributes
   camdl cat --manifest build/sweep.json traj --each
+
+  # Every point (cell × seed × start) or the best-per-cell summary of a profile
+  camdl cat --manifest build/profile.json points
+  camdl cat --manifest build/profile.json table
 "))]
 pub struct CatArgs {
     /// The result, as a run id or a prefix of one, `@LABEL`, `@LABEL~N` or

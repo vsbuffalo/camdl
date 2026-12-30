@@ -395,7 +395,10 @@ impl StartSource {
                 }
                 ChainStarts::Point(_)
                 | ChainStarts::Spread(
-                    Spread::FromTable { .. } | Spread::FromPosterior { .. } | Spread::FromFit { .. },
+                    Spread::FromTable { .. }
+                    | Spread::FromPosterior { .. }
+                    | Spread::FromFit { .. }
+                    | Spread::FromProfile { .. },
                 ) => false,
             };
             if draws_from_box {

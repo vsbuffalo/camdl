@@ -64,24 +64,33 @@ pub(crate) struct ResolvedProfileConfig {
     pub sweep: Vec<SweepSpec>,
     /// `--sweep-file`: explicit multi-parameter design TSV (mutually exclusive with `--sweep`).
     pub sweep_file: Option<std::path::PathBuf>,
-    /// `--particles` on an IF2 cell (required there); 0 on an nl-* cell,
-    /// which runs no particle filter.
+    /// `--particles` on an IF2 cell (or inherited from an IF2 `--fit`
+    /// `[method]`); 0 on an nl-* cell, which runs no particle filter.
     pub particles: usize,
-    /// `--iterations`, else the profile default.
+    /// `--iterations`, else an IF2 `--fit` `[method]`'s `iterations`, else the
+    /// profile default.
     pub iterations: usize,
-    /// `--cooling` reached at `--cooling-target-iters`, else the defaults: the
-    /// schedule a fit's `cooling` would mean.
+    /// `--cooling` reached at `--cooling-target-iters`, else an IF2 `--fit`
+    /// `[method]`'s, else the defaults: the schedule a fit's `cooling` would
+    /// mean.
     pub cooling: sim::inference::if2::CoolingSchedule,
+    /// Where each IF2 setting came from (`--flag`, `--fit [method]`, or
+    /// `default`), for the startup banner.
+    pub if2_sources: If2SettingSources,
     /// `--n-starts`: how many starts each cell runs.
     pub n_starts: usize,
     /// The starts rule in force, before its default is decided against the
     /// estimated set.
     pub starts: DeclaredStarts,
+    /// Dedicated seed for start generation (`--starts-seed`, else `--fit`
+    /// `[method] starts_seed`, else `--seed`).
+    pub starts_seed: u64,
     /// An nl-* cell's optimizer budget.
     pub nlopt: NloptBudget,
     /// `--rw-sd`: the estimated set and each IF2 step, or `auto`.
     pub rw_sd: Option<RwSd>,
-    /// `--seed`: draws the chain starts and the `[estimate]` start fall-back.
+    /// `--seed`: default cell seed (when `--seeds` is absent) and fallback for
+    /// `starts_seed`.
     pub seed: u64,
     /// `--seeds`, else the single `--seed`. One set of leaves each.
     pub seeds: Vec<u64>,
@@ -91,9 +100,38 @@ pub(crate) struct ResolvedProfileConfig {
     pub binomial: Option<sim::rng::BinomialAlgorithm>,
 }
 
+/// Where an IF2 per-cell setting came from, reported at startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingSource {
+    Cli(&'static str),
+    FitMethod,
+    Default,
+}
+
+impl SettingSource {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            SettingSource::Cli(flag) => flag,
+            SettingSource::FitMethod => "--fit [method]",
+            SettingSource::Default => "profile default",
+        }
+    }
+}
+
+/// Sources of the four IF2 per-cell settings (`particles`, `iterations`,
+/// `cooling`, `cooling_target_iters`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct If2SettingSources {
+    pub particles: SettingSource,
+    pub iterations: SettingSource,
+    pub cooling: SettingSource,
+    pub cooling_target_iters: SettingSource,
+}
+
 /// The starts rule as declared: `--starts`, else the fit's `[method]
-/// starts`, qualified by `--starts-chains`; `None` leaves the default to be
-/// decided against the estimated set.
+/// starts`, qualified by `--starts-chains` / `--starts-top` / `--starts-jitter`
+/// / `--starts-distinct-origins`; `None` leaves the default to be decided
+/// against the estimated set.
 pub(crate) struct DeclaredStarts {
     pub rule: Option<crate::fit::starts::ChainStarts>,
     /// Where it came from, for the startup line.
@@ -190,7 +228,11 @@ pub(crate) fn resolve(
         iterations,
         n_starts,
         starts,
+        starts_seed,
         starts_chains,
+        starts_top,
+        starts_jitter,
+        starts_distinct_origins,
         cooling,
         cooling_target_iters,
         rw_sd,
@@ -297,12 +339,54 @@ pub(crate) fn resolve(
     // dispatch, so a refused algorithm is not first shown a caveat.
     crate::fit::methods::emit_status_banner(out, method.algorithm, method.backend, None);
 
-    // The IF2-only flags are refused on an nl-* cell, and `--particles` is
-    // required on an IF2 one; past this point each cell reads only its own.
-    let particles = match algo {
-        ProfileAlgo::If2 => particles.unwrap_or_else(|| {
-            out.fail("error: --particles is required for an if2 profile");
-        }),
+    // The IF2-only flags are refused on an nl-* cell. On an IF2 cell, each of
+    // `particles`, `iterations`, `cooling`, and `cooling_target_iters` takes
+    // the CLI flag when given, else the `--fit` config's IF2 `[method]` value,
+    // else the profile default (`particles` has no default and is required).
+    let fit_if2 = match fit_method.map(|m| &m.algorithm) {
+        Some(crate::fit::config_v2::Algorithm::IF2 {
+            particles: fp,
+            iterations: fi,
+            cooling: fc,
+            cooling_target_iters: ft,
+            ..
+        }) => Some((*fp, *fi, *fc, *ft)),
+        _ => None,
+    };
+    let (particles, iterations_resolved, cooling_schedule, if2_sources) = match algo {
+        ProfileAlgo::If2 => {
+            let (p, p_src) = match (particles, fit_if2) {
+                (Some(v), _) => (v, SettingSource::Cli("--particles")),
+                (None, Some((fp, _, _, _))) => (fp, SettingSource::FitMethod),
+                (None, None) => out.fail("error: --particles is required for an if2 profile"),
+            };
+            let (it, it_src) = match (iterations, fit_if2) {
+                (Some(v), _) => (v, SettingSource::Cli("--iterations")),
+                (None, Some((_, fi, _, _))) => (fi, SettingSource::FitMethod),
+                (None, None) => (crate::profile::PROFILE_DEFAULT_ITERATIONS, SettingSource::Default),
+            };
+            let (c_val, c_src) = match (cooling, fit_if2) {
+                (Some(v), _) => (Some(v), SettingSource::Cli("--cooling")),
+                (None, Some((_, _, fc, _))) => (Some(fc), SettingSource::FitMethod),
+                (None, None) => (None, SettingSource::Default),
+            };
+            let (ct_val, ct_src) = match (cooling_target_iters, fit_if2) {
+                (Some(v), _) => (Some(v), SettingSource::Cli("--cooling-target-iters")),
+                (None, Some((_, _, _, ft))) => (Some(ft), SettingSource::FitMethod),
+                (None, None) => (None, SettingSource::Default),
+            };
+            (
+                p,
+                it,
+                crate::profile::profile_cooling_schedule(c_val, ct_val),
+                If2SettingSources {
+                    particles: p_src,
+                    iterations: it_src,
+                    cooling: c_src,
+                    cooling_target_iters: ct_src,
+                },
+            )
+        }
         ProfileAlgo::Nlopt(_) => {
             let given = crate::profile::If2Flags {
                 particles,
@@ -316,7 +400,17 @@ pub(crate) fn resolve(
             if let Err(e) = crate::profile::refuse_if2_flags_for_nlopt(&given, algo_name) {
                 out.fail(format!("error: {e}"));
             }
-            0
+            (
+                0,
+                crate::profile::PROFILE_DEFAULT_ITERATIONS,
+                crate::profile::profile_cooling_schedule(None, None),
+                If2SettingSources {
+                    particles: SettingSource::Default,
+                    iterations: SettingSource::Default,
+                    cooling: SettingSource::Default,
+                    cooling_target_iters: SettingSource::Default,
+                },
+            )
         }
     };
 
@@ -402,6 +496,17 @@ pub(crate) fn resolve(
         ),
         None => rule_in_force,
     };
+    let rule = crate::fit::starts::apply_from_fit_options(
+        rule,
+        starts_top,
+        starts_jitter,
+        starts_distinct_origins,
+        "profile",
+    )
+    .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+    let starts_seed = starts_seed
+        .or_else(|| fit_method.and_then(|m| m.starts_seed))
+        .unwrap_or(seed);
     // `--seeds` wins; the default is the single `--seed`.
     let seeds: Vec<u64> = match seeds {
         Some(spec) => spec.expand(),
@@ -427,10 +532,12 @@ pub(crate) fn resolve(
         sweep,
         sweep_file,
         particles,
-        iterations: iterations.unwrap_or(crate::profile::PROFILE_DEFAULT_ITERATIONS),
-        cooling: crate::profile::profile_cooling_schedule(cooling, cooling_target_iters),
+        iterations: iterations_resolved,
+        cooling: cooling_schedule,
+        if2_sources,
         n_starts,
         starts: DeclaredStarts { rule, from, allow_nonconverged_source },
+        starts_seed,
         nlopt: NloptBudget { tolerance, max_evals, from_fit },
         rw_sd,
         seed,

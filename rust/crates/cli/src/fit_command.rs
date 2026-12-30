@@ -1505,6 +1505,7 @@ pub fn cmd_fit_starts(a: &crate::args::FitStartsArgs, compile: crate::util::Comp
             ChainStarts::Spread(Spread::FromTable { .. }) => "table".to_string(),
             ChainStarts::Spread(Spread::FromPosterior { .. }) => "posterior".to_string(),
             ChainStarts::Spread(Spread::FromFit { .. }) => "from_fit".to_string(),
+            ChainStarts::Spread(Spread::FromProfile { .. }) => "from_profile".to_string(),
             ChainStarts::Spread(Spread::FromPrior) if has_sampleable_prior => {
                 let (lo, hi) = spec.bounds();
                 format!("prior (truncated to [{}, {}])", show_end(lo), show_end(hi))

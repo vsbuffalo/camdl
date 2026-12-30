@@ -302,7 +302,7 @@ pub fn cmd_profile(inv: crate::args::ProfileInvocation) {
     } = execution;
     let compile = crate::util::CompileSettings::resolve(no_licm, no_ir_cache);
     let (exports,) = exports.into_parts();
-    let ((), (), _inference_exports, output, format, _manifest, _link_root) = exports.into_parts();
+    let ((), (), _inference_exports, output, points_out, format, _manifest, _link_root) = exports.into_parts();
     let (request,) = request.into_parts();
     let ((), (), _inference_request, label, force, root) = request.into_parts();
     let request = crate::camdl_store::store_request_with_fit_file(label, force, root, file_store)
@@ -330,7 +330,7 @@ pub fn cmd_profile(inv: crate::args::ProfileInvocation) {
     run_profile(
         &out,
         config,
-        TableExport { output, format },
+        TableExport { output, points_out, format },
         crate::profile_config::CellExecution { parallel, time_format },
         StoreSide { request, given, execution: execution_record, bindings },
     );
@@ -345,9 +345,11 @@ struct StoreSide {
     bindings: crate::bindings::Bindings,
 }
 
-/// The profile table's export: `--output`, else stdout, in `--format`.
+/// The profile table's export: `--output`, else stdout, plus optional
+/// `--points-out`, in `--format`.
 struct TableExport {
     output: Option<std::path::PathBuf>,
+    points_out: Option<std::path::PathBuf>,
     format: crate::args::ProfileTableFormat,
 }
 
@@ -426,8 +428,10 @@ fn run_profile(
         particles: n_particles,
         iterations: n_iterations,
         cooling: cooling_schedule,
+        if2_sources,
         n_starts,
         starts: crate::profile_config::DeclaredStarts { rule: declared_starts, from: starts_from, allow_nonconverged_source },
+        starts_seed,
         nlopt: crate::profile_config::NloptBudget { tolerance: nl_tolerance, max_evals: nl_max_evals, from_fit: nl_from_fit },
         rw_sd,
         seed: seed_base,
@@ -1416,14 +1420,38 @@ fn run_profile(
         _ => out.say(format_args!("profile: starts: {}", starts_resolution.describe())),
     }
 
-    // Per-start initial values of the non-focal estimated parameters, drawn
-    // once and reused at every grid cell, so start `k` begins from the same
-    // values in every cell and the starts can be compared cell to cell.
-    // Every rule draws through the one seam the fit runners use
-    // (`chain_starts::draw_chain_starts`), with a sourced rule's handle
-    // resolved once. A source that did not converge is refused, as on
-    // `fit run`, unless `--allow-nonconverged-source`: starting a profile
-    // from an unconverged fit launders its multi-modality into every cell.
+    let finite = |what: &str, x: f64| store::Finite::new(x).unwrap_or_else(|e| out.fail(format!("error: {what}: {e}")));
+
+    // Build grid cells up front so `from_profile` can match each target cell's
+    // focal values against the source profile invocation.
+    let grid_points: Vec<Vec<(usize, f64)>> = match sweep_file_rows {
+        Some(rows) => rows,
+        None => {
+            let mut pts: Vec<Vec<(usize, f64)>> = vec![vec![]];
+            for fg in &focal_grids {
+                let mut expanded = Vec::new();
+                for existing in &pts {
+                    for &val in &fg.values {
+                        let mut point = existing.clone();
+                        point.push((fg.param_idx, val));
+                        expanded.push(point);
+                    }
+                }
+                pts = expanded;
+            }
+            pts
+        }
+    };
+    let cell_focal: Vec<std::collections::BTreeMap<String, store::Finite>> = grid_points.iter()
+        .map(|gp| focal_grids.iter().zip(gp.iter())
+            .map(|(fg, &(_, v))| (fg.name.clone(), finite(&format!("the grid value of `{}`", fg.name), v)))
+            .collect())
+        .collect();
+
+    // Per-start initial values of the non-focal estimated parameters.
+    // Most rules draw once and reuse across all grid cells so start `k` begins
+    // from the same values in every cell. `from_profile` draws per cell from
+    // the matching focal value of a stored profile invocation.
     if allow_nonconverged_source {
         if let Err(e) = crate::fit::chain_starts::refuse_inert_allow_nonconverged(
             &init_method, "profile",
@@ -1431,45 +1459,108 @@ fn run_profile(
             out.fail(format!("error: {e}"));
         }
     }
-    // A stored fit a sourced rule names is read in the run store this
-    // profile is stored in.
-    let fit_store = crate::camdl_store::open_existing(&crate::fit_store::reader_root());
-    let resolved_starts = crate::fit::chain_starts::resolve_starts(
-        &init_method, allow_nonconverged_source, fit_store.as_ref())
-        .unwrap_or_else(|e| {
-            out.fail(format!("error: profile --starts {}: {}", init_method, e));
-        });
-    let drawn_starts = {
-        let priors: Vec<(String, sim::inference::pmmh::Prior)> = if2_params
-            .iter()
-            .map(|s| (s.name.clone(), crate::fit::runner::resolve_prior(&s.name, &fit_estimate, &resolved.model).0))
-            .collect();
-        let draw_specs = crate::fit::runner::build_start_draw_specs(
+    if starts_seed != seed_base {
+        out.say(format_args!("profile: starts_seed = {starts_seed}"));
+    }
+    let (per_cell_starts, per_cell_params, profile_lineage_deps): (
+        Arc<ProfileStarts>,
+        Arc<PerCellParams>,
+        Vec<store::Dep<crate::profile_store::ProfilePoint>>,
+    ) = if let crate::fit::starts::ChainStarts::Spread(
+        crate::fit::starts::Spread::FromProfile {
+            source,
+            top,
+            jitter,
+            distinct_origins,
+        },
+    ) = &init_method
+    {
+        let drawn = draw_from_profile_cells(
+            &store,
+            &source.0,
+            &cell_focal,
             layout.estimated(),
-            &fit_estimate,
-            &resolved.model,
-            &resolved_starts.rule,
+            &init_method,
+            *top,
+            jitter.map(|j| j.value()).unwrap_or(0.0),
+            *distinct_origins,
+            n_starts,
+            starts_seed,
         )
-            .unwrap_or_else(|e| out.fail(format!("error: {e}")));
-        let ctx = crate::fit::chain_starts::StartContext {
-            layout: &layout,
-            draw_specs: &draw_specs,
-            priors: &priors,
-            // Swept parameters are unbound here; `check_params` runs per grid
-            // point on the instantiated `ChainVector`.
-            check_model: None,
-        };
-        crate::fit::chain_starts::draw_chain_starts(&ctx, &resolved_starts, n_starts, seed_base)
+        .unwrap_or_else(|e| out.fail(format!("error: profile --starts {}: {e}", init_method)));
+        for note in &drawn.notes {
+            out.say(format_args!("profile: {note}"));
+        }
+        let params: Vec<Vec<Vec<sim::inference::if2::EstimatedParam>>> = drawn
+            .cells
+            .iter()
+            .map(|c| {
+                c.drawn
+                    .to_estimated_params(&layout)
+                    .unwrap_or_else(|e| out.fail(format!("error: {e}")))
+            })
+            .collect();
+        (
+            Arc::new(ProfileStarts::PerCell(drawn.cells)),
+            Arc::new(PerCellParams::PerCell(params)),
+            drawn.used_deps,
+        )
+    } else {
+        // A stored fit a sourced rule names is read in the run store this
+        // profile is stored in.
+        let fit_store = crate::camdl_store::open_existing(&crate::fit_store::reader_root());
+        let resolved_starts = crate::fit::chain_starts::resolve_starts(
+            &init_method, allow_nonconverged_source, fit_store.as_ref())
             .unwrap_or_else(|e| {
                 out.fail(format!("error: profile --starts {}: {}", init_method, e));
-            })
-    };
-    let per_start_params: Arc<Vec<Vec<sim::inference::if2::EstimatedParam>>> = Arc::new(
-        drawn_starts
+            });
+        // A start drawn from a stored run is keyed by its values; the run is
+        // recorded as lineage.
+        if let Some(src) = &resolved_starts.source {
+            if let crate::fit_store::StartInput::Run { source } = &src.input {
+                info.lineage(source);
+            }
+        }
+        let drawn_starts = {
+            let priors: Vec<(String, sim::inference::pmmh::Prior)> = if2_params
+                .iter()
+                .map(|s| (s.name.clone(), crate::fit::runner::resolve_prior(&s.name, &fit_estimate, &resolved.model).0))
+                .collect();
+            let draw_specs = crate::fit::runner::build_start_draw_specs(
+                layout.estimated(),
+                &fit_estimate,
+                &resolved.model,
+                &resolved_starts.rule,
+            )
+                .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+            let ctx = crate::fit::chain_starts::StartContext {
+                layout: &layout,
+                draw_specs: &draw_specs,
+                priors: &priors,
+                // Swept parameters are unbound here; `check_params` runs per grid
+                // point on the instantiated `ChainVector`.
+                check_model: None,
+            };
+            crate::fit::chain_starts::draw_chain_starts(&ctx, &resolved_starts, n_starts, starts_seed)
+                .unwrap_or_else(|e| {
+                    out.fail(format!("error: profile --starts {}: {}", init_method, e));
+                })
+        };
+        for note in crate::fit::chain_starts::from_fit_selection_notes(&drawn_starts) {
+            out.say(format_args!("profile: {note}"));
+        }
+        let params: Vec<Vec<sim::inference::if2::EstimatedParam>> = drawn_starts
             .to_estimated_params(&layout)
-            .unwrap_or_else(|e| out.fail(format!("error: {e}"))),
-    );
-    let drawn_starts = Arc::new(drawn_starts);
+            .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+        (
+            Arc::new(ProfileStarts::Shared(drawn_starts)),
+            Arc::new(PerCellParams::Shared(params)),
+            Vec::new(),
+        )
+    };
+    for dep in &profile_lineage_deps {
+        info.lineage(dep);
+    }
 
     let process = Arc::new(ChainBinomialProcess::new(compiled.clone()));
     // The multi-stream observation model, built from the loaded `ObsStream`s.
@@ -1506,27 +1597,6 @@ fn run_profile(
             }))
     };
 
-    // Build grid cells: explicit rows from `--sweep-file`, else Cartesian
-    // product of all `--sweep` focal grids.
-    let grid_points: Vec<Vec<(usize, f64)>> = match sweep_file_rows {
-        Some(rows) => rows,
-        None => {
-            let mut pts: Vec<Vec<(usize, f64)>> = vec![vec![]];
-            for fg in &focal_grids {
-                let mut expanded = Vec::new();
-                for existing in &pts {
-                    for &val in &fg.values {
-                        let mut point = existing.clone();
-                        point.push((fg.param_idx, val));
-                        expanded.push(point);
-                    }
-                }
-                pts = expanded;
-            }
-            pts
-        }
-    };
-
     // One entry per parameter the cells estimate, in the resolver's order
     // (declaration order). Each entry's bounds are those of the transform the cells' IF2 or
     // optimizer moves the parameter under.
@@ -1559,9 +1629,12 @@ fn run_profile(
             prov.role = "estimated".to_string();
         }
     }
-    // Per-start init provenance, straight from the drawn starts.
-    let init_provenance: Option<crate::run_meta::InitProvenance> =
-        Some(crate::run_meta::InitProvenance::from_chain_starts(&drawn_starts));
+    // Per-start init provenance for shared-start rules (`PerCell` writes each
+    // cell's own `init_provenance` below).
+    let init_provenance: Option<crate::run_meta::InitProvenance> = match &*per_cell_starts {
+        ProfileStarts::Shared(drawn) => Some(crate::run_meta::InitProvenance::from_chain_starts(drawn)),
+        ProfileStarts::PerCell(_) => None,
+    };
 
     // Run-level provenance recorded in every point's `provenance.json`, a
     // provenance file no identity holds: per-parameter resolution provenance,
@@ -1626,14 +1699,6 @@ fn run_profile(
         serde_json::to_value(&field).unwrap_or(serde_json::Value::Null)
     }).collect();
 
-    // A start drawn from a stored run is keyed by its values; the run is
-    // recorded as lineage.
-    if let Some(src) = &resolved_starts.source {
-        if let crate::fit_store::StartInput::Run { source } = &src.input {
-            info.lineage(source);
-        }
-    }
-    let finite = |what: &str, x: f64| store::Finite::new(x).unwrap_or_else(|e| out.fail(format!("error: {what}: {e}")));
     let stem = crate::hashing::path_stem_slug(&ir_path_named).unwrap_or_else(|| "model".to_string());
 
     // How each cell is fitted.
@@ -1686,7 +1751,17 @@ fn run_profile(
         grid_points.len(), dim_str, n_starts, seeds.len(), total_jobs, algo_label));
     match profile_algo {
         ProfileAlgo::If2 => out.say(format_args!(
-            "profile: IF2 per cell = {} particles × {} iterations", n_particles, n_iterations)),
+            "profile: IF2 per cell = {} particles × {} iterations, cooling {} at {} iters \
+             (particles: {}, iterations: {}, cooling: {}, cooling_target_iters: {})",
+            n_particles,
+            n_iterations,
+            cooling,
+            cooling_schedule.target_iters,
+            if2_sources.particles.label(),
+            if2_sources.iterations.label(),
+            if2_sources.cooling.label(),
+            if2_sources.cooling_target_iters.label(),
+        )),
         ProfileAlgo::Nlopt(_) => out.say(format_args!(
             "profile: deterministic ODE MLE per cell (no particle filter), tolerance {:e}, \
              at most {} evaluations{}",
@@ -1699,17 +1774,29 @@ fn run_profile(
     // ── Each point's identity ─────────────────────────────────────────────
     // One job per (seed, cell, start), in that order: the order the
     // invocation lists its points in, which the table follows.
-    let start_values: Vec<std::collections::BTreeMap<String, store::Finite>> = per_start_params.iter()
-        .map(|specs| specs.iter().map(|p| (p.name.clone(), finite(&format!("the start of `{}`", p.name), p.initial))).collect())
+    let cell_start_values: Vec<Vec<std::collections::BTreeMap<String, store::Finite>>> = (0..grid_points.len())
+        .map(|gi| {
+            per_cell_params
+                .for_cell(gi)
+                .iter()
+                .map(|specs| {
+                    specs
+                        .iter()
+                        .map(|p| (p.name.clone(), finite(&format!("the start of `{}`", p.name), p.initial)))
+                        .collect()
+                })
+                .collect()
+        })
         .collect();
-    let cell_focal: Vec<std::collections::BTreeMap<String, store::Finite>> = grid_points.iter()
-        .map(|gp| focal_grids.iter().zip(gp.iter())
-            .map(|(fg, &(_, v))| (fg.name.clone(), finite(&format!("the grid value of `{}`", fg.name), v)))
-            .collect())
-        .collect();
-    // A start's replicate index: how many earlier starts have its values.
-    let replicate: Vec<u32> = (0..start_values.len())
-        .map(|si| start_values[..si].iter().filter(|v| **v == start_values[si]).count() as u32)
+    // A start's replicate index within its cell: how many earlier starts at
+    // that cell have its values.
+    let cell_replicates: Vec<Vec<u32>> = cell_start_values
+        .iter()
+        .map(|svs| {
+            (0..svs.len())
+                .map(|si| svs[..si].iter().filter(|v| **v == svs[si]).count() as u32)
+                .collect()
+        })
         .collect();
     let jobs: Vec<(usize, usize, usize)> = (0..seeds.len())
         .flat_map(|seed_idx| (0..grid_points.len())
@@ -1718,14 +1805,19 @@ fn run_profile(
     let members: Vec<(crate::profile_store::ProfilePointIdentity, crate::profile_store::ProfilePointAttributes, store::Wanted<crate::profile_store::ProfilePoint>)> =
         jobs.iter().map(|&(seed_idx, gi, si)| {
             let focal = cell_focal[gi].clone();
-            let start = start_values[si].clone();
-            let seed = crate::profile_store::point_seed(seeds[seed_idx], &focal, &start, replicate[si]);
+            let start = cell_start_values[gi][si].clone();
+            let seed = crate::profile_store::point_seed(seeds[seed_idx], &focal, &start, cell_replicates[gi][si]);
+            let cell_drawn = per_cell_starts.drawn_for_cell(gi);
+            let cs = &cell_drawn.starts[si];
             let attributes = crate::profile_store::ProfilePointAttributes {
                 model: stem.clone(),
                 focal: crate::profile_store::focal_label(&focal),
                 method: method_identity.label(),
                 seed: seeds[seed_idx],
                 start: si as u32,
+                origin: Some(cs.origin.clone()),
+                parent_run_id: per_cell_starts.parent_run_id(gi, si),
+                start_ancestry: Some(cell_drawn.ancestry),
             };
             let identity = crate::profile_store::ProfilePointIdentity {
                 problem: problem_dep.clone(),
@@ -1886,7 +1978,8 @@ fn run_profile(
             focal_grids.iter().zip(grid_points[grid_idx].iter())
                 .map(|(fg, &(_, val))| (fg.name.clone(), val)),
         );
-        let chain_vec = match layout.instantiate(&drawn_starts.starts[start_idx], &grid_point) {
+        let cell_drawn = per_cell_starts.drawn_for_cell(grid_idx);
+        let chain_vec = match layout.instantiate(&cell_drawn.starts[start_idx], &grid_point) {
             Ok(v) => v,
             Err(e) => {
                 fail_point(run, e.to_string());
@@ -1905,7 +1998,7 @@ fn run_profile(
         // Each start uses its own draw across the non-focal estimated
         // params. The focal params are already pinned in `params` above, so
         // the draw on non-focal indices doesn't perturb the grid point.
-        let per_start_specs: &[sim::inference::if2::EstimatedParam] = per_start_params[start_idx].as_slice();
+        let per_start_specs: &[sim::inference::if2::EstimatedParam] = per_cell_params.for_cell(grid_idx)[start_idx].as_slice();
 
         // Dispatch on algorithm. IF2 maximises the particle-filter
         // likelihood; NLopt maximises the deterministic ODE likelihood
@@ -2128,9 +2221,34 @@ fn run_profile(
                 "tolerance": nl_tolerance, "max_evals": nl_max_evals,
                 "dt": dt }),
         };
-        // The run's provenance, with this cell's partition.
+        // The run's provenance, with this cell's partition (and per-cell init
+        // provenance under `from_profile`).
         let mut provenance = run_provenance_json.clone();
         provenance["partition"] = cell_partitions[grid_idx].clone();
+        if matches!(&*per_cell_starts, ProfileStarts::PerCell(_)) {
+            provenance["init_provenance"] = serde_json::to_value(
+                crate::run_meta::InitProvenance::from_chain_starts(cell_drawn),
+            )
+            .unwrap_or(serde_json::Value::Null);
+        }
+        let cs = &cell_drawn.starts[start_idx];
+        let (parent_start, jittered) = match &cs.source {
+            crate::fit::chain_starts::InitSource::ProfilePoint { source_start, jittered, .. } => {
+                (Some(*source_start), *jittered)
+            }
+            crate::fit::chain_starts::InitSource::FitChain { source_chain, jittered, .. } => {
+                (u32::try_from(*source_chain).ok(), *jittered)
+            }
+            _ => (None, false),
+        };
+        let start_origin_json = serde_json::json!({
+            "start": start_idx,
+            "origin": cs.origin,
+            "ancestry": cell_drawn.ancestry.as_str(),
+            "parent_run_id": per_cell_starts.parent_run_id(grid_idx, start_idx),
+            "parent_start": parent_start,
+            "jittered": jittered,
+        });
         let provenance_json = serde_json::json!({
             "method": profile_algo.method_kind().as_str(),
             "seed": job_seed,
@@ -2151,6 +2269,7 @@ fn run_profile(
             // objective.
             "likelihood_objective": objective,
             "wall_time_seconds": elapsed,
+            "start_origin": start_origin_json,
             "provenance": provenance,
         });
         let Some(run) = refused(run) else { return };
@@ -2287,7 +2406,442 @@ fn run_profile(
             out.data_raw(String::from_utf8_lossy(&bytes).into_owned());
         }
     }
+    if let Some(path) = table_export.points_out {
+        invocation
+            .render::<crate::profile_store::ProfilePointsRendering>(
+                &store,
+                &options,
+                &store::ExportPath(path.clone()),
+            )
+            .unwrap_or_else(|e| out.fail(format!("error: cannot write --points-out {}: {e}", path.display())));
+        out.say(format_args!("profile: all points written to {}", path.display()));
+    }
     crate::bindings::write(out, &bindings, &store, &invocation);
+}
+
+// ── Per-cell start generation (`from_profile`) ───────────────────────────────
+
+/// Drawn starts for one profile cell under `from_profile`, with each start's
+/// immediate parent point run id.
+struct CellDrawnStarts {
+    drawn: crate::fit::chain_starts::DrawnStarts,
+    parent_run_ids: Vec<Option<String>>,
+}
+
+/// Start plans across a profile's grid: shared across all cells for standard
+/// rules, or per-cell for `from_profile`.
+enum ProfileStarts {
+    Shared(crate::fit::chain_starts::DrawnStarts),
+    PerCell(Vec<CellDrawnStarts>),
+}
+
+impl ProfileStarts {
+    fn drawn_for_cell(&self, grid_idx: usize) -> &crate::fit::chain_starts::DrawnStarts {
+        match self {
+            ProfileStarts::Shared(d) => d,
+            ProfileStarts::PerCell(cells) => &cells[grid_idx].drawn,
+        }
+    }
+
+    fn parent_run_id(&self, grid_idx: usize, start_idx: usize) -> Option<String> {
+        match self {
+            ProfileStarts::Shared(_) => None,
+            ProfileStarts::PerCell(cells) => cells[grid_idx].parent_run_ids[start_idx].clone(),
+        }
+    }
+}
+
+/// EstimatedParam vectors per start, either shared across cells or per cell.
+enum PerCellParams {
+    Shared(Vec<Vec<sim::inference::if2::EstimatedParam>>),
+    PerCell(Vec<Vec<Vec<sim::inference::if2::EstimatedParam>>>),
+}
+
+impl PerCellParams {
+    fn for_cell(&self, grid_idx: usize) -> &[Vec<sim::inference::if2::EstimatedParam>] {
+        match self {
+            PerCellParams::Shared(v) => v,
+            PerCellParams::PerCell(v) => &v[grid_idx],
+        }
+    }
+}
+
+struct FromProfileDrawn {
+    cells: Vec<CellDrawnStarts>,
+    used_deps: Vec<store::Dep<crate::profile_store::ProfilePoint>>,
+    notes: Vec<String>,
+}
+
+/// Derive a deterministic per-cell jitter seed from `(starts_seed, focal)` so
+/// each cell jitters independently and grid expansion never shifts existing
+/// cells' jitter draws.
+fn profile_cell_jitter_seed(
+    starts_seed: u64,
+    focal: &std::collections::BTreeMap<String, store::Finite>,
+) -> u64 {
+    let empty = std::collections::BTreeMap::new();
+    crate::profile_store::point_seed(starts_seed, focal, &empty, 0).seed
+}
+
+fn format_focal(focal: &std::collections::BTreeMap<String, store::Finite>) -> String {
+    focal
+        .iter()
+        .map(|(k, v)| format!("{k}={}", v.get()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn focal_approx_eq(
+    a: &std::collections::BTreeMap<String, store::Finite>,
+    b: &std::collections::BTreeMap<String, store::Finite>,
+) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b.iter()).all(|((ka, va), (kb, vb))| {
+        if ka != kb {
+            return false;
+        }
+        let xa = va.get();
+        let xb = vb.get();
+        let scale = 1.0_f64.max(xa.abs()).max(xb.abs());
+        (xa - xb).abs() <= 1e-12 * scale
+    })
+}
+
+/// Build per-cell starting points for `--starts from_profile=<SOURCE>`.
+///
+/// Matches each target grid cell's focal values against the stored source
+/// profile invocation, ranks finite endpoints at that cell by `final_loglik`
+/// descending, optionally deduplicates by distinct stage-1 `origin`, keeps the
+/// top `k = min(requested_top_or_all, eligible, n_starts)`, copies `0..k`
+/// bit-exactly (refusing out-of-bounds values), and jitters `k..n_starts` on
+/// each parameter's canonical unconstrained transform scale.
+#[allow(clippy::too_many_arguments)]
+fn draw_from_profile_cells(
+    store: &store::Store,
+    source_handle: &str,
+    cell_focal: &[std::collections::BTreeMap<String, store::Finite>],
+    base_specs: &[crate::fit::layout::EstimatedSpec],
+    rule: &crate::fit::starts::ChainStarts,
+    requested_top: Option<usize>,
+    jitter_sd: f64,
+    distinct_origins: bool,
+    n_starts: usize,
+    starts_seed: u64,
+) -> Result<FromProfileDrawn, String> {
+    use crate::fit::chain_starts::{jitter_in_transform, std_normal_from_rng, ChainStart, DrawnStarts, InitSource};
+    use crate::fit::starts::StartAncestry;
+    use std::collections::{BTreeMap, HashSet};
+
+    let source_members = crate::profile_store::load_source_profile(store, source_handle)?;
+    let Some((first_stored, _)) = source_members.first() else {
+        return Err(format!("from_profile = \"{source_handle}\" holds no profile points"));
+    };
+    let source_focal_keys: Vec<String> = first_stored.identity().focal.keys().cloned().collect();
+    let target_focal_keys: Vec<String> = cell_focal
+        .first()
+        .map(|f| f.keys().cloned().collect())
+        .unwrap_or_default();
+    if source_focal_keys != target_focal_keys {
+        return Err(format!(
+            "source profile `{source_handle}` sweeps focal parameter(s) [{}], but this profile \
+             sweeps [{}]; `from_profile` requires the same focal parameter(s)",
+            source_focal_keys.join(", "),
+            target_focal_keys.join(", ")
+        ));
+    }
+
+    // Group source points by their focal parameter map (preserving first-seen order).
+    let mut by_focal: Vec<(
+        BTreeMap<String, store::Finite>,
+        Vec<&store::Member<crate::profile_store::ProfilePoint>>,
+    )> = Vec::new();
+    for m in &source_members {
+        let focal = &m.0.identity().focal;
+        match by_focal.iter_mut().find(|(k, _)| k == focal) {
+            Some((_, members)) => members.push(m),
+            None => by_focal.push((focal.clone(), vec![m])),
+        }
+    }
+
+    let available_sample = || -> String {
+        let mut shown: Vec<String> = by_focal.iter().take(6).map(|(k, _)| format_focal(k)).collect();
+        if by_focal.len() > 6 {
+            shown.push(format!("… ({} total)", by_focal.len()));
+        }
+        shown.join("; ")
+    };
+
+    struct ProfileCandidate<'a> {
+        stored: &'a store::Stored<crate::profile_store::ProfilePoint>,
+        seed: u64,
+        start: u32,
+        origin: String,
+        ancestry: StartAncestry,
+        loglik: f64,
+        params: HashMap<String, f64>,
+    }
+
+    let mut cells_out: Vec<CellDrawnStarts> = Vec::with_capacity(cell_focal.len());
+    let mut used_dep_keys: HashSet<store::Key> = HashSet::new();
+    let mut used_deps: Vec<store::Dep<crate::profile_store::ProfilePoint>> = Vec::new();
+    let mut min_k = usize::MAX;
+    let mut max_k = 0usize;
+    let mut min_eligible = usize::MAX;
+    let mut max_eligible = 0usize;
+    let mut total_dropped = 0usize;
+    let mut total_jittered = 0usize;
+
+    for target_focal in cell_focal {
+        let focal_desc = format_focal(target_focal);
+        let group: &[&store::Member<crate::profile_store::ProfilePoint>] =
+            if let Some((_, exact)) = by_focal.iter().find(|(k, _)| k == target_focal) {
+                exact.as_slice()
+            } else {
+                let approx: Vec<_> = by_focal
+                    .iter()
+                    .filter(|(k, _)| focal_approx_eq(k, target_focal))
+                    .collect();
+                match approx.as_slice() {
+                    [(_, members)] => members.as_slice(),
+                    [] => {
+                        return Err(format!(
+                            "grid cell ({focal_desc}) has no matching focal value in source \
+                             profile `{source_handle}`; available focal values: {}",
+                            available_sample()
+                        ));
+                    }
+                    many => {
+                        let matched: Vec<String> = many.iter().map(|(k, _)| format_focal(k)).collect();
+                        return Err(format!(
+                            "grid cell ({focal_desc}) matches multiple focal values in source \
+                             profile `{source_handle}`: {}",
+                            matched.join("; ")
+                        ));
+                    }
+                }
+            };
+
+        let mut eligible: Vec<ProfileCandidate<'_>> = Vec::with_capacity(group.len());
+        let mut cell_dropped = 0usize;
+        let mut cell_ancestry: Option<StartAncestry> = None;
+
+        for (stored, attr) in group {
+            let bytes = crate::camdl_store::read_stored(stored, crate::profile_store::MLE_FILE)
+                .map_err(|e| format!("reading source profile point {}: {e}", stored.id().key().short12()))?;
+            let (loglik, mle_map) = crate::profile_table::read_start_map(&bytes)
+                .map_err(|e| format!("source profile point {}: {e}", stored.id().key().short12()))?;
+
+            // Check that every target estimated parameter is present in the
+            // source `[mle]` or has an explicit written `start`.
+            let mut missing_written = Vec::new();
+            for spec in base_specs {
+                if !mle_map.contains_key(&spec.name) && spec.written_start.is_none() {
+                    missing_written.push(spec.name.clone());
+                }
+            }
+            if !missing_written.is_empty() {
+                return Err(format!(
+                    "source profile `{source_handle}` at cell ({focal_desc}) does not estimate {}; \
+                     provide an explicit `[estimate.<param>] start = ...` for parameters absent from the source",
+                    missing_written.join(", ")
+                ));
+            }
+
+            if !loglik.is_finite() {
+                cell_dropped += 1;
+                continue;
+            }
+
+            let mut params = HashMap::with_capacity(base_specs.len());
+            let mut row_finite = true;
+            for spec in base_specs {
+                let val = match mle_map.get(&spec.name).copied() {
+                    Some(v) if v.is_finite() => v,
+                    Some(_) => {
+                        row_finite = false;
+                        break;
+                    }
+                    None => spec.written_start.expect("checked above"),
+                };
+                params.insert(spec.name.clone(), val);
+            }
+            if !row_finite {
+                cell_dropped += 1;
+                continue;
+            }
+
+            let (origin, ancestry) = crate::profile_store::point_origin_and_ancestry(stored, attr);
+            cell_ancestry = Some(match cell_ancestry {
+                Some(StartAncestry::PointShared) => StartAncestry::PointShared,
+                _ => ancestry,
+            });
+            eligible.push(ProfileCandidate {
+                stored,
+                seed: attr.seed,
+                start: attr.start,
+                origin,
+                ancestry,
+                loglik,
+                params,
+            });
+        }
+
+        total_dropped += cell_dropped;
+        if eligible.is_empty() {
+            return Err(format!(
+                "source profile `{source_handle}` at cell ({focal_desc}) has {} point(s), \
+                 but 0 have a finite log-likelihood and finite estimated parameters \
+                 ({cell_dropped} dropped)",
+                group.len()
+            ));
+        }
+
+        // Rank by final_loglik descending, deterministic tie-break on
+        // (seed, start, run_id) ascending.
+        eligible.sort_by(|a, b| {
+            b.loglik
+                .total_cmp(&a.loglik)
+                .then_with(|| a.seed.cmp(&b.seed))
+                .then_with(|| a.start.cmp(&b.start))
+                .then_with(|| a.stored.id().key().cmp(&b.stored.id().key()))
+        });
+
+        let ranked: Vec<ProfileCandidate<'_>> = if distinct_origins {
+            let mut seen = HashSet::new();
+            eligible
+                .into_iter()
+                .filter(|c| seen.insert(c.origin.clone()))
+                .collect()
+        } else {
+            eligible
+        };
+
+        let eligible_after_dedup = ranked.len();
+        min_eligible = min_eligible.min(eligible_after_dedup);
+        max_eligible = max_eligible.max(eligible_after_dedup);
+
+        let effective_k = requested_top
+            .unwrap_or(eligible_after_dedup)
+            .min(eligible_after_dedup)
+            .min(n_starts);
+        min_k = min_k.min(effective_k);
+        max_k = max_k.max(effective_k);
+
+        let selected = &ranked[..effective_k];
+
+        // Strict bounds validation on every selected parent (never silently
+        // clip exact copies).
+        for slot in selected {
+            for spec in base_specs {
+                let val = slot.params[&spec.name];
+                let (lo, hi) = spec.bounds();
+                if !val.is_finite() || val < lo || val > hi {
+                    return Err(format!(
+                        "from_profile source point {} (cell {focal_desc}, start {}) has `{}` = {val}, \
+                         outside the target bounds [{lo}, {hi}]; exact copies are never silently clipped",
+                        slot.stored.id().key().short12(),
+                        slot.start,
+                        spec.name
+                    ));
+                }
+            }
+            if used_dep_keys.insert(slot.stored.id().key()) {
+                let dep = slot
+                    .stored
+                    .dep(crate::profile_store::MLE_FILE)
+                    .map_err(|e| format!("lineage for source point {}: {e}", slot.stored.id().key().short12()))?;
+                used_deps.push(dep);
+            }
+        }
+
+        let cell_jitter_seed = profile_cell_jitter_seed(starts_seed, target_focal);
+        let ancestry = cell_ancestry.unwrap_or(StartAncestry::Independent);
+        let mut starts = Vec::with_capacity(n_starts);
+        let mut parent_run_ids = Vec::with_capacity(n_starts);
+        for si in 0..n_starts {
+            let slot = &selected[si % effective_k];
+            let jittered = si >= effective_k && jitter_sd > 0.0;
+            let mut values = HashMap::with_capacity(base_specs.len());
+            if jittered {
+                total_jittered += 1;
+                for spec in base_specs {
+                    let parent_val = slot.params[&spec.name];
+                    let mut rng = crate::fit::init::start_rng(
+                        "from_profile_jitter",
+                        cell_jitter_seed,
+                        &spec.name,
+                        si,
+                        0,
+                        0,
+                        0,
+                    );
+                    let eps = jitter_sd * std_normal_from_rng(&mut rng);
+                    let val = jitter_in_transform(spec.transform, parent_val, eps);
+                    values.insert(spec.name.clone(), val);
+                }
+            } else {
+                for spec in base_specs {
+                    values.insert(spec.name.clone(), slot.params[&spec.name]);
+                }
+            }
+            let origin = if ancestry == StartAncestry::PointShared || slot.ancestry == StartAncestry::PointShared {
+                "0".to_string()
+            } else {
+                slot.origin.clone()
+            };
+            let parent_hex = slot.stored.id().key().to_hex();
+            starts.push(ChainStart {
+                chain_id: si,
+                origin: origin.clone(),
+                parent_chain: Some(slot.start as usize),
+                values,
+                source: InitSource::ProfilePoint {
+                    source_run_id: parent_hex.clone(),
+                    source_start: slot.start,
+                    origin,
+                    jittered,
+                },
+            });
+            parent_run_ids.push(Some(parent_hex));
+        }
+
+        let mut drawn = DrawnStarts::fresh(starts, rule.clone());
+        drawn.ancestry = ancestry;
+        cells_out.push(CellDrawnStarts { drawn, parent_run_ids });
+    }
+
+    let mut notes = Vec::new();
+    let k_str = if min_k == max_k {
+        format!("{min_k}")
+    } else {
+        format!("{min_k}..{max_k}")
+    };
+    let elig_str = if min_eligible == max_eligible {
+        format!("{min_eligible}")
+    } else {
+        format!("{min_eligible}..{max_eligible}")
+    };
+    let dist_str = if distinct_origins { ", distinct_origins = true" } else { "" };
+    let drop_str = if total_dropped > 0 {
+        format!(" ({total_dropped} non-finite dropped across cells)")
+    } else {
+        String::new()
+    };
+    notes.push(format!(
+        "from_profile {source_handle}: matched {} cell(s), eligible = {elig_str}{dist_str}, \
+         selected top k = {k_str} per cell{drop_str}",
+        cell_focal.len()
+    ));
+    if jitter_sd > 0.0 && total_jittered == 0 {
+        notes.push(format!(
+            "from_profile {source_handle}: n_starts ({n_starts}) <= selected top k ({k_str}) in \
+             every cell, so 0 jittered offspring were generated (jitter = {jitter_sd} was unused)"
+        ));
+    }
+
+    Ok(FromProfileDrawn { cells: cells_out, used_deps, notes })
 }
 
 /// The values a single-point starts rule supplies, and where they came from:

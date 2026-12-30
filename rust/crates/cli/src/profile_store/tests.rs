@@ -415,12 +415,17 @@ fn argv(inv: &ProfileInvocation) -> Vec<String> {
         iterations,
         n_starts,
         starts,
+        starts_seed,
         starts_chains,
+        starts_top,
+        starts_jitter,
+        starts_distinct_origins,
         allow_nonconverged_source,
         cooling,
         cooling_target_iters,
         rw_sd,
         output,
+        points_out,
         format,
         seeds,
         label,
@@ -488,7 +493,10 @@ fn argv(inv: &ProfileInvocation) -> Vec<String> {
             other => panic!("a starts rule serializes as {other}"),
         }),
     );
+    opt("--starts-seed", starts_seed.map(|x| x.to_string()));
     opt("--starts-chains", starts_chains.as_ref().map(|c| serde_json::to_value(c).unwrap()["ids"].as_str().unwrap().to_string()));
+    opt("--starts-top", starts_top.map(|x| x.to_string()));
+    opt("--starts-jitter", starts_jitter.map(|x| x.to_string()));
     opt("--cooling", cooling.map(|x| x.to_string()));
     opt("--cooling-target-iters", cooling_target_iters.map(|x| x.to_string()));
     opt("--rw-sd", rw_sd.as_ref().map(|r| match r {
@@ -502,6 +510,7 @@ fn argv(inv: &ProfileInvocation) -> Vec<String> {
         }
     }));
     opt("--output", output.as_deref().map(p));
+    opt("--points-out", points_out.as_deref().map(p));
     opt("--format", Some(serde_json::to_value(format).unwrap().as_str().unwrap().to_string()));
     opt("--seeds", seeds.as_ref().map(|s| s.expand().iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")));
     opt("--label", label.clone());
@@ -518,6 +527,7 @@ fn argv(inv: &ProfileInvocation) -> Vec<String> {
     flag(*allow_degenerate_rates, "--allow-degenerate-rates");
     flag(*allow_forcing_extrapolation, "--allow-forcing-extrapolation");
     flag(*allow_nonconverged_source, "--allow-nonconverged-source");
+    flag(*starts_distinct_origins, "--starts-distinct-origins");
     flag(*force, "--force");
     flag(*no_licm, "--no-licm");
     flag(*no_ir_cache, "--no-ir-cache");
@@ -579,11 +589,30 @@ fn last_invocation(root: &Path) -> serde_json::Value {
 }
 
 /// Runs `inv` in a fresh copy of the fixtures, storing into `store` or a
-/// fresh store, and reads back what it stored and exported.
-fn run(inv: &ProfileInvocation, store: Option<&Path>) -> store::Result<Observed> {
+/// fresh store, and reads back what it stored and exported. When
+/// `stores_stage1` is set, stores a two-seed, two-start stage-1 profile as
+/// `@stage1` in the same store first so `from_profile=@stage1` can resolve it.
+fn run_with_setup(inv: &ProfileInvocation, store: Option<&Path>, stores_stage1: bool) -> store::Result<Observed> {
     let cwd = workdir();
     let fresh = tempfile::tempdir().unwrap();
     let root = store.map(Path::to_path_buf).unwrap_or_else(|| fresh.path().join("camdl-store"));
+    if stores_stage1 {
+        let stage1: Vec<String> = [
+            "profile", "sir.ir.json", "--fit", "fit.toml", "--sweep", "beta_a=0.3,0.4",
+            "--particles", "20", "--iterations", "2", "--n-starts", "2", "--starts", "lhs",
+            "--seeds", "1,2", "--label", "stage1", "--progress", "none",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let prep = camdl(cwd.path(), &root, &stage1, &[]);
+        if !prep.status.success() {
+            return Err(store::Error::Parse {
+                what: format!("setup stage1: camdl {stage1:?}"),
+                why: String::from_utf8_lossy(&prep.stderr).into_owned(),
+            });
+        }
+    }
     let out = camdl(cwd.path(), &root, &argv(inv), &[("RUST_LOG", USE_LOG)]);
     if !out.status.success() {
         return Err(store::Error::Parse {
@@ -595,6 +624,10 @@ fn run(inv: &ProfileInvocation, store: Option<&Path>) -> store::Result<Observed>
     // stored file, so no export is named in `copies`.
     let mut exports = BTreeMap::new();
     if let Some(path) = inv.args.output.as_ref() {
+        let bytes = std::fs::read(cwd.path().join(path)).unwrap_or_default();
+        exports.insert(path.clone(), Key::digest_bytes(&bytes));
+    }
+    if let Some(path) = inv.args.points_out.as_ref() {
         let bytes = std::fs::read(cwd.path().join(path)).unwrap_or_default();
         exports.insert(path.clone(), Key::digest_bytes(&bytes));
     }
@@ -652,6 +685,7 @@ fn used(stderr: &str, ir_cache: &Path) -> BTreeMap<String, String> {
 /// The harness of `profile`'s class checks, from one base invocation.
 struct Harness {
     base: ProfileInvocation,
+    stores_stage1: bool,
 }
 
 impl Harness {
@@ -659,6 +693,7 @@ impl Harness {
     /// live.
     fn for_field(name: &str) -> Harness {
         let mut base = profile_base();
+        let mut stores_stage1 = false;
         match name {
             "args.model_overrides.table" => {
                 base = profile_from(&["patch.ir.json", "--fit", "patch_fit.toml",
@@ -676,6 +711,22 @@ impl Harness {
                 base.args.starts = Some("from_posterior=draws.tsv".parse().unwrap());
                 base.args.allow_nonconverged_source = true;
             }
+            "args.starts_top" => {
+                stores_stage1 = true;
+                base.args.starts = Some("from_profile=@stage1".parse().unwrap());
+                base.args.n_starts = 2;
+            }
+            "args.starts_jitter" => {
+                stores_stage1 = true;
+                base.args.starts = Some("from_profile=@stage1".parse().unwrap());
+                base.args.starts_top = Some(1);
+                base.args.n_starts = 2;
+            }
+            "args.starts_distinct_origins" => {
+                stores_stage1 = true;
+                base.args.starts = Some("from_profile=@stage1".parse().unwrap());
+                base.args.n_starts = 3;
+            }
             "args.algorithm" => {
                 base = profile_from(&["sir.ir.json", "--fit", "fit.toml", "--sweep", "beta_a=0.3,0.4",
                     "--n-starts", "1", "--algorithm", "nl-sbplx", "--backend", "ode"]);
@@ -690,7 +741,7 @@ impl Harness {
             }
             _ => {}
         }
-        Harness { base }
+        Harness { base, stores_stage1 }
     }
 }
 
@@ -721,6 +772,7 @@ impl InputHarness for Harness {
             ("args.sweep_file", Class::Expands) => a.sweep_file = Some("sweep_profile3.tsv".into()),
             ("args.seeds", Class::Expands) => a.seeds = Some("1,2".parse().unwrap()),
             ("args.output", _) => a.output = Some("table.tsv".into()),
+            ("args.points_out", _) => a.points_out = Some("points.tsv".into()),
             ("args.manifest", _) => a.manifest = Some("m.json".into()),
             ("args.link_root", _) => a.link_root = Some("links".into()),
             // A budget the cells stay under. One they exceed fails every
@@ -773,7 +825,7 @@ impl InputHarness for Harness {
     }
 
     fn run(&self, invocation: &ProfileInvocation, store: Option<&Path>) -> store::Result<Observed> {
-        run(invocation, store)
+        run_with_setup(invocation, store, self.stores_stage1)
     }
 }
 
