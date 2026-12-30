@@ -4050,7 +4050,7 @@ let dim_value_index ctx ~loc dim_name value_name =
     (match Domain_registry.lookup_level ctx.domains info.id value_name with
      | Some v -> float_of_int v.ordinal
      | None ->
-       let values = Array.to_list info.levels in
+       let values = info.levels in
        Diagnostics.error ctx.diags
          ~code:"E263" ~loc
          ~message:(Printf.sprintf
@@ -11468,7 +11468,7 @@ let resolve_level_tables ctx : unit =
                                  "%s row %d: table '%s' key '%s' in column '%s' is not a level of dimension '%s'"
                                  path !row_num td.tname k ax.label dinfo.name)
                                ~hint:(Printf.sprintf "valid levels of '%s': %s"
-                                        dinfo.name (String.concat ", " (Array.to_list dinfo.levels)))
+                                        dinfo.name (String.concat ", " dinfo.levels))
                                ()
                          done;
                          if !key_ok then begin
@@ -11504,7 +11504,7 @@ let resolve_level_tables ctx : unit =
                                      "%s row %d: table '%s' value '%s' for key (%s) is not a level of dimension '%s'"
                                      path !row_num td.tname raw_v key_desc out_dim_name)
                                    ~hint:(Printf.sprintf "valid levels of '%s': %s"
-                                            out_dim_name (String.concat ", " (Array.to_list out_info.levels)))
+                                            out_dim_name (String.concat ", " out_info.levels))
                                    ()
                            end
                          end
@@ -11514,11 +11514,6 @@ let resolve_level_tables ctx : unit =
                  with End_of_file -> ());
                 (* Verify completeness: every input tuple must have a row *)
                 let missing = ref [] in
-                let sizes_arr =
-                  Array.of_list
-                    (List.map (fun (a : Domain_registry.axis) ->
-                       Domain_registry.level_count ctx.domains a.domain) axes)
-                in
                 for idx = 0 to total - 1 do
                   if cells.(idx) = None then begin
                     let rem = ref idx in
@@ -11527,8 +11522,7 @@ let resolve_level_tables ctx : unit =
                         let ord = !rem / st in
                         rem := !rem mod st;
                         let ax = axis_arr.(i) in
-                        let info = Domain_registry.find_by_id ctx.domains ax.domain in
-                        if ord < sizes_arr.(i) then info.levels.(ord) else "?"
+                        Option.value ~default:"?" (Domain_registry.level_at ctx.domains ax.domain ord)
                       ) stride_arr
                     in
                     missing := Printf.sprintf "(%s)" (String.concat ", " (Array.to_list parts)) :: !missing
@@ -11663,7 +11657,7 @@ let resolve_level_tables ctx : unit =
                           "level(%s) table '%s': cell '%s' at key (%s) is not a level of dimension '%s'"
                           out_dim_name td.tname lv key_desc out_dim_name)
                         ~hint:(Printf.sprintf "valid levels of '%s': %s"
-                                 out_dim_name (String.concat ", " (Array.to_list out_info.levels)))
+                                 out_dim_name (String.concat ", " out_info.levels))
                         ();
                       [])
                  | _ ->
@@ -11676,7 +11670,7 @@ let resolve_level_tables ctx : unit =
                    [])
               | ax :: rest ->
                 let ax_info = Domain_registry.find_by_id ctx.domains ax.domain in
-                let expected = Array.length ax_info.levels in
+                let expected = Domain_registry.level_count ctx.domains ax.domain in
                 (match e with
                  | EList es ->
                    if List.length es <> expected then begin
@@ -11690,7 +11684,11 @@ let resolve_level_tables ctx : unit =
                    end else
                      List.concat
                        (List.mapi (fun i sub ->
-                          collect rest (ax_info.levels.(i) :: key_acc) sub) es)
+                          let key_lbl =
+                            Option.value ~default:"?"
+                              (Domain_registry.level_at ctx.domains ax.domain i)
+                          in
+                          collect rest (key_lbl :: key_acc) sub) es)
                  | _ ->
                    inline_ok := false;
                    Diagnostics.error ctx.diags ~code:"E430" ~loc
@@ -14543,7 +14541,7 @@ let lower_advance_action ctx ~(iv : intervention_decl) ~(kind : Ir.intervention_
              Diagnostics.error ctx.diags ~code:"E429" ~loc:act_loc
                ~message:(Printf.sprintf
                  "event '%s': `advance(%s)` requires at least 2 levels, but '%s' has %d"
-                 iv.ivname dim dim (Array.length info.levels))
+                 iv.ivname dim dim (Domain_registry.level_count ctx.domains info.id))
                ~hint:"add at least two ordered levels to the dimension"
                ();
              []

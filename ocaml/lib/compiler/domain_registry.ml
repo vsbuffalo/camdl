@@ -33,14 +33,19 @@ type level_source =
 type domain_info = {
   id : Domain_id.t;
   name : string;
-  levels : string array;
+  levels : string list;
   ordering : ordering;
   source : level_source;
   loc : Diagnostics.loc;
 }
 
+type entry = {
+  info : domain_info;
+  levels_arr : string array;
+}
+
 type ordered_domain = {
-  od_info : domain_info;
+  od_entry : entry;
   od_source : order_source;
 }
 
@@ -48,8 +53,8 @@ module StringMap = Map.Make (String)
 module IntMap = Map.Make (Int)
 
 type t = {
-  by_name : domain_info StringMap.t;
-  by_id : domain_info IntMap.t;
+  by_name : entry StringMap.t;
+  by_id : entry IntMap.t;
   order_rev : Domain_id.t list;
   next_id : int;
 }
@@ -63,78 +68,86 @@ let empty = {
 
 let register reg ~name ~levels ~ordering ~source ~loc =
   match StringMap.find_opt name reg.by_name with
-  | Some existing -> Error (`Duplicate existing)
+  | Some existing -> Error (`Duplicate existing.info)
   | None ->
     let id = reg.next_id in
     let info = {
       id;
       name;
-      levels = Array.of_list levels;
+      levels;
       ordering;
       source;
       loc;
     } in
+    let ent = { info; levels_arr = Array.of_list levels } in
     let reg' = {
-      by_name = StringMap.add name info reg.by_name;
-      by_id = IntMap.add id info reg.by_id;
+      by_name = StringMap.add name ent reg.by_name;
+      by_id = IntMap.add id ent reg.by_id;
       order_rev = id :: reg.order_rev;
       next_id = id + 1;
     } in
     Ok (id, reg')
 
-let find_by_name reg name = StringMap.find_opt name reg.by_name
-
-let find_by_id reg id =
+let find_entry_by_id reg id =
   match IntMap.find_opt id reg.by_id with
-  | Some info -> info
+  | Some ent -> ent
   | None -> invalid_arg (Printf.sprintf "Domain_registry.find_by_id: unknown id %d" id)
+
+let find_by_name reg name =
+  Option.map (fun e -> e.info) (StringMap.find_opt name reg.by_name)
+
+let find_by_id reg id = (find_entry_by_id reg id).info
 
 let mem_name reg name = StringMap.mem name reg.by_name
 
 let all reg =
-  List.rev_map (fun id -> IntMap.find id reg.by_id) reg.order_rev
+  List.rev_map (fun id -> (IntMap.find id reg.by_id).info) reg.order_rev
 
 let names reg =
-  List.rev_map (fun id -> (IntMap.find id reg.by_id).name) reg.order_rev
+  List.rev_map (fun id -> (IntMap.find id reg.by_id).info.name) reg.order_rev
 
 let level_names_opt reg name =
-  Option.map (fun info -> Array.to_list info.levels) (find_by_name reg name)
+  Option.map (fun info -> info.levels) (find_by_name reg name)
 
 let level_names reg id =
-  Array.to_list (find_by_id reg id).levels
+  (find_entry_by_id reg id).info.levels
 
 let level_count reg id =
-  Array.length (find_by_id reg id).levels
+  Array.length (find_entry_by_id reg id).levels_arr
+
+let level_at reg id idx =
+  let arr = (find_entry_by_id reg id).levels_arr in
+  if idx >= 0 && idx < Array.length arr then Some arr.(idx) else None
 
 let level_label reg (v : index_val) =
-  let info = find_by_id reg v.domain in
-  if v.ordinal < 0 || v.ordinal >= Array.length info.levels then
+  let ent = find_entry_by_id reg v.domain in
+  if v.ordinal < 0 || v.ordinal >= Array.length ent.levels_arr then
     invalid_arg
       (Printf.sprintf "Domain_registry.level_label: ordinal %d out of range for '%s'"
-         v.ordinal info.name);
-  info.levels.(v.ordinal)
+         v.ordinal ent.info.name);
+  ent.levels_arr.(v.ordinal)
 
 let lookup_level reg id label =
-  let info = find_by_id reg id in
-  let n = Array.length info.levels in
+  let arr = (find_entry_by_id reg id).levels_arr in
+  let n = Array.length arr in
   let rec scan i =
     if i >= n then None
-    else if String.equal info.levels.(i) label then
+    else if String.equal arr.(i) label then
       Some { domain = id; ordinal = i }
     else scan (i + 1)
   in
   scan 0
 
 let all_level_names reg =
-  List.concat_map (fun info -> Array.to_list info.levels) (all reg)
+  List.concat_map (fun info -> info.levels) (all reg)
 
 let domains_containing_level reg label =
-  List.filter (fun info -> Array.exists (String.equal label) info.levels) (all reg)
+  List.filter (fun info -> List.exists (String.equal label) info.levels) (all reg)
 
 let shares_labels reg a b =
-  let ia = find_by_id reg a in
-  let ib = find_by_id reg b in
-  Array.exists (fun l -> Array.exists (String.equal l) ib.levels) ia.levels
+  let ea = find_entry_by_id reg a in
+  let eb = find_entry_by_id reg b in
+  Array.exists (fun l -> Array.exists (String.equal l) eb.levels_arr) ea.levels_arr
 
 let resolve_axes reg pairs =
   let rec go acc = function
@@ -150,9 +163,10 @@ let resolve_dim_axes reg dims =
   resolve_axes reg (List.map (fun d -> (d, d)) dims)
 
 let as_ordered reg id ~use ~use_construct =
-  let info = find_by_id reg id in
+  let ent = find_entry_by_id reg id in
+  let info = ent.info in
   match info.ordering with
-  | Ordered src -> Ok { od_info = info; od_source = src }
+  | Ordered src -> Ok { od_entry = ent; od_source = src }
   | Unordered ->
     let detail =
       match info.source with
@@ -173,14 +187,14 @@ let as_ordered reg id ~use ~use_construct =
          ())
 
 let adjacent_pairs od =
-  let id = od.od_info.id in
-  let n = Array.length od.od_info.levels in
+  let id = od.od_entry.info.id in
+  let n = Array.length od.od_entry.levels_arr in
   if n < 2 then []
   else
     List.init (n - 1) (fun i ->
       ({ domain = id; ordinal = i }, { domain = id; ordinal = i + 1 }))
 
-let ordered_id od = od.od_info.id
+let ordered_id od = od.od_entry.info.id
 let ordered_source od = od.od_source
 
 let max_symbolic_range_levels = 10_000

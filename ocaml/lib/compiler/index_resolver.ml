@@ -361,7 +361,7 @@ let check_literal_against_domain reg ~loc ~guard_text ~expected_dim ~ctx_desc li
           ~detail:ctx_desc
           ~hint:
             (Printf.sprintf "valid levels of '%s': %s" info.name
-               (String.concat ", " (Array.to_list info.levels)))
+               (String.concat ", " info.levels))
           () ]
 
 let check_level_cmp ~level_table reg env ~loc ~(op : Ast.relop) (lhs : Ast.expr)

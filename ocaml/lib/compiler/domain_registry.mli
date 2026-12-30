@@ -20,8 +20,10 @@ module Domain_id : sig
 end
 
 (** A level of a specific dimension: its nominal identity and 0-based position
-    in that dimension's level array. *)
-type index_val = {
+    in that dimension's level sequence. Declared [private] so valid ordinals
+    can only be constructed through checked {!Domain_registry} operations
+    ({!lookup_level}, {!adjacent_pairs}). *)
+type index_val = private {
   domain : Domain_id.t;
   ordinal : int;
 }
@@ -55,12 +57,13 @@ type level_source =
   | Src_file of { path : string; column : string; order_by : string option }
   | Src_synthesized_stage
 
-(** Metadata recorded for one registered dimension. *)
+(** Immutable metadata recorded for one registered dimension. *)
 type domain_info = {
   id : Domain_id.t;
   name : string;
-  levels : string array;
-      (** Level labels; an {!index_val}'s [ordinal] is its index here. *)
+  levels : string list;
+      (** Immutable level labels in order; an {!index_val}'s [ordinal] is its
+          0-based index here. *)
   ordering : ordering;
   source : level_source;
   loc : Diagnostics.loc;
@@ -111,6 +114,9 @@ val level_names : t -> Domain_id.t -> string list
 
 (** Number of levels of [id]. *)
 val level_count : t -> Domain_id.t -> int
+
+(** Level label at 0-based ordinal [idx] of [id], or [None] if out of range. *)
+val level_at : t -> Domain_id.t -> int -> string option
 
 (** Label of [v] within its dimension. *)
 val level_label : t -> index_val -> string

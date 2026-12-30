@@ -488,3 +488,111 @@ simulate {{ from = 0 'days  to = 5 'days }}
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn alpha_renaming_named_vs_positional_and_arg_permutation_emit_identical_trajectories() {
+    let dir = tempdir("alpha_named_perm");
+    let store = dir.join("store");
+
+    let base_src = r#"
+time_unit = 'days
+dimensions {
+  place    = [p0, p1, p2]
+  district = [d0, d1]
+  region   = [north, south]
+}
+compartments { S, I, R }
+stratify(by = place)
+parameters {
+  beta[region] : rate in [0.01, 2.0]
+  gamma        : rate in [0.01, 1.0]
+}
+tables {
+  dist_of[v: place]           : level(district) = [d0, d0, d1]
+  reg_of[d: district]         : level(region)   = [north, south]
+  C[src: region, dst: region] : real            = [[2.0, 0.5], [0.5, 1.5]]
+}
+let I_reg[g in region] = sum(v in place where reg_of[dist_of[v]] == g, I[v])
+transitions {
+  inf[v in place] : S[v] --> I[v]
+    @ beta[reg_of[dist_of[v]]] * S[v] * sum(g in region, C[reg_of[dist_of[v]], g] * I_reg[g]) / (300 'count)
+  rec[v in place] : I[v] --> R[v] @ gamma * I[v]
+}
+init { S[v in place] = 100  I[p0] = 6  I[p1] = 3  I[p2] = 2  R[v in place] = 0 }
+observations {
+  north_rec {
+    columns { time : time, n : count }
+    projected = sum(v in place where reg_of[dist_of[v]] == north, incidence(rec[v]))
+    n ~ poisson(rate = projected)
+    covers = closing_at(time, 7 'days)
+    emit_schedule = every 7 'days
+  }
+}
+simulate { from = 0 'days  to = 21 'days }
+"#;
+
+    let permuted_src = r#"
+time_unit = 'days
+dimensions {
+  place    = [p0, p1, p2]
+  district = [d0, d1]
+  region   = [north, south]
+}
+compartments { S, I, R }
+stratify(by = place)
+parameters {
+  beta[region] : rate in [0.01, 2.0]
+  gamma        : rate in [0.01, 1.0]
+}
+tables {
+  dist_of[v: place]           : level(district) = [d0, d0, d1]
+  reg_of[d: district]         : level(region)   = [north, south]
+  C[src: region, dst: region] : real            = [[2.0, 0.5], [0.5, 1.5]]
+}
+let I_reg[r in region] = sum(x in place where reg_of[d = dist_of[v = x]] == r, I[place = x])
+transitions {
+  inf[x in place] : S[place = x] --> I[place = x]
+    @ beta[reg_of[d = dist_of[v = x]]] * S[place = x] * sum(r in region, C[dst = r, src = reg_of[d = dist_of[v = x]]] * I_reg[region = r]) / (300 'count)
+  rec[x in place] : I[place = x] --> R[place = x] @ gamma * I[place = x]
+}
+init { S[x in place] = 100  I[place = p0] = 6  I[place = p1] = 3  I[place = p2] = 2  R[x in place] = 0 }
+observations {
+  north_rec {
+    columns { time : time, n : count }
+    projected = sum(x in place where reg_of[d = dist_of[v = x]] == north, incidence(rec[place = x]))
+    n ~ poisson(rate = projected)
+    covers = closing_at(time, 7 'days)
+    emit_schedule = every 7 'days
+  }
+}
+simulate { from = 0 'days  to = 21 'days }
+"#;
+
+    let ir_base = compile_ir(&dir, "base", base_src);
+    let ir_perm = compile_ir(&dir, "perm", permuted_src);
+    let h_base = ir::model_hash::model_ir_hash(&ir::from_str(&std::fs::read_to_string(&ir_base).unwrap()).unwrap()).to_hex();
+    let h_perm = ir::model_hash::model_ir_hash(&ir::from_str(&std::fs::read_to_string(&ir_perm).unwrap()).unwrap()).to_hex();
+    assert_eq!(h_base, h_perm, "alpha-renamed/named/permuted model must have identical model_ir_hash");
+
+    let params = ["--param", "beta_north=0.4", "--param", "beta_south=0.2", "--param", "gamma=0.1"];
+    for backend in ["ode", "gillespie", "chain-binomial"] {
+        let tb = dir.join(format!("base_{backend}.tsv"));
+        let tp = dir.join(format!("perm_{backend}.tsv"));
+        let ob = dir.join(format!("obs_base_{backend}"));
+        let op = dir.join(format!("obs_perm_{backend}"));
+        run_sim(&store, &ir_base, backend, &params, &tb, Some(&ob));
+        run_sim(&store, &ir_perm, backend, &params, &tp, Some(&op));
+        assert_eq!(
+            std::fs::read_to_string(&tb).unwrap(),
+            std::fs::read_to_string(&tp).unwrap(),
+            "{backend} trajectory differs under alpha-renaming / named-arg permutation"
+        );
+        assert_eq!(
+            non_comment_lines(&std::fs::read_to_string(ob.join("north_rec.tsv")).unwrap()),
+            non_comment_lines(&std::fs::read_to_string(op.join("north_rec.tsv")).unwrap()),
+            "{backend} observation stream differs under alpha-renaming / named-arg permutation"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

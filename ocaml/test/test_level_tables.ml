@@ -536,6 +536,84 @@ init { S[a in cohort] = 100  I[a in cohort] = 1 }
 simulate { from = mixing[k00]  to = 5 'days }
 |}))
 
+let test_alpha_renaming_named_vs_positional_and_permutation_equivalence () =
+  let base_src = {|
+time_unit = 'days
+dimensions {
+  place    = [p0, p1, p2]
+  district = [d0, d1]
+  region   = [north, south]
+}
+compartments { S, I, R }
+stratify(by = place)
+parameters {
+  beta[region] : rate in [0.01, 2.0]
+  gamma        : rate in [0.01, 1.0]
+}
+tables {
+  dist_of[v: place]               : level(district) = [d0, d0, d1]
+  reg_of[d: district]             : level(region)   = [north, south]
+  C[src: region, dst: region]     : real            = [[2.0, 0.5], [0.5, 1.5]]
+}
+let I_reg[g in region] = sum(v in place where reg_of[dist_of[v]] == g, I[v])
+transitions {
+  inf[v in place] : S[v] --> I[v]
+    @ beta[reg_of[dist_of[v]]] * S[v] * sum(g in region, C[reg_of[dist_of[v]], g] * I_reg[g]) / (300 'count)
+  rec[v in place] : I[v] --> R[v] @ gamma * I[v]
+}
+init { S[v in place] = 100  I[v in place] = 2  R[v in place] = 0 }
+observations {
+  north_rec {
+    columns { time : time, n : count }
+    projected = sum(v in place where reg_of[dist_of[v]] == north, incidence(rec[v]))
+    n ~ poisson(rate = projected)
+    covers = closing_at(time, 7 'days)
+  }
+}
+simulate { from = 0 'days  to = 14 'days }
+|} in
+  (* Alpha-renamed binders (v -> x, g -> r) + named references + permuted named args *)
+  let permuted_src = {|
+time_unit = 'days
+dimensions {
+  place    = [p0, p1, p2]
+  district = [d0, d1]
+  region   = [north, south]
+}
+compartments { S, I, R }
+stratify(by = place)
+parameters {
+  beta[region] : rate in [0.01, 2.0]
+  gamma        : rate in [0.01, 1.0]
+}
+tables {
+  dist_of[v: place]               : level(district) = [d0, d0, d1]
+  reg_of[d: district]             : level(region)   = [north, south]
+  C[src: region, dst: region]     : real            = [[2.0, 0.5], [0.5, 1.5]]
+}
+let I_reg[r in region] = sum(x in place where reg_of[d = dist_of[v = x]] == r, I[place = x])
+transitions {
+  inf[x in place] : S[place = x] --> I[place = x]
+    @ beta[reg_of[d = dist_of[v = x]]] * S[place = x] * sum(r in region, C[dst = r, src = reg_of[d = dist_of[v = x]]] * I_reg[region = r]) / (300 'count)
+  rec[x in place] : I[place = x] --> R[place = x] @ gamma * I[place = x]
+}
+init { S[x in place] = 100  I[x in place] = 2  R[x in place] = 0 }
+observations {
+  north_rec {
+    columns { time : time, n : count }
+    projected = sum(x in place where reg_of[d = dist_of[v = x]] == north, incidence(rec[place = x]))
+    n ~ poisson(rate = projected)
+    covers = closing_at(time, 7 'days)
+  }
+}
+simulate { from = 0 'days  to = 14 'days }
+|} in
+  let d_base = expect_ok ~label:"base positional model" (compile_mem base_src) in
+  let d_perm = expect_ok ~label:"alpha-renamed + named + permuted model" (compile_mem permuted_src) in
+  Alcotest.(check string)
+    "alpha-renamed, named, and permuted-arg nested-map model emits byte-identical IR"
+    (model_json d_base) (model_json d_perm)
+
 let () =
   Alcotest.run "Level_tables"
     [ ( "level tables and static guards",
@@ -546,4 +624,6 @@ let () =
           Alcotest.test_case "shared noise, guarded sums, flow projections, named numeric guard" `Quick
             test_shared_noise_guarded_sums_and_flow_projections;
           Alcotest.test_case "consumer boundaries (E431) and guard refusals" `Quick
-            test_consumer_boundaries_and_guard_refusals ] ) ]
+            test_consumer_boundaries_and_guard_refusals;
+          Alcotest.test_case "alpha-renaming, named vs positional, and permuted args equivalence" `Quick
+            test_alpha_renaming_named_vs_positional_and_permutation_equivalence ] ) ]
