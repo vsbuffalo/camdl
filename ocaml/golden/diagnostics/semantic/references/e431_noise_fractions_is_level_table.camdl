@@ -1,0 +1,19 @@
+# invariant: the shares of a noise driver are numbers, not levels
+# spec: §9.8.1
+# expect: E431 Error
+time_unit = 'days
+dimensions {
+  cohort  = [k00, k01]
+  contact = [child, adult]
+  risk    = [child, adult]
+}
+compartments { S, I }
+stratify(by = cohort)
+parameters { beta : rate in [0.01, 1.0]  sigma : positive dim T in [0.01, 1.0] }
+tables {
+  mixing[cohort] : level(contact) = [child, adult]
+}
+noise { env[cohort] : gamma_white_noise(intensity = sigma, fractions = mixing) }
+transitions { inf[a in cohort] : S[a] --> I[a] @ beta * S[a] }
+init { S[a in cohort] = 100  I[a in cohort] = 1 }
+simulate { from = 0 'days  to = 5 'days }

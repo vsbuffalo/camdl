@@ -1,0 +1,18 @@
+# invariant: an initial condition is a number, not a level
+# spec: §15.3
+# expect: E431 Error
+time_unit = 'days
+dimensions {
+  cohort  = [k00, k01]
+  contact = [child, adult]
+  risk    = [child, adult]
+}
+compartments { S, I }
+stratify(by = cohort)
+parameters { beta : rate in [0.01, 1.0] }
+tables {
+  mixing[cohort] : level(contact) = [child, adult]
+}
+transitions { inf[a in cohort] : S[a] --> I[a] @ beta * S[a] }
+init { S[a in cohort] = mixing[a]  I[a in cohort] = 1 }
+simulate { from = 0 'days  to = 5 'days }

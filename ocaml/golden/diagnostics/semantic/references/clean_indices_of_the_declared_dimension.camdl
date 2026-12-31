@@ -1,0 +1,26 @@
+# invariant: levels, variables, named axes and a repeated axis are accepted on the dimension each slot declares
+# spec: §5.1
+# expect: (none)
+time_unit = 'days
+dimensions { age = [low, high]  risk = [low, high] }
+compartments { S, E, I, R }
+stratify(by = age)
+stratify(by = risk, only = [S, I, R])
+tables {
+  mu[age] : rate 'per_day = [0.01, 0.05]
+  C[src: age, dst: age] : real = [[2, 1], [1, 2]]
+}
+parameters {
+  beta  : rate in [0.01, 1.0]
+  gamma : rate in [0.01, 1.0]
+}
+let N = S + E + I + R
+let by_name[a in age] = mu[age = a]
+transitions {
+  inf[a in age, r in risk] : S[a, r] --> E[a]
+    @ (beta * sum(b in age, C[src = a, dst = b] * sum(q in risk, I[b, q])) / N + mu[low] + by_name[a]) * S[a, r]
+  prog[a in age] : E[a] --> I[a, low] via erlang(stages = 2, mean = 3 'days)
+  rec[a in age, r in risk] : I[a, r] --> R[a, r] @ gamma * I[a, r]
+}
+init { S[a in age, r in risk] = 100  E[low] = 2  E[high] = 2  I[a in age, r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }

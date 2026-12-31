@@ -1,0 +1,21 @@
+# invariant: `advance(D)` is an action of `events {}` only, so a reactive intervention cannot take it
+# spec: §13.5
+# expect: E429 Error
+time_unit = 'days
+dimensions { age = [a0, a1] }
+compartments { S, I }
+stratify(by = age)
+parameters { beta : rate in [0.01, 1.0] }
+transitions { inf[a in age] : S[a] --> I[a] @ beta * S[a] }
+observations {
+  cases {
+    columns { t : time, n : count }
+    projected = sum(a in age, incidence(inf[a]))
+    covers = closing_at(t, 1 'days)
+    emit_schedule = every 1 'days
+    n ~ poisson(rate = projected)
+  }
+}
+init { S[a in age] = 10  I[a in age] = 1 }
+reactive_interventions { react : when observed(cases) >= 1 { action = advance(age) } }
+simulate { from = 0 'days  to = 30 'days }

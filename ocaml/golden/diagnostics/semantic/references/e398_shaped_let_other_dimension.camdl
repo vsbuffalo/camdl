@@ -1,0 +1,14 @@
+# invariant: a let of one value per level is indexed by a variable of its own dimension
+# spec: §8
+# expect: E398 Error
+time_unit = 'days
+dimensions { age = [low, high]  risk = [low, high] }
+compartments { S, I }
+stratify(by = risk)
+parameters { beta : rate in [0.01, 1.0] }
+let w : age = [0.1, 0.2]
+transitions {
+  inf[r in risk] : S[r] --> I[r] @ beta * w[r] * S[r]
+}
+init { S[r in risk] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }

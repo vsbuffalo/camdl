@@ -1,0 +1,12 @@
+# invariant: `advance(D)` does not take the `at_day` schedule
+# spec: §13.5
+# expect: E429 Error
+time_unit = 'days
+dimensions { age = [a0, a1] }
+compartments { S, I }
+stratify(by = age)
+parameters { beta : rate in [0.01, 1.0] }
+transitions { inf[a in age] : S[a] --> I[a] @ beta * S[a] }
+init { S[a in age] = 10  I[a in age] = 1 }
+events { grow : advance(age) every 365 'days at_day 10 'days }
+simulate { from = 0 'days  to = 30 'days }

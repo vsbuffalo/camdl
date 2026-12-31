@@ -1,0 +1,15 @@
+# invariant: a level-table cell is a level name, not a number
+# spec: §6.1
+# expect: E430 Error
+time_unit = 'days
+dimensions {
+  place    = [v1, v2]
+  district = [d1, d2]
+}
+compartments { S, I }
+stratify(by = place)
+parameters { beta : rate in [0.01, 1.0] }
+tables { m[place] : level(district) = [1, d2] }
+transitions { inf[v in place] : S[v] --> I[v] @ beta * S[v] }
+init { S[v in place] = 100  I[v in place] = 1 }
+simulate { from = 0 'days  to = 5 'days }

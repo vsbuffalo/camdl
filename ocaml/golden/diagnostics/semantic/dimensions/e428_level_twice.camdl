@@ -1,0 +1,10 @@
+# invariant: an inline list names each level once
+# spec: §5
+# expect: E428 Error
+time_unit = 'days
+dimensions { cohort = [a, b, a] }
+compartments { S, I }
+parameters { beta : rate in [0.01, 1.0] }
+transitions { inf : S --> I @ beta * S }
+init { S = 100  I = 1 }
+simulate { from = 0 'days  to = 10 'days }

@@ -1,0 +1,18 @@
+# invariant: a let's own index variable is its own, whatever dimension a variable of that name has where the let is read
+# spec: §8.1
+# expect: (none)
+time_unit = 'days
+dimensions { age = [low, high]  risk = [low, high] }
+compartments { S, I }
+stratify(by = risk)
+parameters { beta : rate in [0.01, 1.0] }
+tables {
+  w[age] : real = [0.5, 0.5]
+  h[risk] : real = [1, 2]
+}
+let f[x in risk] = h[x]
+transitions {
+  inf[r in risk] : S[r] --> I[r] @ beta * S[r] * sum(x in age, w[x] * f[r])
+}
+init { S[r in risk] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }

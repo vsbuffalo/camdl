@@ -1,0 +1,13 @@
+# invariant: an initial condition is indexed by a variable of the compartment's dimension
+# spec: §15.2
+# expect: E398 Error
+time_unit = 'days
+dimensions { age = [low, high]  risk = [low, high] }
+compartments { S, I }
+stratify(by = risk)
+parameters { beta : rate in [0.01, 1.0] }
+transitions {
+  inf[r in risk] : S[r] --> I[r] @ beta * S[r]
+}
+init { S[a in age] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }

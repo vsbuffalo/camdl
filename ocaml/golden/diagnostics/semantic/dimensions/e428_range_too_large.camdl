@@ -1,0 +1,11 @@
+# invariant: a range has a bounded number of levels
+# spec: §5
+# expect: E428 Error
+time_unit = 'days
+dimensions { cohort = [k0..k20000] }
+compartments { S, I }
+stratify(by = cohort)
+parameters { beta : rate in [0.01, 1.0] }
+transitions { inf[c in cohort] : S[c] --> I[c] @ beta * S[c] }
+init { S[c in cohort] = 100  I[c in cohort] = 1 }
+simulate { from = 0 'days  to = 10 'days }

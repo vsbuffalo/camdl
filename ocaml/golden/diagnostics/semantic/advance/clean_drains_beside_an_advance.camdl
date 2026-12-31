@@ -1,0 +1,16 @@
+# invariant: the compiler accepts other drains on a promotion date, of the last level and of a promoted one; the run checks conflicts
+# spec: §13.5
+# expect: (none)
+time_unit = 'days
+dimensions { age = [a0, a1, a2] }
+compartments { S, I, Out }
+stratify(by = age, only = [S, I])
+parameters { beta : rate in [0.01, 1.0] }
+transitions { inf[a in age] : S[a] --> I[a] @ beta * S[a] }
+init { S[a in age] = 10  I[a in age] = 1 }
+events {
+  grow  : advance(age) at [1, 2]
+  leave : transfer(fraction = 1, from = S[a2], to = Out) at [1, 2]
+  vacc  : transfer(fraction = 0.5, from = S[a0], to = Out) at [2]
+}
+simulate { from = 0 'days  to = 30 'days }

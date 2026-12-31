@@ -1,0 +1,17 @@
+# invariant: an index is checked in a sum whose guard removes every member
+# spec: §9.3
+# expect: E398 Error, W202 Warning
+time_unit = 'days
+dimensions { age = [low, high]  risk = [low, high] }
+compartments { S, I }
+stratify(by = risk)
+parameters { beta : rate in [0.01, 1.0] }
+tables {
+  mu[age] : rate 'per_day = [0.3, 0.4]
+}
+transitions {
+  inf[r in risk] : S[r] --> I[r] 
+    @ (beta + sum(q in risk where q != low and q != high, mu[q])) * S[r]
+}
+init { S[r in risk] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }
