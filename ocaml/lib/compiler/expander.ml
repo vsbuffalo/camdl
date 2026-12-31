@@ -4400,17 +4400,11 @@ and level_of_index ctx env ~loc ~base ~items (axis : Domain_registry.axis) (e : 
     (match Hashtbl.find_opt ctx.level_tables name with
      | Some (Loaded { signature; cells })
        when Domain_registry.Domain_id.equal signature.lt_out_dim axis.domain ->
-       Result.map (fun vs -> cells.(cell_offset ctx vs))
+       Result.map (fun vs -> cells.(Domain_registry.cell_offset ctx.domains vs))
          (levels_of_items ctx env ~loc ~subject:(Table name) ~base:name
             ~axes:signature.lt_axes sub_items)
      | Some (Loaded _ | Rejected _) | None -> Error (not_in_slot ()))
   | _ -> Error (not_in_slot ())
-
-(** Row-major offset of the cell at [vs], one level per axis: the first axis
-    varies slowest. *)
-and cell_offset ctx (vs : Domain_registry.index_val list) : int =
-  List.fold_left (fun acc (v : Domain_registry.index_val) ->
-    acc * Domain_registry.level_count ctx.domains v.domain + v.ordinal) 0 vs
 
 (** The expanded name of the cell of [base] at [vs]: [S_child_north]. *)
 let cell_name ctx base (vs : Domain_registry.index_val list) : string =
@@ -5194,7 +5188,7 @@ let guard_cell ctx env ~loc tname items : (float, Diagnostics.diagnostic list) r
             table; a `where` predicate must be decidable before simulation (it may \
             reference index variables and constant tables only)" tname)
        | Some (cells, _) ->
-         let offset = cell_offset ctx vs in
+         let offset = Domain_registry.cell_offset ctx.domains vs in
          match if offset < Array.length cells then Some cells.(offset) else None with
          | Some (Ir.Const f) -> Ok f
          | Some _ ->
@@ -5240,7 +5234,7 @@ let rec eval_guard ctx env ~loc (g : guard) : guard_outcome =
          | Some (Rejected _) -> Error []
          | Some (Loaded { signature; cells }) ->
            Result.map (fun vs ->
-             Label { text = Domain_registry.level_label ctx.domains cells.(cell_offset ctx vs);
+             Label { text = Domain_registry.level_label ctx.domains cells.(Domain_registry.cell_offset ctx.domains vs);
                      bound = true })
              (levels_of_items ctx env ~loc ~subject:(Table name) ~base:name
                 ~axes:signature.lt_axes items)
@@ -6045,7 +6039,7 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
        (match resolve_items ctx env ~loc:idx_loc ~subject:(Table base_name)
                 ~written:name ~axes items with
         | Some vs ->
-          Ir.TableLookup (base_name, [Ir.Const (float_of_int (cell_offset ctx vs))])
+          Ir.TableLookup (base_name, [Ir.Const (float_of_int (Domain_registry.cell_offset ctx.domains vs))])
         | None -> Ir.Const 0.0)
      | Not_a_table | List_table _ | Level_table _ | Refused_table ->
        (* An axis over an undeclared dimension, reported at the declaration. *)
@@ -6091,7 +6085,7 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
                ~arity ~written:name ~dims:shape items with
        | None -> Ir.Const 0.0
        | Some vs ->
-         let idx = cell_offset ctx vs in
+         let idx = Domain_registry.cell_offset ctx.domains vs in
          match List.nth_opt flat idx with
          | Some cell -> normalize_expr (resolve_expr ctx env cell)
          | None ->
@@ -12685,8 +12679,7 @@ let expand_time_function_one ctx fname (env : (string * string) list)
            compiler here. *)
         let pairs = List.mapi (fun j lvl ->
           let positions = List.map (function None -> j | Some i -> i) fixed in
-          let off =
-            List.fold_left2 (fun acc pos size -> acc * size + pos) 0 positions sizes in
+          let off = Row_major.offset (List.combine sizes positions) in
           let cell = if off >= 0 && off < Array.length cells then cells.(off) else Ir.Const 0.0 in
           let t = match float_of_string_opt lvl with
             | Some f -> f
@@ -14666,7 +14659,7 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
                     ~written:td.tname ~axes items with
             | None -> Some ([], [])
             | Some vs ->
-            let cell = cell_offset ctx vs in
+            let cell = Domain_registry.cell_offset ctx.domains vs in
             match Hashtbl.find_opt ctx.external_table_map td.tname with
             | Some (ext, _) ->
               Some ([Ir.SchedList { table = td.tname; cell }], [ext.Ir.ext_name])

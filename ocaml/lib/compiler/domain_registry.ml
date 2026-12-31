@@ -123,6 +123,20 @@ let level_label reg (v : index_val) =
          v.ordinal ent.info.name);
   ent.levels.(v.ordinal)
 
+let axis_sizes reg axes = List.map (fun (a : axis) -> level_count reg a.domain) axes
+
+let cell_count reg axes = Row_major.cell_count (axis_sizes reg axes)
+
+let cell_offset reg vs =
+  Row_major.offset
+    (List.map (fun (v : index_val) -> (level_count reg v.domain, v.ordinal)) vs)
+
+let cell_at reg axes offset =
+  if offset < 0 || offset >= cell_count reg axes then
+    invalid_arg (Printf.sprintf "Domain_registry.cell_at: no cell at %d" offset);
+  List.map2 (fun (a : axis) ordinal -> { domain = a.domain; ordinal })
+    axes (Row_major.indices (axis_sizes reg axes) offset)
+
 let lookup_level reg id label =
   let arr = (find_entry_by_id reg id).levels in
   let n = Array.length arr in

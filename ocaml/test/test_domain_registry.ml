@@ -159,11 +159,37 @@ let test_resolve_axes () =
    | Error d -> Alcotest.(check string) "undeclared dim reported" "unknown" d
    | Ok _ -> Alcotest.fail "expected undeclared dimension error")
 
+(* A table over 2 x 3 x 2 levels: the last axis varies fastest, and
+   [cell_offset] and [cell_at] are inverse on every cell. *)
+let test_row_major_cells () =
+  let add reg (name, levels) =
+    snd (register_ok reg ~name ~levels
+           ~ordering:(Domain_registry.Ordered Domain_registry.Declared)
+           ~source:Domain_registry.Src_inline) in
+  let reg = List.fold_left add Domain_registry.empty
+      [ ("a", ["a0"; "a1"]); ("b", ["b0"; "b1"; "b2"]); ("c", ["c0"; "c1"]) ] in
+  let axes = match Domain_registry.resolve_dim_axes reg ["a"; "b"; "c"] with
+    | Ok axes -> axes | Error d -> Alcotest.failf "undeclared '%s'" d in
+  Alcotest.(check int) "cells" 12 (Domain_registry.cell_count reg axes);
+  let labels k =
+    List.map (Domain_registry.level_label reg) (Domain_registry.cell_at reg axes k) in
+  Alcotest.(check (list (list string))) "the last axis varies fastest"
+    [ ["a0"; "b0"; "c0"]; ["a0"; "b0"; "c1"]; ["a0"; "b1"; "c0"]; ["a1"; "b0"; "c0"] ]
+    (List.map labels [0; 1; 2; 6]);
+  for k = 0 to 11 do
+    Alcotest.(check int) "offset of the cell at k" k
+      (Domain_registry.cell_offset reg (Domain_registry.cell_at reg axes k))
+  done;
+  match Domain_registry.cell_at reg axes 12 with
+  | _ -> Alcotest.fail "a position past the last cell has a level"
+  | exception Invalid_argument _ -> ()
+
 let () =
   Alcotest.run "domain_registry" [
     "nominal", [
       Alcotest.test_case "distinct ids, duplicates, lookup" `Quick test_nominal_identity_and_lookup;
       Alcotest.test_case "resolve_axes" `Quick test_resolve_axes;
+      Alcotest.test_case "row-major cells" `Quick test_row_major_cells;
     ];
     "ordering", [
       Alcotest.test_case "as_ordered and adjacent_pairs" `Quick test_ordered_domain_and_adjacent_pairs;

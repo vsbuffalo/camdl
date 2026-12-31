@@ -1359,19 +1359,8 @@ let pp_val ppf = function
 (** The comma-separated level names of the cell at position [flat_i] of a
     table flattened in row-major order (last dimension fastest). *)
 let multi_index_label level_lists flat_i =
-  let n = List.length level_lists in
-  let sizes = List.map List.length level_lists in
-  let indices = Array.make n 0 in
-  let rem = ref flat_i in
-  let strides = Array.make n 1 in
-  for k = n - 2 downto 0 do
-    strides.(k) <- strides.(k + 1) * List.nth sizes (k + 1)
-  done;
-  for k = 0 to n - 1 do
-    indices.(k) <- !rem / strides.(k);
-    rem := !rem mod strides.(k)
-  done;
-  List.mapi (fun k levels -> List.nth levels indices.(k)) level_lists
+  Row_major.indices (List.map List.length level_lists) flat_i
+  |> List.map2 List.nth level_lists
   |> String.concat ","
 
 let run_tables ppf (model : Ir.model) ctx (pattern : string option) =

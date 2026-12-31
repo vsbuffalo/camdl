@@ -20,7 +20,7 @@ end
 (** A level of a specific dimension: its nominal identity and 0-based position
     in that dimension's level sequence. Declared [private] so valid ordinals
     can only be constructed through checked {!Domain_registry} operations
-    ({!lookup_level}, {!adjacent_pairs}). *)
+    ({!lookup_level}, {!cell_at}, {!adjacent_pairs}). *)
 type index_val = private {
   domain : Domain_id.t;
   ordinal : int;
@@ -117,6 +117,17 @@ val level_at : t -> Domain_id.t -> int -> string option
 
 (** Label of [v] within its dimension. *)
 val level_label : t -> index_val -> string
+
+(** Number of cells of a table over [axes]. *)
+val cell_count : t -> axis list -> int
+
+(** Row-major position ({!Row_major}) of the cell at one level per axis. *)
+val cell_offset : t -> index_val list -> int
+
+(** The level along each of [axes] of the cell at a row-major position, the
+    inverse of {!cell_offset}. Raises [Invalid_argument] unless the position is
+    in [0 .. cell_count - 1]. *)
+val cell_at : t -> axis list -> int -> index_val list
 
 (** Resolves a literal label inside [id] alone, without scanning other
     dimensions. *)
