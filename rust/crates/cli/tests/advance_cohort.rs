@@ -1,4 +1,4 @@
-//! Milestone C end-to-end 3-backend integration tests for `advance(D)`:
+//! `advance(D)` from model text to trajectory on the three backends:
 //! - §6.2 2-step fixture: exact `(100,80,50) -> (0,100,130) -> (0,0,230)` and
 //!   equivalence against explicit transfers across ODE, Gillespie, and
 //!   chain-binomial.
@@ -10,7 +10,9 @@
 //!   all 3 backends vs explicit `GroupedTransfer`.
 //! - Discrete-grid collision refusal on chain-binomial (`at [1]` vs `at [1.2]`
 //!   at `dt = 1`) while ODE applies them at distinct times.
-//! - Start-time (`at [0]`) promotion and `order_by` IR-hash identity.
+//! - Start-time (`at [0]`) promotion and `order_by` model-hash identity.
+//!
+//! Drains that conflict with an advancement are in `advance_drain_conflicts.rs`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -306,8 +308,8 @@ simulate { from = 0 'days  to = 1 'days }
 }
 
 #[test]
-fn start_time_grid_collision_and_order_by_identity() {
-    let dir = tempdir("grid_id");
+fn start_time_promotion_and_grid_collision() {
+    let dir = tempdir("grid");
     // Start-time promotion (at [0]) applies before first output at t=0
     let t0_src = r#"
 time_unit = 'days
@@ -344,40 +346,58 @@ simulate { from = 0 'days  to = 2 'days }
     let grid_ir = compile_ir(&dir, "grid", grid_src);
     run_sim_ok(&grid_ir, "ode", "1", &[], &dir.join("grid_ode.tsv"));
     let cb_out = run_sim_raw(&grid_ir, "chain-binomial", "1", &[], &dir.join("grid_cb.tsv"));
+    let cb_err = String::from_utf8_lossy(&cb_out.stderr);
     assert!(
         !cb_out.status.success(),
         "chain-binomial must refuse grid-snapped 1.5 drain collision at dt=1"
     );
+    let expected = "`transfer` fractions from compartment 'S_young' sum to 1.5 (1 + 0.5) at t=1: \
+                    events 'promote', 'vacc' each move a share of it at the same instant";
+    assert!(cb_err.contains(expected), "expected\n  {expected}\nin\n{cb_err}");
 
-    // Shuffled order_by file vs inline range produces identical compiled IR (and model_ir_hash)
-    std::fs::write(
-        dir.join("ord.tsv"),
-        "cohort\tord\nk02\t30\nk00\t10\nk01\t20\n",
-    )
-    .unwrap();
-    let inline_src = r#"
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The compiled model of an IR file.
+fn model_of(ir_path: &Path) -> ir::Model {
+    ir::from_str(&std::fs::read_to_string(ir_path).unwrap()).expect("parse IR")
+}
+
+/// A dimension read from a file with shuffled rows and an `order_by` key is the
+/// same model as the inline range in key order. Another key order is another
+/// model.
+#[test]
+fn an_ordered_dimension_file_is_the_model_of_its_key_order() {
+    let dir = tempdir("order_by");
+    let source = |dimension: &str| {
+        format!(
+            r#"
 time_unit = 'days
-dimensions { cohort = [k00..k02] }
-compartments { S }
+dimensions {{ cohort = {dimension} }}
+compartments {{ S }}
 stratify(by = cohort)
-init { S[c in cohort] = 10 }
-events { promote : advance(cohort) at [1] }
-simulate { from = 0 'days  to = 2 'days }
-"#;
-    let file_src = r#"
-time_unit = 'days
-dimensions { cohort = read("ord.tsv", column = "cohort", order_by = "ord") }
-compartments { S }
-stratify(by = cohort)
-init { S[c in cohort] = 10 }
-events { promote : advance(cohort) at [1] }
-simulate { from = 0 'days  to = 2 'days }
-"#;
-    let ir_inline = compile_ir(&dir, "id_inline", inline_src);
-    let ir_file = compile_ir(&dir, "id_file", file_src);
-    let j1: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&ir_inline).unwrap()).unwrap();
-    let j2: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&ir_file).unwrap()).unwrap();
-    assert_eq!(j1["compartments"], j2["compartments"]);
-    assert_eq!(j1["interventions"], j2["interventions"]);
+init {{ S[c in cohort] = 10 }}
+events {{ promote : advance(cohort) at [1] }}
+simulate {{ from = 0 'days  to = 2 'days }}
+"#
+        )
+    };
+    let from_file = |name: &str, rows: &str| {
+        std::fs::write(dir.join(format!("{name}.tsv")), format!("cohort\tord\n{rows}")).unwrap();
+        let dimension = format!("read(\"{name}.tsv\", column = \"cohort\", order_by = \"ord\")");
+        model_of(&compile_ir(&dir, name, &source(&dimension)))
+    };
+    let inline = model_of(&compile_ir(&dir, "inline", &source("[k00..k02]")));
+    let shuffled = from_file("shuffled", "k02\t30\nk00\t10\nk01\t20\n");
+    let reordered = from_file("reordered", "k02\t10\nk00\t20\nk01\t30\n");
+
+    let cells: Vec<&str> = inline.compartments.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(cells, ["S_k00", "S_k01", "S_k02"]);
+    assert_eq!(inline.interventions.len(), 1);
+    assert_eq!(inline.interventions[0].actions.len(), 2);
+
+    let hash = |m: &ir::Model| ir::model_hash::model_ir_hash(m).to_hex();
+    assert_eq!(hash(&inline), hash(&shuffled), "row order in the file must not matter");
+    assert_ne!(hash(&inline), hash(&reordered), "the key order is the order of advancement");
     let _ = std::fs::remove_dir_all(&dir);
 }
