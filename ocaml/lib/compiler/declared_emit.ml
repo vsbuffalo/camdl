@@ -403,21 +403,19 @@ let schedule_core env pos : Ast.schedule_core -> D.schedule_core = function
 (* ── Declarations ────────────────────────────────────────────────────────── *)
 
 let dimension env (de : dimensions_entry) : D.dimension_decl =
+  let info =
+    match Domain_registry.find_by_name env.ctx.Expander.domains de.dename with
+    | Some info -> info
+    | None ->
+      failwith (Printf.sprintf
+        "internal error: dimension '%s' of a successful compile is not \
+         registered" de.dename)
+  in
   { dd_name = de.dename;
-    dd_source = (match de.desrc with
-      | DInline _ | DInlineItems _ -> DsInline
-      | DRead { path; kwargs; _ } ->
-        let col =
-          match List.find_opt (fun (k, _, _) -> k = "column") kwargs with
-          | Some (_, v, _) -> v
-          | None -> (match kwargs with (_, v, _) :: _ -> v | [] -> "")
-        in
-        let order_by =
-          match List.find_opt (fun (k, _, _) -> k = "order_by") kwargs with
-          | Some (_, v, _) -> Some v
-          | None -> None
-        in
-        DsRead { ds_path = path; ds_column = col; ds_order_by = order_by });
+    dd_source = (match info.source with
+      | Src_file { path; column; order_by } ->
+        DsRead { ds_path = path; ds_column = column; ds_order_by = order_by }
+      | Src_inline | Src_range | Src_synthesized_stage -> DsInline);
     dd_levels = Expander.dim_levels_or_empty env.ctx de.dename;
     dd_text = text env de.despan }
 

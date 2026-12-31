@@ -1443,28 +1443,24 @@ type scenario_decl = {
   scspan   : loc;
 }
 
-(** One element inside an inline [dimensions {}] bracketed list. *)
+(** One element of an inline dimension list. *)
 type dim_item =
   | DItemLevel of string * loc
-      (** A single symbolic level, e.g. [adult]. *)
+      (** One level, [adult]. *)
   | DItemRange of string * string * loc
-      (** A symbolic range, e.g. [k00..k44], expanding in place in ascending
-          unit steps. *)
-  | DItemBadKw of string * string * loc
-      (** A keyword argument misplaced on an inline dimension list (such as
-          [order_by = "ord"]), kept so the expander reports a clear error. *)
+      (** A symbolic range, [k00..k44]: the levels from the first name to the
+          second in ascending unit steps. *)
 
 (** Where a dimension's levels come from. *)
 type dim_source =
-  | DInline of string list
-      (** [age = [child, adult]]: plain inline levels, in order. *)
-  | DInlineItems of dim_item list
-      (** [cohort = [k00..k44, adult]]: inline declaration containing at least
-          one symbolic range or invalid keyword clause. *)
-  | DRead   of { fn_name: string; path: string; kwargs: (string * string * loc) list }
+  | DInline of dim_item list
+      (** [age = [child, adult]] or [cohort = [k00..k44, adult]]: the levels,
+          in order. *)
+  | DRead   of { path: string; kwargs: (string * string * loc) list }
       (** [patch = read("data/pop.tsv", column = "patch", order_by = "ord")]:
-          the levels listed in a column of a data file, with optional
-          [order_by] numeric key column. *)
+          the levels listed in a column of a data file, ordered by a numeric
+          column when [order_by] names one. Each keyword is kept as written,
+          with its value and span; the expander checks them. *)
 
 (** One entry of the [dimensions] block: a named set of levels, such as age
     groups or patches, by which compartments are stratified and families are

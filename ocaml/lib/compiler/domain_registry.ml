@@ -303,5 +303,4 @@ let expand_dim_items_best_effort items =
       (match expand_symbolic_range ~lo ~hi with
        | Ok ls -> ls
        | Error _ -> [ lo; hi ])
-    | Ast.DItemBadKw _ -> []
   ) items

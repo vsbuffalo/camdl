@@ -611,8 +611,7 @@ let render_model ?(name = "model") ?(expand = []) (decls : declaration list) : r
     List.filter_map
       (fun (de : dimensions_entry) ->
         match de.desrc with
-        | DInline levels when List.mem de.dename expand -> Some (de.dename, levels)
-        | DInlineItems items when List.mem de.dename expand ->
+        | DInline items when List.mem de.dename expand ->
           Some (de.dename, Domain_registry.expand_dim_items_best_effort items)
         | _ -> None)
       dims
@@ -639,8 +638,7 @@ let render_model ?(name = "model") ?(expand = []) (decls : declaration list) : r
       List.filter_map
         (fun (de : dimensions_entry) ->
           match de.desrc with
-          | DInline levels -> Some (de.dename, levels)
-          | DInlineItems items -> Some (de.dename, Domain_registry.expand_dim_items_best_effort items)
+          | DInline items -> Some (de.dename, Domain_registry.expand_dim_items_best_effort items)
           | DRead _ -> None)
         dims;
     rm_params = List.concat_map (function DParameters ps -> List.map param_entry ps | _ -> []) decls;
@@ -1071,8 +1069,7 @@ let build_graph ?(name = "model") (decls : declaration list) : model_graph =
       List.map
         (fun (de : dimensions_entry) ->
           match de.desrc with
-          | DInline levels -> { gp_name = de.dename; gp_levels = levels }
-          | DInlineItems items ->
+          | DInline items ->
             { gp_name = de.dename; gp_levels = Domain_registry.expand_dim_items_best_effort items }
           | DRead _ -> { gp_name = de.dename; gp_levels = [] })
         dims;

@@ -2902,7 +2902,7 @@ let lower_via_transitions ctx =
 
         (* 1. Register the stage dimension (picked up by resolve_dimensions). *)
         ctx.dim_decls <- ctx.dim_decls @ [
-          { dename = dim_name; desrc = DInline stage_levels; dedoc = None;
+          { dename = dim_name; desrc = DInline (List.map (fun l -> DItemLevel (l, dummy_loc)) stage_levels); dedoc = None;
             despan = dummy_loc } ];
         (* 2. Stratify the source compartment by the stage dimension. This
               composes with any existing stratification of [src] (age by stage),
@@ -3499,20 +3499,11 @@ let resolve_dimensions ctx =
     let loc = diag_loc_of_ast_ctx ctx de.despan in
     let errors_before = count_errors ctx in
       let levels, ordering, source = match de.desrc with
-        | DInline vs ->
-          check_inline_dim_duplicates ctx ~loc ~dim_name:de.dename vs;
-          let source =
-            if is_synthesized_stage de.dename then Domain_registry.Src_synthesized_stage
-            else Domain_registry.Src_inline
-          in
-          (vs, Domain_registry.Ordered Domain_registry.Declared, source)
-        | DInlineItems items ->
-          let has_range = ref false in
+        | DInline items ->
           let expanded =
             List.concat_map (function
               | DItemLevel (v, _) -> [ v ]
               | DItemRange (lo, hi, rloc) ->
-                has_range := true;
                 let rdiag_loc = diag_loc_of_ast_ctx ctx rloc in
                 (match Domain_registry.expand_symbolic_range ~lo ~hi with
                  | Ok ls -> ls
@@ -3523,36 +3514,17 @@ let resolve_dimensions ctx =
                      ~message:(Printf.sprintf "dimension '%s': %s" de.dename msg)
                      ?hint
                      ();
-                   [])
-              | DItemBadKw (kw, _, kloc) ->
-                let kdiag_loc = diag_loc_of_ast_ctx ctx kloc in
-                Diagnostics.error ctx.diags
-                  ~code:"E428"
-                  ~loc:kdiag_loc
-                  ~message:(Printf.sprintf
-                    "dimension '%s': `%s = ...` is not allowed on an inline dimension list"
-                    de.dename kw)
-                  ~hint:"inline lists and symbolic ranges are ordered by declaration order; use `order_by` only with `read(...)`"
-                  ();
-                []
-            ) items
+                   [])) items
           in
           check_inline_dim_duplicates ctx ~loc ~dim_name:de.dename expanded;
           let source =
-            if !has_range then Domain_registry.Src_range
+            if is_synthesized_stage de.dename then Domain_registry.Src_synthesized_stage
+            else if List.exists (function DItemRange _ -> true | DItemLevel _ -> false) items
+            then Domain_registry.Src_range
             else Domain_registry.Src_inline
           in
           (expanded, Domain_registry.Ordered Domain_registry.Declared, source)
-        | DRead { fn_name; path; kwargs } ->
-          if fn_name <> "read" then
-            Diagnostics.error ctx.diags
-              ~code:"E275"
-              ~loc
-              ~message:(Printf.sprintf
-                "unknown dimension source function '%s' — use `read(...)`"
-                fn_name)
-              ~hint:"example: patch = read(\"pop.tsv\", column = \"patch\")"
-              ();
+        | DRead { path; kwargs } ->
           let col_ref = ref None in
           let order_by_ref = ref None in
           List.iter (fun (kw, v, kloc) ->

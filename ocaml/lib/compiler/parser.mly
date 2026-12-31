@@ -28,6 +28,24 @@
      typed wrapper here and no table of positions exists anywhere. *)
   let tpos k e ~sp ~ep = Time_pos.make k e (Parser_errors.ast_loc_of ~sp ~ep)
 
+  (* A dimension's levels come from an inline list or from `read(...)`; a call
+     to anything else is refused by name. *)
+  let check_dim_source_function ~sp ~ep fn =
+    if fn <> "read" then
+      Parser_errors.push_error_hint ~sp ~ep ~code:"E428"
+        ~msg:(Printf.sprintf
+          "unknown dimension source function '%s' — use `read(...)`" fn)
+        ~hint:"example: patch = read(\"pop.tsv\", column = \"patch\")"
+
+  (* An inline list is ordered as written, so it takes no keyword. *)
+  let refuse_inline_dim_keyword ~dim (kw, sp, ep) =
+    Parser_errors.push_error_hint ~sp ~ep ~code:"E428"
+      ~msg:(Printf.sprintf
+        "dimension '%s': `%s = ...` is not allowed on an inline dimension list"
+        dim kw)
+      ~hint:"inline lists and symbolic ranges are ordered by declaration order; \
+             use `order_by` only with `read(...)`"
+
   (* The names in a scenario's `enable`/`disable`/`compose` list (spec §17.1:
      `enable = [NAME, ...]`). gh#1203: anything else used to read as the
      empty list, so `enable = boost` enabled nothing and a non-name member
@@ -1983,32 +2001,44 @@ dim_entry_sep:
 
 dim_entry:
   | d = doc_opt name = IDENT EQ src = dim_source_expr 
-      { { dename = name; desrc = src; dedoc = d;
+      { let src, misplaced = src in
+        List.iter (refuse_inline_dim_keyword ~dim:name) misplaced;
+        { dename = name; desrc = src; dedoc = d;
           despan = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos } }
 
+(* A dimension's source, with the keywords written on an inline list. An inline
+   list takes none, and [dim_entry] refuses them because it has the dimension's
+   name. *)
 dim_source_expr:
-  | LBRACKET items = separated_list(COMMA, dim_item) RBRACKET
-      { if List.for_all (function DItemLevel _ -> true | _ -> false) items then
-          DInline (List.map (function DItemLevel (s, _) -> s | _ -> "") items)
-        else
-          DInlineItems items }
-  | LBRACKET items = separated_list(COMMA, dim_item) RBRACKET
-    LPAREN kvs = separated_nonempty_list(COMMA, dim_read_kw) RPAREN
-      { DInlineItems (items @ List.map (fun (k, v, l) -> DItemBadKw (k, v, l)) kvs) }
-  | fn = IDENT LPAREN LBRACKET items = separated_list(COMMA, dim_item) RBRACKET
-    COMMA kvs = separated_nonempty_list(COMMA, dim_read_kw) RPAREN
-      { ignore fn;
-        DInlineItems (items @ List.map (fun (k, v, l) -> DItemBadKw (k, v, l)) kvs) }
+  | src = inline_dim_list { src }
+  | src = inline_dim_list
+    LPAREN kvs = separated_nonempty_list(COMMA, misplaced_dim_kw) RPAREN
+      { let items, misplaced = src in (items, misplaced @ kvs) }
+  | fn = IDENT LPAREN src = inline_dim_list
+    COMMA kvs = separated_nonempty_list(COMMA, misplaced_dim_kw) RPAREN
+      { let items, misplaced = src in
+        check_dim_source_function ~sp:$startpos(fn) ~ep:$endpos(fn) fn;
+        (items, if fn = "read" then misplaced @ kvs else []) }
   | fn = IDENT LPAREN path = STRING COMMA kvs = separated_nonempty_list(COMMA, dim_read_kw) RPAREN
-      { DRead { fn_name = fn; path; kwargs = kvs } }
+      { check_dim_source_function ~sp:$startpos(fn) ~ep:$endpos(fn) fn;
+        (DRead { path; kwargs = kvs }, []) }
 
-dim_item:
+inline_dim_list:
+  | LBRACKET items = separated_list(COMMA, inline_dim_element) RBRACKET
+      { let items, misplaced = List.partition_map Fun.id items in
+        (DInline items, misplaced) }
+
+inline_dim_element:
   | v = IDENT
-      { DItemLevel (v, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
+      { Either.Left (DItemLevel (v, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos)) }
   | lo = IDENT DOTDOT hi = IDENT
-      { DItemRange (lo, hi, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
-  | kw = IDENT EQ v = STRING
-      { DItemBadKw (kw, v, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
+      { Either.Left (DItemRange (lo, hi, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos)) }
+  | kw = misplaced_dim_kw
+      { Either.Right kw }
+
+misplaced_dim_kw:
+  | kw = dim_read_kw
+      { let name, _, _ = kw in (name, $startpos, $endpos) }
 
 dim_read_kw:
   | kw = IDENT EQ v = STRING

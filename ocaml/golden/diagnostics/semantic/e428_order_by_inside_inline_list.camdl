@@ -1,0 +1,11 @@
+# invariant: an inline dimension list is ordered as written, so a keyword inside it is refused
+# spec: §5
+# expect: E428 Error
+time_unit = 'days
+dimensions { cohort = [a, b, order_by = "ord"] }
+compartments { S, I }
+stratify(by = cohort)
+parameters { gamma : rate }
+transitions { rec[c in cohort] : I[c] --> S[c] @ gamma * I[c] }
+init { I[c in cohort] = 1 }
+simulate { from = 0 'days  to = 10 'days }

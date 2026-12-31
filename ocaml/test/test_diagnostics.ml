@@ -603,6 +603,9 @@ let shared_codes : (string * string list) list = [
   "E200", ["doctest.ml"; "expander.ml"];
   (* an unknown or repeated keyword argument *)
   "E251", ["expander.ml"; "parser.mly"];
+  (* a dimension's declared levels are not usable: parser.mly refuses the
+     forms the tree has no place for, expander.ml checks the levels *)
+  "E428", ["expander.ml"; "parser.mly"];
   (* a constant expression whose value is NaN or infinite: compiler.ml
      renders Validate's report for an expression, expander.ml reports a typed
      `let` constant, which it evaluates itself (gh#1207) *)
