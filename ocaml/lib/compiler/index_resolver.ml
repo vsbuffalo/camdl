@@ -1,6 +1,7 @@
 type binder_kind =
   | BK_domain of Domain_registry.Domain_id.t
   | BK_comp
+  | BK_unknown
 
 type binder_entry = {
   var : string;
@@ -37,34 +38,26 @@ let render_binding = function
   | Ast.IComp v -> Printf.sprintf "%s in compartments" v
   | Ast.IStages (v, c) -> Printf.sprintf "%s in stages(%s)" v c
 
+let kind_over reg dim =
+  match Domain_registry.find_by_name reg dim with
+  | Some info -> BK_domain info.id
+  | None -> BK_unknown
+
 let env_of_bindings reg ~loc ibs =
   List.fold_left
     (fun env ib ->
-      let source_text = render_binding ib in
+      let entry var kind = { var; kind; source_text = render_binding ib; loc } in
       match ib with
-      | Ast.IBind (v, d) ->
-        (match Domain_registry.find_by_name reg d with
-         | Some info ->
-           { var = v; kind = BK_domain info.id; source_text; loc } :: env
-         | None -> env)
+      | Ast.IBind (v, d) -> entry v (kind_over reg d) :: env
       | Ast.IConsec (v, vn, d) ->
-        (match Domain_registry.find_by_name reg d with
-         | Some info ->
-           { var = vn; kind = BK_domain info.id; source_text; loc }
-           :: { var = v; kind = BK_domain info.id; source_text; loc }
-           :: env
-         | None -> env)
-      | Ast.IComp v ->
-        { var = v; kind = BK_comp; source_text; loc } :: env
-      | Ast.IStages _ -> env)
+        entry vn (kind_over reg d) :: entry v (kind_over reg d) :: env
+      | Ast.IComp v -> entry v BK_comp :: env
+      | Ast.IStages (v, _) -> entry v BK_unknown :: env)
     [] ibs
 
 let push_sum_binder reg ~loc ~var ~dim env =
-  match Domain_registry.find_by_name reg dim with
-  | Some info ->
-    let source_text = Printf.sprintf "%s in %s" var dim in
-    { var; kind = BK_domain info.id; source_text; loc } :: env
-  | None -> env
+  { var; kind = kind_over reg dim; source_text = Printf.sprintf "%s in %s" var dim; loc }
+  :: env
 
 let lookup_binder env var =
   List.find_opt (fun e -> String.equal e.var var) env
@@ -108,6 +101,7 @@ let mismatch_diag reg ~loc ~ref_text ~(axis : Domain_registry.axis)
     (entry : binder_entry) : Diagnostics.diagnostic option =
   let exp_info = Domain_registry.find_by_id reg axis.domain in
   match entry.kind with
+  | BK_unknown -> None
   | BK_domain act_id ->
     if Domain_registry.Domain_id.equal act_id axis.domain then None
     else if is_synthesized_stage reg act_id then
@@ -156,6 +150,18 @@ let mismatch_diag reg ~loc ~ref_text ~(axis : Domain_registry.axis)
               "use a binder of dimension '%s' or a literal level of '%s'"
               exp_info.name exp_info.name)
          ())
+
+let compartment_mismatch reg ~loc ~ref_text (entry : binder_entry) =
+  match entry.kind with
+  | BK_comp | BK_unknown -> None
+  | BK_domain id ->
+    Some
+      (Diagnostics.mk_error ~code:"E398" ~loc
+         ~message:
+           (Printf.sprintf "%s expects a compartment, but '%s' has type level(%s)"
+              ref_text entry.var (Domain_registry.find_by_id reg id).name)
+         ~detail:(Printf.sprintf "'%s' was bound by \"%s\"." entry.var entry.source_text)
+         ~hint:"use a `c in compartments` binder or a compartment's name" ())
 
 type misalignment =
   | Wrong_arity of { given : int; aligned : (Domain_registry.axis * Ast.expr) list }
@@ -236,8 +242,25 @@ let table_arity_error ~loc ~name ~(axes : Domain_registry.axis list) ~given =
                 (List.map (fun (a : Domain_registry.axis) -> a.label) axes)))
     ()
 
-let rec check_slot ~table reg env ~loc ~ref_text ~(axis : Domain_registry.axis)
-    (e : Ast.expr) : Diagnostics.diagnostic list =
+type unbound = Domain_registry.axis -> string -> Diagnostics.diagnostic list
+
+let not_a_level_error reg ~loc ~(axis : Domain_registry.axis) name =
+  Diagnostics.mk_error ~code:"E263" ~loc
+    ~message:(Printf.sprintf "'%s' is not a level of dimension '%s'" name
+                (Domain_registry.find_by_id reg axis.domain).name)
+    ~hint:(Printf.sprintf "valid levels: %s"
+      (match Domain_registry.level_names reg axis.domain with
+       | [] -> "(none)"
+       | ls -> String.concat ", " ls))
+    ()
+
+let must_be_a_level reg ~loc (axis : Domain_registry.axis) name =
+  match Domain_registry.lookup_level reg axis.domain name with
+  | Some _ -> []
+  | None -> [ not_a_level_error reg ~loc ~axis name ]
+
+let rec check_slot ~table ~(unbound : unbound) reg env ~loc ~ref_text
+    ~(axis : Domain_registry.axis) (e : Ast.expr) : Diagnostics.diagnostic list =
   let exp_info = Domain_registry.find_by_id reg axis.domain in
   match e with
   | Ast.EIdent (ident, _) ->
@@ -258,13 +281,14 @@ let rec check_slot ~table reg env ~loc ~ref_text ~(axis : Domain_registry.axis)
                   (String.concat ", "
                      (List.map (fun (a : Domain_registry.axis) -> a.label) lt.lt_axes)))
              () ]
-       | Not_a_table | Numeric_table _ | List_table _ | Refused_table -> [])
+       | Not_a_table | Numeric_table _ | List_table _ | Refused_table ->
+         unbound axis ident)
   | Ast.EIndex (sub_base, sub_items, _) ->
     (match table sub_base with
      | Refused_table -> []
      | Level_table lt ->
        let sub_diags =
-         check_reference ~table reg env ~loc ~subject:(Table sub_base)
+         check_reference ~table ~unbound reg env ~loc ~subject:(Table sub_base)
            ~base:sub_base ~axes:lt.lt_axes ~items:sub_items
        in
        if Domain_registry.Domain_id.equal lt.lt_out_dim axis.domain then sub_diags
@@ -309,12 +333,12 @@ let rec check_slot ~table reg env ~loc ~ref_text ~(axis : Domain_registry.axis)
         ~detail:"index slots accept only dimension binders, literal levels, and `level(D)` table lookups."
         () ]
 
-and check_reference ~table reg env ~loc ~subject ~base
+and check_reference ~table ~unbound ?arity reg env ~loc ~subject ~base
     ~(axes : Domain_registry.axis list) ~(items : Ast.index_item list)
     : Diagnostics.diagnostic list =
   let ref_text = format_ref base items in
   let check_slots =
-    List.concat_map (fun (axis, e) -> check_slot ~table reg env ~loc ~ref_text ~axis e)
+    List.concat_map (fun (axis, e) -> check_slot ~table ~unbound reg env ~loc ~ref_text ~axis e)
   in
   match align_items ~loc ~subject axes items with
   | Ok aligned -> check_slots aligned
@@ -323,7 +347,8 @@ and check_reference ~table reg env ~loc ~subject ~base
   | Error (Wrong_arity { given; aligned }) ->
     (match subject with
      | Table name -> [ table_arity_error ~loc ~name ~axes ~given ]
-     | Named _ -> check_slots aligned)
+     | Named _ ->
+       Option.to_list (Option.map (fun f -> f ~given) arity) @ check_slots aligned)
 
 let check_init_bindings reg ~loc ~comp ~(axes : Domain_registry.axis list)
     ~(bindings : Ast.index_binding list) : Diagnostics.diagnostic list =
@@ -399,16 +424,17 @@ type operand =
   | Not_indexable of string   (* an indexed parameter, compartment or unknown name *)
   | Refused_operand           (* reported where it is declared *)
 
-let classify_operand ~table reg env ~loc (i : Ast.guard_index)
+let classify_operand ~table ~unbound reg env ~loc (i : Ast.guard_index)
     : operand * Diagnostics.diagnostic list =
   let checked name axes items =
-    check_reference ~table reg env ~loc ~subject:(Table name) ~base:name ~axes ~items in
+    check_reference ~table ~unbound reg env ~loc ~subject:(Table name) ~base:name ~axes ~items in
   match i with
   | Ast.GiName (name, _) ->
     (match lookup_binder env name with
      | Some { kind = BK_domain dim; source_text; _ } ->
        (Level { dim; origin = source_text }, [])
      | Some { kind = BK_comp; _ } -> (Compartment_binder name, [])
+     | Some { kind = BK_unknown; _ } -> (Refused_operand, [])
      | None -> (Bare name, []))
   | Ast.GiLookup (name, items, _) ->
     (match table name with
@@ -422,16 +448,24 @@ let classify_operand ~table reg env ~loc (i : Ast.guard_index)
      | Not_a_table -> (Not_indexable name, [])
      | Refused_table -> (Refused_operand, []))
 
-let check_comparison ~table reg env ~loc ~lhs ~(op : Ast.relop) ~rhs
+let check_comparison ~table ~(unbound : unbound) ~unknown_name reg env ~loc ~lhs ~(op : Ast.relop) ~rhs
     : Diagnostics.diagnostic list =
   let text = comparison_text lhs op rhs in
   let dim_name d = (Domain_registry.find_by_id reg d).Domain_registry.name in
   let known_level name = Domain_registry.domains_containing_level reg name <> [] in
   let lhs_s = format_guard_index lhs and rhs_s = format_operand rhs in
-  let l, l_ds = classify_operand ~table reg env ~loc lhs in
+  let unbound axis name =
+    if known_level name then unbound axis name else unknown_name name in
+  let l, l_ds = classify_operand ~table ~unbound reg env ~loc lhs in
   let r, r_ds = match rhs with
     | Ast.GoNum f -> (Number f, [])
-    | Ast.GoIndex i -> classify_operand ~table reg env ~loc i
+    | Ast.GoIndex i -> classify_operand ~table ~unbound reg env ~loc i
+  in
+  (* A name compared with a numeric cell is a threshold, refused as one. *)
+  let name_ds operand other = match operand, other with
+    | Bare _, Numeric_cell -> []
+    | Bare n, _ when not (known_level n) -> unknown_name n
+    | _ -> []
   in
   let level_error message detail = [ level_consumer_error ~loc ~message ?detail () ] in
   let ordering_error d =
@@ -556,11 +590,11 @@ let check_comparison ~table reg env ~loc ~lhs ~(op : Ast.relop) ~rhs
            (Printf.sprintf "%s applies ordering operator '%s' to names" text (relop_str op))
            (Some "names support only equality (`==`) and inequality (`!=`) in `where` guards."))
   in
-  l_ds @ r_ds @ own
+  l_ds @ r_ds @ name_ds l r @ name_ds r l @ own
 
-let rec check_guard ~table reg env ~loc : Ast.guard -> (string * Diagnostics.diagnostic list) list =
-  function
+let rec check_guard ~table ~unbound ~unknown_name reg env ~loc
+    : Ast.guard -> Diagnostics.diagnostic list = function
   | GAnd (a, b) | GOr (a, b) ->
-    check_guard ~table reg env ~loc a @ check_guard ~table reg env ~loc b
-  | GCmp (lhs, op, rhs) ->
-    [ (comparison_text lhs op rhs, check_comparison ~table reg env ~loc ~lhs ~op ~rhs) ]
+    check_guard ~table ~unbound ~unknown_name reg env ~loc a
+    @ check_guard ~table ~unbound ~unknown_name reg env ~loc b
+  | GCmp (lhs, op, rhs) -> check_comparison ~table ~unbound ~unknown_name reg env ~loc ~lhs ~op ~rhs

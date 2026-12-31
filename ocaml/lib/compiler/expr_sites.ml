@@ -83,6 +83,10 @@ type site = {
          declaration or flow binding that introduces each *)
   flows   : (string * index_binding list) list;
       (* the indexed flow bindings of the observation stream *)
+  read_as : string option;
+      (* the name of the indexed or shaped [let] the site is the body of. Such a
+         body is resolved with the binders in scope at each use, a scalar [let]'s
+         with none. *)
   content : content;
 }
 
@@ -104,7 +108,7 @@ let instant_param_names (decls : declaration list) : string list =
 
 let site kind what loc ?(indices = []) contents : site list =
   let binders = List.map (fun ib -> (ib, loc)) indices in
-  List.map (fun content -> { kind; what; loc; binders; flows = []; content }) contents
+  List.map (fun content -> { kind; what; loc; binders; flows = []; read_as = None; content }) contents
 
 let time p = Time (Time_pos.Any p)
 let value e = Value e
@@ -201,7 +205,7 @@ let of_observation { oname; oindices; osource = _; ocolumns = _; oflow_lets; ome
     if ofl_indices = [] then None else Some (ofl_name, ofl_indices)) oflow_lets in
   let header = List.map (fun ib -> (ib, oloc)) oindices in
   let flow_let { ofl_name = _; ofl_indices; ofl_body; ofl_loc } =
-    { kind = Observation; what; loc = ofl_loc; flows; content = Value ofl_body;
+    { kind = Observation; what; loc = ofl_loc; flows; read_as = None; content = Value ofl_body;
       binders = header @ List.map (fun ib -> (ib, ofl_loc)) ofl_indices }
   in
   let projection = match oprojection with
@@ -305,9 +309,11 @@ let of_declaration ~instant_params (d : declaration) : site list =
   | DTimepoints tps ->
     List.concat_map (fun { tpname; tptime; tpspan } ->
       site Timepoint (Printf.sprintf "timepoint '%s'" tpname) tpspan [time tptime]) tps
-  | DLet { lname; lindices; lshape = _; lkind = _; ldim = _; lloc; lspan = _; lbody;
+  | DLet { lname; lindices; lshape; lkind = _; ldim = _; lloc; lspan = _; lbody;
            ldoc = _ } ->
-    site Let (Printf.sprintf "let binding '%s'" lname) lloc ~indices:lindices [Value lbody]
+    List.map (fun s ->
+        { s with read_as = if lindices = [] && lshape = None then None else Some lname })
+      (site Let (Printf.sprintf "let binding '%s'" lname) lloc ~indices:lindices [Value lbody])
   | DScenarios ss -> List.concat_map (of_scenario ~instant_params) ss
   | DBalance { bcomp; bexpr; bspan } ->
     site Balance (Printf.sprintf "balance '%s'" bcomp) bspan [Value bexpr]

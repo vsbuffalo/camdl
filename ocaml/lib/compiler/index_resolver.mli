@@ -16,6 +16,9 @@
 type binder_kind =
   | BK_domain of Domain_registry.Domain_id.t
   | BK_comp
+  | BK_unknown
+      (** A dimension that is not declared ([E263], reported at the binder), so
+          nothing can be said about where the variable is used. *)
 
 (** One active binder in lexical scope, with its declaration text and location
     for diagnostics. *)
@@ -58,13 +61,11 @@ type subject =
   | Named of { kind : string; name : string }
       (** Any other declaration: [{ kind = "compartment"; name = "S" }]. *)
 
-(** Builds a {!binder_env} from a declaration's index binders. Binders naming
-    undeclared dimensions are omitted (reported separately as [E263]). *)
+(** Builds a {!binder_env} from a declaration's index binders. *)
 val env_of_bindings :
   Domain_registry.t -> loc:Diagnostics.loc -> Ast.index_binding list -> binder_env
 
-(** Extends [env] with a reduction binder [var in dim]. Leaves [env] unchanged
-    when [dim] is undeclared. *)
+(** Extends [env] with a reduction binder [var in dim]. *)
 val push_sum_binder :
   Domain_registry.t ->
   loc:Diagnostics.loc ->
@@ -94,6 +95,16 @@ val level_consumer_error :
   ?hint:string ->
   unit ->
   Diagnostics.diagnostic
+
+(** The [E398] diagnostic for a level binder used where a family is indexed by a
+    compartment; [None] when the binder ranges over compartments. [ref_text] is
+    the reference as written. *)
+val compartment_mismatch :
+  Domain_registry.t ->
+  loc:Diagnostics.loc ->
+  ref_text:string ->
+  binder_entry ->
+  Diagnostics.diagnostic option
 
 (** Why the items of a reference do not line up with the declared axes. *)
 type misalignment =
@@ -126,13 +137,29 @@ val table_arity_error :
   given:int ->
   Diagnostics.diagnostic
 
+(** What to report about a name in an index slot that no binder in scope
+    declares, given the slot's axis. *)
+type unbound = Domain_registry.axis -> string -> Diagnostics.diagnostic list
+
+(** The [E263] diagnostic for a name that is no level of the axis's dimension. *)
+val not_a_level_error :
+  Domain_registry.t ->
+  loc:Diagnostics.loc ->
+  axis:Domain_registry.axis ->
+  string ->
+  Diagnostics.diagnostic
+
+(** The rule where every binder is in scope: the name is a literal level of the
+    axis's dimension, and [E263] otherwise. *)
+val must_be_a_level : Domain_registry.t -> loc:Diagnostics.loc -> unbound
+
 (** Checks the expression in one index slot: a binder must range over the
-    axis's dimension, and an indexed name must be a [level(D)] table that
-    returns it. [ref_text] is the enclosing reference as written. A name that
-    is not a binder is left to the caller that knows its value, since it may be
-    a literal level or a binder of the declaration that uses this one. *)
+    axis's dimension, an indexed name must be a [level(D)] table that returns
+    it, and any other name is judged by [unbound]. [ref_text] is the enclosing
+    reference as written. *)
 val check_slot :
   table:(string -> table_class) ->
+  unbound:unbound ->
   Domain_registry.t ->
   binder_env ->
   loc:Diagnostics.loc ->
@@ -143,9 +170,13 @@ val check_slot :
 
 (** Checks an indexed reference [base[items]] against its declared [axes] under
     [env], recursively checking nested [level(D)] lookups in index slots.
-    Returns every diagnostic found. *)
+    [arity] gives the diagnostic for the wrong number of indices on a [Named]
+    subject; without it only the indices that have an axis are checked. Returns
+    every diagnostic found. *)
 val check_reference :
   table:(string -> table_class) ->
+  unbound:unbound ->
+  ?arity:(given:int -> Diagnostics.diagnostic) ->
   Domain_registry.t ->
   binder_env ->
   loc:Diagnostics.loc ->
@@ -181,14 +212,15 @@ val undecidable_error :
   Diagnostics.diagnostic
 
 (** Checks every comparison of a static [where] guard, both sides of each [and]
-    and [or] included, before pruning runs. Returns each comparison's text with
-    the diagnostics it draws; an empty list means the comparison is one a guard
-    accepts, except for a name that is no level of any dimension, which the
-    expander reports ([E217]). *)
+    and [or] included, before pruning runs. [unknown_name] reports a name that
+    is no level of any dimension ([E217]); [unbound] judges any other name in
+    an index slot. Returns every diagnostic found. *)
 val check_guard :
   table:(string -> table_class) ->
+  unbound:unbound ->
+  unknown_name:(string -> Diagnostics.diagnostic list) ->
   Domain_registry.t ->
   binder_env ->
   loc:Diagnostics.loc ->
   Ast.guard ->
-  (string * Diagnostics.diagnostic list) list
+  Diagnostics.diagnostic list

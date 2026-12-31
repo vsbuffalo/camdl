@@ -25,7 +25,12 @@ wrong name are refused:
   (**E202**, **E263**, **E326**, **E332**, **E333**). Both operands of `and` and
   `or` are checked;
 - an index that is not a level of the axis it is used on (**E263**), in every
-  indexed reference, including a `let`;
+  indexed reference, including a `let`, a member its `where` guard removes and
+  the body of a `sum` that selects no level;
+- in a `let` that nothing reads, an index naming a level of another dimension
+  (**E263**) or the wrong number of indices (**E202**, **E299**);
+- a variable that ranges over a dimension, where a family is indexed by a
+  compartment (**E398**);
 - an `advance(D)` declaration that breaks a rule of its own (**E429**), also
   when its `where` guard is false;
 - indices on a name that takes none (**E299**, or **E100** when the name is not

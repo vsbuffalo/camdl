@@ -595,6 +595,10 @@ let shared_codes : (string * string list) list = [
      index columns: index_resolver.ml has the reference, expander.ml the
      schedule and data-file forms *)
   "E202", ["expander.ml"; "index_resolver.ml"];
+  (* a name that is no level of the dimension it indexes: index_resolver.ml has
+     an index slot, expander.ml the other places that name a dimension's level
+     or a dimension *)
+  "E263", ["expander.ml"; "index_resolver.ml"];
   (* a list table where a scalar, a dimension or a level is expected:
      index_resolver.ml has the `where` guard *)
   "E385", ["expander.ml"; "index_resolver.ml"];
