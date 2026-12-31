@@ -2137,10 +2137,8 @@ let test_intervention_transfer_count_kwarg () =
                       (count kwarg should not produce fraction-flavoured IR)"
      | _ -> Alcotest.fail "expected AbsoluteTransfer action")
 
-(* Multi-set: a block intervention with several `COMP = EXPR` assignments must
-   keep all of them (spec §13: "one or more assignments"). Before the fix, ast
-   `ivaction` was a single action and the parser fold kept only the last,
-   silently dropping the rest — a wrong compiled model for a documented feature. *)
+(* A block intervention with several `COMP = EXPR` assignments compiles to one
+   action per assignment (spec §13: "one or more assignments"). *)
 let test_intervention_multi_set () =
   let src = {|
     compartments { S, I, R }
