@@ -13,6 +13,43 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## Historical results advisory (2026-12-31)
+
+Earlier versions and development builds compiled the constructs below to a model
+other than the one written, with no message. A result computed from a model that
+uses one of them may be wrong. Each was reproduced with the development build at
+`36657bda0`; the tagged `v0.1.0-alpha` was not tested.
+
+| Construct                                                                                                             | What the compiled model did                               | Now                 |
+| --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ------------------- |
+| A variable over one dimension indexing another with the same level names: `mu[a]`, `a in age`, `mu` indexed by `risk` | Read `mu` at the `risk` level of the same name            | **E398**            |
+| A scalar `let` named like a member of an indexed `let`: `x[young]` and `x_young`                                      | Used one expression for both                              | **E278**            |
+| `let older[(a, old) in consecutive(age)] = S[old]`, the second variable spelled like a level                          | Every member read that level                              | Compiles, corrected |
+| `incidence(move[patch = north])`, the transition having two `patch` indices                                           | Observed `move[north, north]` alone                       | **E333**            |
+| `gamma[child]` on a parameter that takes no index                                                                     | Read the parameter `gamma_child`                          | **E299**            |
+| A variable over a dimension used as a name or a number: `k[low]`, `a * S[a]`                                          | Read the compartments or parameters named like the levels | **E431**            |
+| A dimension file whose header has an unnamed first column                                                             | Read every column one place to the left                   | **E383**            |
+| A numeric table's `read("w.tsv", column = "v")`                                                                       | Read the column named after the table                     | **E433**            |
+
+Recompile every model. One that is refused with a code above used that
+construct: apply the migration in the entry below that names the code and
+recompute its results. One that compiles is not thereby shown to be unaffected:
+the `consecutive` construct now compiles to the corrected model with no message.
+As a screening aid, this lists the files in which an indexed `let` binds a
+`consecutive` pair in its head; such a `let` is affected if the pair's second
+variable is spelled like a level:
+
+```
+perl -0777 -ne 'print "$ARGV\n" if /\blet\s+\w+\s*\[[^\]]*\bconsecutive\s*\(/' *.camdl
+```
+
+Other constructs in the entries dated 2026-12-30 are refused as a precaution,
+with no wrong result demonstrated: a compartment stratified twice (**E432**), a
+dimension with no levels (**E428**), a misspelled level in an unused `let`
+(**E263**), and a malformed row in a dimension file (**E206**).
+
+---
+
 ## 2026-12-30 — A table's `read(...)` refuses arguments it does not use
 
 **What.** The `read(...)` or `external(...)` of a table takes one path or name,
