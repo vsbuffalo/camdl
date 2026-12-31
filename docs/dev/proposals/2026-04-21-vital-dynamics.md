@@ -1,5 +1,6 @@
 ---
-status: Proposed
+status: Superseded
+superseded_by: 2026-12-30-typed-dimensions-level-tables-cohort-advancement.md
 date: 2026-04-21
 authors: camdl core
 supersedes: (none)
