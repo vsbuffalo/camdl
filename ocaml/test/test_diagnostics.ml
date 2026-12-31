@@ -265,6 +265,65 @@ let test_one_fault_one_diagnostic () =
              (List.map (fun (d : Diagnostics.diagnostic) ->
                 d.code ^ " " ^ d.message) ds))) faulty) single_fault_areas
 
+(* What a fixture's one diagnostic points at and says: the line and column where
+   it starts, and texts its message, detail and hint hold between them. *)
+let reported = [
+  "references/e398_table_other_dimension", (13, 36),
+    [ "mu[r] expects level(age) on axis age, but 'r' has type level(risk)";
+      {|'r' was bound by "r in risk"|}; "share labels"; "camdl docs language-changes" ];
+  "references/e398_table_named_axis_other_dimension", (13, 36),
+    [ "mu[age = r] expects level(age)" ];
+  "references/e398_binder_spelled_like_a_level", (13, 42),
+    [ "mu[low] expects level(age)"; {|"low in risk"|} ];
+  "references/e398_compartment_binder_cell_other_dimension", (11, 3),
+    [ "c[a] expects level(risk)"; "this holds for S, I" ];
+  "guards/e398_level_lookups_of_two_dimensions", (17, 15),
+    [ "mixing[a] (level(contact)) with wrong[a] (level(risk))" ];
+  "e399_consecutive_unordered_read", (16, 3),
+    [ "consecutive(patch) requires an ordered dimension"; "seir_defines_pop.tsv";
+      "order_by" ];
+  "advance/e399_advance_over_an_unordered_dimension", (11, 17),
+    [ "advance(age) requires an ordered dimension"; "unordered.tsv"; "order_by" ];
+  "e428_range_padding_mismatch", (6, 13), [ "'a01..a9'"; "a01..a09" ];
+  "dimensions/e428_range_padding_on_one_end", (5, 24), [ "'a1..a09'"; "a01..a09" ];
+  "e428_dimension_source_unknown_function", (5, 23),
+    [ "unknown dimension source function 'load'"; "read(...)" ];
+  "dimensions/e428_order_key_tied", (5, 14),
+    [ "order_tied.tsv"; {|column "ord"|}; "levels 'a' and 'b'" ];
+  "dimensions/e428_order_key_disagreeing", (5, 14),
+    [ "order_disagreeing.tsv"; {|column "ord"|}; "level 'a'"; "1 at row 2 vs 3 at row 4" ];
+  "dimensions/e428_order_key_blank", (5, 14),
+    [ "missing"; "order_blank.tsv"; {|column "ord"|}; "level 'b' (row 3)" ];
+  "dimensions/e428_order_key_not_a_number", (5, 14),
+    [ "'abc'"; "order_not_a_number.tsv"; {|column "ord"|}; "level 'b' (row 3)" ];
+  "dimensions/e428_order_key_column_missing", (5, 14),
+    [ "'ord' not found in data/order_column_missing.tsv" ];
+  "advance/e429_advance_one_level", (10, 20), [ "'age' has one level" ];
+  "e429_advance_real_compartment", (21, 13), [ "real compartment 'W'" ];
+  "tables/e430_level_table_unknown_level", (12, 44),
+    [ "(place=v2)"; "'bogus'"; "d1, d2" ];
+  "tables/e430_level_file_unknown_level", (15, 12),
+    [ "level_file_unknown_level.tsv row 2"; "'dX'"; "d1, d2" ];
+  "e431_level_in_numeric_expr", (15, 38),
+    [ "mixing[a] has type `level(contact)`"; "mu[mixing[a]]" ];
+  "guards/e431_level_ordered", (16, 15), [ "ordering operator '<'"; "`!=`" ];
+  "references/e431_index_is_numeric_lookup", (18, 50),
+    [ "num[a] is not a `level(...)` table" ];
+]
+
+let test_reported (name, position, parts) () =
+  let path = Filename.concat diagnostics_dir ("semantic/" ^ name ^ ".camdl") in
+  let ds = (Compiler.compile_outcome ~filename:path (read_file path)).diagnostics in
+  let code = String.uppercase_ascii (String.sub (Filename.basename name) 0 4) in
+  match List.filter (fun (d : Diagnostics.diagnostic) -> d.code = code) ds with
+  | [ d ] ->
+    Alcotest.(check (pair int int)) "line and column" position (d.loc.line, d.loc.col);
+    let text = String.concat "\n" (d.message :: List.filter_map Fun.id [ d.detail; d.hint ]) in
+    List.iter (fun part ->
+      if not (Compile_support.contains ~sub:part text) then
+        Alcotest.failf "no %S in:\n%s" part text) parts
+  | ds -> Alcotest.failf "expected one %s, got %d" code (List.length ds)
+
 (* ── Clean corpus ────────────────────────────────────────────────────────── *)
 
 (* (file basename, code) pairs expected to fire on the corpus. Each entry
@@ -1140,7 +1199,7 @@ let test_fixture_diagnostics_located () =
 
 let () =
   Alcotest.run "diagnostics" [
-    "dim_registry_accessor_a1", [
+    "dim_registry", [
       Alcotest.test_case "dim_registry is read through one accessor"
         `Quick test_dim_registry_single_lookup_site;
     ];
@@ -1149,6 +1208,9 @@ let () =
       Alcotest.test_case "one fault, one located diagnostic, no model" `Quick
         test_one_fault_one_diagnostic;
     ];
+    "reported",
+      List.map (fun ((name, _, _) as case) ->
+        Alcotest.test_case name `Quick (test_reported case)) reported;
     "corpus", [
       Alcotest.test_case "model corpus is diagnostic-clean" `Quick test_corpus_clean;
     ];

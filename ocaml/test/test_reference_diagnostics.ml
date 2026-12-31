@@ -2,6 +2,8 @@
    else the model gets wrong, and a model with one is never emitted. Each case
    gives the exact list of errors. *)
 
+open Compile_support
+
 let model ?(lets = "") ?(tables = "") ?(blocks = "") transitions =
   Printf.sprintf {|time_unit = 'days
 dimensions { age = [low, high]  risk = [low, high]  zone = [z1, z2] }
@@ -30,15 +32,10 @@ simulate { from = 0 'days  to = 10 'days }
        (List.mapi (Printf.sprintf "  t%d : S[low] --> I[low] @ beta * S[low] * %s") transitions))
     blocks
 
-let render (d : Diagnostics.diagnostic) = d.code ^ " " ^ d.message
-
-let errors (diagnostics : Diagnostics.diagnostic list) =
-  List.sort compare
-    (List.filter_map (fun (d : Diagnostics.diagnostic) ->
-      if d.severity = Diagnostics.Error then Some (render d) else None) diagnostics)
+let errors diagnostics = List.sort compare (List.map render (errors_of diagnostics))
 
 let refused name src expected () =
-  let out = Compiler.compile_outcome ~filename:"refs.camdl" src in
+  let out = compile src in
   Alcotest.(check (list string)) name (List.sort compare expected) (errors out.diagnostics);
   Alcotest.(check bool) (name ^ ": no model") true (out.value = None)
 
@@ -129,7 +126,7 @@ let unreached = [
    The faults the check before expansion cannot place, an unbound name that is
    no level, leave the model whole. *)
 let test_unused_let_open_name () =
-  let out = Compiler.compile_outcome ~filename:"refs.camdl"
+  let out = compile
       (model ~lets:"let x[r in risk] = k[q] * k[r]" []) in
   Alcotest.(check (list string)) "errors" [] (errors out.diagnostics);
   Alcotest.(check bool) "model" true (out.value <> None)

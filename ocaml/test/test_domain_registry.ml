@@ -106,11 +106,11 @@ let test_ordered_domain_and_adjacent_pairs () =
    | Ok _ -> Alcotest.fail "unordered domain must fail as_ordered"
    | Error d ->
      Alcotest.(check string) "code is E399" "E399" d.code;
-     Alcotest.(check bool) "message names construct" true
-       (String.length d.message > 0 && String.starts_with ~prefix:"advance(patch)" d.message);
-     let detail = Option.value ~default:"" d.detail in
-     Alcotest.(check bool) "detail names file" true
-       (String.length detail > 0 && String.starts_with ~prefix:"patch comes from read(\"patches.tsv\"" detail))
+     Alcotest.(check string) "message names the construct"
+       "advance(patch) requires an ordered dimension" d.message;
+     Alcotest.(check (option string)) "detail names the file"
+       (Some "patch comes from read(\"patches.tsv\", column = \"patch\") without an order key.")
+       d.detail)
 
 let test_symbolic_range_expansion () =
   (match Domain_registry.expand_symbolic_range ~lo:"k00" ~hi:"k03" with
@@ -129,10 +129,9 @@ let test_symbolic_range_expansion () =
    | Error (m, _) -> Alcotest.fail m);
   (match Domain_registry.expand_symbolic_range ~lo:"a01" ~hi:"a9" with
    | Ok _ -> Alcotest.fail "a01..a9 must fail width check"
-   | Error (_, Some h) ->
-     Alcotest.(check bool) "hint suggests a01..a09" true
-       (String.length h > 0)
-   | Error (_, None) -> Alcotest.fail "expected hint for a01..a09");
+   | Error (_, hint) ->
+     Alcotest.(check (option string)) "hint"
+       (Some "use equal zero-padded widths: a01..a09") hint);
   (match Domain_registry.expand_symbolic_range ~lo:"k10" ~hi:"k01" with
    | Ok _ -> Alcotest.fail "descending must fail"
    | Error _ -> ());

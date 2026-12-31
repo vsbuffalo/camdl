@@ -175,7 +175,7 @@
 (test
  (name test_diagnostics)
  (modules test_diagnostics)
- (libraries compiler ir alcotest yojson)
+ (libraries compile_support compiler ir alcotest yojson)
  (deps (source_tree ../golden)))
 
 
@@ -261,36 +261,28 @@
 ; 2026-11-17-unified-staged-residence): JSON, the validator's shape rules
 ; (E521) and the derivative of its fraction.
 (test
- (name test_domain_registry)
- (modules test_domain_registry)
- (libraries compiler ir alcotest))
-
-(test
- (name test_nominal_indices)
- (modules test_nominal_indices)
- (libraries compiler ir alcotest))
-
-(test
- (name test_reference_diagnostics)
- (modules test_reference_diagnostics)
- (libraries compiler ir alcotest yojson))
-
-(test
- (name test_ordered_dimensions)
- (modules test_ordered_dimensions)
- (libraries compiler ir alcotest yojson unix))
-
-(test
- (name test_advance)
- (modules test_advance)
- (libraries compiler ir alcotest yojson unix))
-
-(test
- (name test_level_tables)
- (modules test_level_tables)
- (libraries compiler ir alcotest yojson unix))
-
-(test
  (name test_grouped_transfer_ir)
  (modules test_grouped_transfer_ir)
  (libraries compiler ir alcotest yojson))
+
+; Compiling model text and reading the result, shared by the tests below.
+(library
+ (name compile_support)
+ (modules compile_support)
+ (libraries compiler ir alcotest yojson))
+
+; Typed dimensions, level tables and `advance(D)` (proposal
+; 2026-12-30-typed-dimensions-level-tables-cohort-advancement): the registry of
+; dimensions, and what each construct compiles to. Refusals are fixtures run by
+; test_diagnostics, except where a test compares messages of several faults.
+(test
+ (name test_domain_registry)
+ (modules test_domain_registry)
+ (libraries compiler alcotest))
+
+(tests
+ (names test_nominal_indices test_reference_diagnostics test_ordered_dimensions
+  test_advance test_level_tables)
+ (modules test_nominal_indices test_reference_diagnostics
+  test_ordered_dimensions test_advance test_level_tables)
+ (libraries compile_support compiler ir alcotest yojson))

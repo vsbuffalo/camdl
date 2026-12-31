@@ -1,91 +1,10 @@
-(* Scheduled cohort advancement (`advance(D)` in `events {}`). Verifies lowering
-   to simultaneous full-fraction transfers, same-family Erlang stage
-   preservation, mixed population shapes, excluded derived and unaffected
-   families, one schedule shared by all transfers, the inspection summary, that
-   `advance` is not reserved, and the refusals of the declaration (E429, E399).
-   Fixtures under golden/diagnostics/semantic/advance/ hold further refusals. *)
+(* What `advance(D)` in `events {}` lowers to: one event of simultaneous
+   full-fraction transfers, over which compartments, with one schedule. The
+   refusals of the declaration are fixtures under
+   golden/diagnostics/semantic/advance/; runs are in
+   rust/crates/cli/tests/advance_cohort.rs. *)
 
-let with_temp_dir f =
-  let base = Filename.get_temp_dir_name () in
-  let dir = Filename.concat base (Printf.sprintf "camdl_c_test_%d_%d" (Unix.getpid ()) (Random.int 1_000_000)) in
-  Unix.mkdir dir 0o700;
-  Fun.protect
-    ~finally:(fun () ->
-      let entries = Sys.readdir dir in
-      Array.iter (fun e -> try Sys.remove (Filename.concat dir e) with _ -> ()) entries;
-      try Unix.rmdir dir with _ -> ())
-    (fun () -> f dir)
-
-let write_file path content =
-  let oc = open_out path in
-  Fun.protect ~finally:(fun () -> close_out oc) (fun () -> output_string oc content)
-
-let compile_mem src =
-  let out = Compiler.compile_outcome ~filename:"test_advance.camdl" src in
-  let errs =
-    List.filter (fun (d : Diagnostics.diagnostic) -> d.severity = Diagnostics.Error) out.diagnostics
-  in
-  match out.value with
-  | Some d when errs = [] -> Ok d
-  | _ -> Error errs
-
-let compile_in_dir ~dir src =
-  let p = Filename.concat dir "model.camdl" in
-  write_file p src;
-  let out = Compiler.compile_outcome ~filename:p src in
-  let errs =
-    List.filter (fun (d : Diagnostics.diagnostic) -> d.severity = Diagnostics.Error) out.diagnostics
-  in
-  match out.value with
-  | Some d when errs = [] -> Ok d
-  | _ -> Error errs
-
-let expect_ok ~label = function
-  | Ok d -> d
-  | Error diags ->
-    Alcotest.failf "%s: expected clean compile, got:\n%s" label
-      (String.concat "\n"
-         (List.map (fun (d : Diagnostics.diagnostic) ->
-            Printf.sprintf "%s: %s" d.code d.message) diags))
-
-let expect_error_code ~code ~label = function
-  | Ok _ -> Alcotest.failf "%s: expected %s, but compiled cleanly" label code
-  | Error diags ->
-    let codes = List.map (fun (d : Diagnostics.diagnostic) -> d.code) diags in
-    if not (List.mem code codes) then
-      Alcotest.failf "%s: expected %s, got [%s]\n%s" label code
-        (String.concat ", " codes)
-        (String.concat "\n"
-           (List.map (fun (d : Diagnostics.diagnostic) ->
-              Printf.sprintf "%s: %s" d.code d.message) diags))
-
-let expect_error_with_parts ~code ~label ~parts = function
-  | Ok _ -> Alcotest.failf "%s: expected %s, but compiled cleanly" label code
-  | Error diags ->
-    let matching = List.filter (fun (d : Diagnostics.diagnostic) -> d.code = code) diags in
-    if matching = [] then
-      Alcotest.failf "%s: expected %s, got [%s]" label code
-        (String.concat ", " (List.map (fun (d : Diagnostics.diagnostic) -> d.code) diags));
-    let combined =
-      String.concat "\n"
-        (List.map (fun (d : Diagnostics.diagnostic) ->
-           String.concat " "
-             [ d.message; Option.value ~default:"" d.detail; Option.value ~default:"" d.hint ])
-           matching)
-    in
-    let has_sub hay needle =
-      let hl = String.length hay and nl = String.length needle in
-      let rec loop i =
-        if i + nl > hl then false
-        else if String.sub hay i nl = needle then true
-        else loop (i + 1)
-      in
-      loop 0
-    in
-    List.iter (fun p ->
-      if not (has_sub combined p) then
-        Alcotest.failf "%s: %s missing %S in:\n%s" label code p combined
-    ) parts
+open Compile_support
 
 let describe_action = function
   | Ir.FractionTransfer { src; dst; fraction = Ir.Const f; _ } ->
@@ -97,55 +16,40 @@ let describe_action = function
     Printf.sprintf "grouped(%g:[%s])" f (String.concat "," ps)
   | _ -> "other"
 
-let test_reference_expansion_and_two_level () =
-  (* §6.2 fixture: 3 levels -> 1 Event intervention with 2 simultaneous
-     FractionTransfer(1.0) actions sharing one AtTimes [1.; 2.] schedule. *)
-  let src = {|
+let only_event (d : Compiler.compile_detail) =
+  match d.model.interventions with
+  | [ iv ] -> iv
+  | ivs -> Alcotest.failf "expected one event, got %d" (List.length ivs)
+
+let transfers d = List.map describe_action (only_event d).actions
+
+let check_transfers = Alcotest.(check (list string))
+
+let one_family levels =
+  compile_ok ~label:levels (Printf.sprintf {|
 time_unit = 'days
-dimensions { age = [young, middle, old] }
+dimensions { age = [%s] }
 compartments { S }
 stratify(by = age)
-init { S[young] = 100  S[middle] = 80  S[old] = 50 }
+init { S[a in age] = 10 }
 events { promote : advance(age) at [1, 2] }
 simulate { from = 0 'days  to = 2 'days }
-|} in
-  let d = expect_ok ~label:"§6.2 fixture" (compile_mem src) in
-  Alcotest.(check int) "1 Ir.intervention emitted" 1 (List.length d.model.interventions);
-  let iv = List.hd d.model.interventions in
-  Alcotest.(check string) "event name" "promote" iv.name;
-  Alcotest.(check bool) "kind is Event" true (iv.kind = Ir.Event);
-  Alcotest.(check bool) "shared schedule AtTimes [1.; 2.]" true
+|} levels)
+
+let test_one_event_of_adjacent_transfers () =
+  let d = one_family "young, middle, old" in
+  let iv = only_event d in
+  Alcotest.(check string) "name" "promote" iv.name;
+  Alcotest.(check bool) "an event" true (iv.kind = Ir.Event);
+  Alcotest.(check bool) "at days 1 and 2" true
     (iv.fire = Ir.Scheduled (Ir.AtTimes [ 1.0; 2.0 ]));
-  Alcotest.(check (list string)) "generated transfers"
-    [ "frac(1:S_young->S_middle)"; "frac(1:S_middle->S_old)" ]
-    (List.map describe_action iv.actions);
+  check_transfers "three levels"
+    [ "frac(1:S_young->S_middle)"; "frac(1:S_middle->S_old)" ] (transfers d);
+  check_transfers "two levels" [ "frac(1:S_young->S_old)" ]
+    (transfers (one_family "young, old"))
 
-  (* 2-level minimal case *)
-  let src2 = {|
-time_unit = 'days
-dimensions { age = [young, old] }
-compartments { S }
-stratify(by = age)
-init { S[young] = 100  S[old] = 50 }
-events { promote : advance(age) at [1] }
-simulate { from = 0 'days  to = 2 'days }
-|} in
-  let d2 = expect_ok ~label:"2-level advance" (compile_mem src2) in
-  let iv2 = List.hd d2.model.interventions in
-  Alcotest.(check (list string)) "2-level generates 1 transfer"
-    [ "frac(1:S_young->S_old)" ]
-    (List.map describe_action iv2.actions)
-
-let test_mixed_shapes_staged_derived_and_inspect () =
-  (* Mixed population shapes:
-     - S[age, vax] -> 2 vax strata x 2 age pairs = 4 FractionTransfers
-     - E[age] (via erlang 2 stages) -> 2 GroupedTransfers preserving s1->s1, s2->s2
-     - I[age] -> 2 FractionTransfers
-     - W[patch] -> unaffected vector (no age axis)
-     - R : derived = 1000 - S - E - I -> excluded derived compartment
-     - Infected : derived, which reads E and I through a `let` -> excluded
-     - Mosquitoes : derived = W -> no part of the advancement *)
-  let src = {|
+let test_families () =
+  let d = compile_ok ~label:"mixed families" {|
 time_unit = 'days
 dimensions {
   age   = [a0, a1, a2]
@@ -182,17 +86,15 @@ init {
 }
 simulate { from = 0 'days  to = 30 'days }
 |} in
-  let d = expect_ok ~label:"mixed shapes + staged + derived" (compile_mem src) in
-  let iv = List.hd d.model.interventions in
-  let descs = List.map describe_action iv.actions in
-  Alcotest.(check int) "8 generated transfers (4 S + 2 staged E + 2 I)" 8 (List.length descs);
-  Alcotest.(check bool) "S[a0,u]->S[a1,u]" true (List.mem "frac(1:S_a0_u->S_a1_u)" descs);
-  Alcotest.(check bool) "S[a1,v]->S[a2,v]" true (List.mem "frac(1:S_a1_v->S_a2_v)" descs);
-  Alcotest.(check bool) "E[a0]->E[a1] preserves stages" true
-    (List.mem "grouped(1:[E_a0_s1->E_a1_s1,E_a0_s2->E_a1_s2])" descs);
-  Alcotest.(check bool) "E[a1]->E[a2] preserves stages" true
-    (List.mem "grouped(1:[E_a1_s1->E_a2_s1,E_a1_s2->E_a2_s2])" descs);
-  Alcotest.(check bool) "I[a0]->I[a1]" true (List.mem "frac(1:I_a0->I_a1)" descs);
+  (* Each stratum of `vax` moves within itself, and each stage of `E` to the
+     same stage. *)
+  check_transfers "transfers"
+    [ "frac(1:S_a0_u->S_a1_u)"; "frac(1:S_a1_u->S_a2_u)";
+      "frac(1:S_a0_v->S_a1_v)"; "frac(1:S_a1_v->S_a2_v)";
+      "grouped(1:[E_a0_s1->E_a1_s1,E_a0_s2->E_a1_s2])";
+      "grouped(1:[E_a1_s1->E_a2_s1,E_a1_s2->E_a2_s2])";
+      "frac(1:I_a0->I_a1)"; "frac(1:I_a1->I_a2)" ]
+    (transfers d);
   let families = Expander.advance_families d.ctx "age" in
   let names = Alcotest.(list string) in
   Alcotest.check names "enrolled" [ "S"; "E"; "I" ] families.af_enrolled;
@@ -209,20 +111,33 @@ simulate { from = 0 'days  to = 30 'days }
     [ "advancement     promote: advance(age) -> 8 generated transfers";
       "enrolled: [S, E (staged), I]; excluded derived: [R, Infected]; unaffected: [W]" ]
 
-let test_contextual_non_reserved_and_schedule_sharing () =
-  (* `advance` is NOT globally reserved: a parameter named `advance` still compiles *)
-  let src_ident = {|
+(* The event text is the same in both models; only the compartments differ. *)
+let test_a_new_compartment_is_enrolled () =
+  let model compartments =
+    transfers (compile_ok ~label:compartments (Printf.sprintf {|
+time_unit = 'days
+dimensions { age = [a0, a1] }
+compartments { %s }
+stratify(by = age)
+init { S[a in age] = 10 }
+events { promote : advance(age) at [1] }
+simulate { from = 0 'days  to = 2 'days }
+|} compartments)) in
+  check_transfers "S" [ "frac(1:S_a0->S_a1)" ] (model "S");
+  check_transfers "S and Q" [ "frac(1:S_a0->S_a1)"; "frac(1:Q_a0->Q_a1)" ] (model "S, Q")
+
+let test_advance_is_not_reserved () =
+  ignore (compile_ok ~label:"a parameter named advance" {|
 time_unit = 'days
 compartments { S, I }
 parameters { advance : rate in [0.01, 1.0] }
 transitions { inf : S --> I @ advance * S }
 init { S = 100  I = 1 }
 simulate { from = 0 'days  to = 10 'days }
-|} in
-  ignore (expect_ok ~label:"advance as parameter name" (compile_mem src_ident));
+|})
 
-  (* 45-cohort x 4 compartments with 60 schedule dates: schedule stored ONCE *)
-  let src_large = {|
+let test_the_schedule_is_stored_once () =
+  let d = compile_ok ~label:"45 levels" {|
 time_unit = 'days
 dimensions { cohort = [k00..k44] }
 compartments { M, S, I, R }
@@ -231,194 +146,18 @@ tables {
   terms : instant[] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
 }
 events { promote : advance(cohort) at terms }
-init { M[c in cohort] = 10  S[c in cohort] = 100  I[c in cohort] = 0  R[c in cohort] = 0 }
+init { M[c in cohort] = 10  S[c in cohort] = 100 }
 simulate { from = 0 'days  to = 120 'days }
 |} in
-  let d = expect_ok ~label:"45-cohort schedule sharing" (compile_mem src_large) in
-  Alcotest.(check int) "single Ir.intervention shares schedule" 1 (List.length d.model.interventions);
-  let iv = List.hd d.model.interventions in
-  Alcotest.(check int) "4 * 44 = 176 transfers in 1 event" 176 (List.length iv.actions)
-
-let test_refusals_and_accepted_drains () =
-  (* 1. In interventions {} -> E429 *)
-  expect_error_code ~code:"E429" ~label:"advance in interventions"
-    (compile_mem {|
-time_unit = 'days
-dimensions { age = [a0, a1] }
-compartments { S }
-stratify(by = age)
-init { S[a in age] = 10 }
-interventions { p : advance(age) at [1] }
-simulate { from = 0 'days  to = 2 'days }
-|});
-
-  (* 2. In reactive_interventions {} -> E429 *)
-  expect_error_code ~code:"E429" ~label:"advance in reactive_interventions"
-    (compile_mem {|
-time_unit = 'days
-dimensions { age = [a0, a1] }
-compartments { S, I }
-stratify(by = age)
-parameters { beta : rate in [0.01, 1.0] }
-transitions { inf[a in age] : S[a] --> I[a] @ beta * S[a] }
-init { S[a in age] = 10  I[a in age] = 1 }
-observations {
-  cases {
-    columns { time : time, n_cases : count }
-    projected = sum(a in age, incidence(inf[a]))
-    n_cases ~ poisson(rate = projected)
-    covers = closing_at(time, 1 'days)
-    emit_schedule = every 1 'days
-  }
-}
-reactive_interventions {
-  r : when observed(cases) >= 1 { action = advance(age) }
-}
-simulate { from = 0 'days  to = 5 'days }
-|});
-
-  (* 3. Indexed advance -> E429 *)
-  expect_error_code ~code:"E429" ~label:"indexed advance"
-    (compile_mem {|
-time_unit = 'days
-dimensions { age = [a0, a1]  patch = [p0, p1] }
-compartments { S }
-stratify(by = age)
-stratify(by = patch)
-init { S[a in age, p in patch] = 10 }
-events { promote[p in patch] : advance(age) at [1] }
-simulate { from = 0 'days  to = 2 'days }
-|});
-
-  (* 4. Guarded advance -> E429 *)
-  expect_error_code ~code:"E429" ~label:"guarded advance"
-    (compile_mem {|
-time_unit = 'days
-dimensions { age = [a0, a1] }
-compartments { S }
-stratify(by = age)
-init { S[a in age] = 10 }
-events { promote : advance(age) at [1] where a0 == a0 }
-simulate { from = 0 'days  to = 2 'days }
-|});
-
-  (* 5. at_day schedule -> E429 *)
-  expect_error_code ~code:"E429" ~label:"at_day schedule on advance"
-    (compile_mem {|
-time_unit = 'days
-dimensions { age = [a0, a1] }
-compartments { S }
-stratify(by = age)
-init { S[a in age] = 10 }
-events { promote : advance(age) every 365 'days at_day 10 'days }
-simulate { from = 0 'days  to = 400 'days }
-|});
-
-  (* 6. Unknown dimension -> E429 *)
-  expect_error_code ~code:"E429" ~label:"unknown dim"
-    (compile_mem {|
-time_unit = 'days
-dimensions { age = [a0, a1] }
-compartments { S }
-stratify(by = age)
-init { S[a in age] = 10 }
-events { promote : advance(ghost) at [1] }
-simulate { from = 0 'days  to = 2 'days }
-|});
-
-  (* 7. < 2 levels -> E429 *)
-  expect_error_code ~code:"E429" ~label:"single-level dim"
-    (compile_mem {|
-time_unit = 'days
-dimensions { age = [only_one] }
-compartments { S }
-stratify(by = age)
-init { S[a in age] = 10 }
-events { promote : advance(age) at [1] }
-simulate { from = 0 'days  to = 2 'days }
-|});
-
-  (* 8. Real compartment family carrying D -> E429 naming real family *)
-  expect_error_with_parts ~code:"E429" ~label:"real compartment carrying D"
-    ~parts:[ "W"; "real" ]
-    (compile_mem {|
-time_unit = 'days
-dimensions { age = [a0, a1] }
-compartments { S, W : real }
-stratify(by = age)
-ode { W = 0 }
-init { S[a in age] = 10  W[a in age] = 1.0 }
-events { promote : advance(age) at [1] }
-simulate { from = 0 'days  to = 2 'days }
-|});
-
-  (* 9. No eligible families -> E429 *)
-  expect_error_code ~code:"E429" ~label:"no eligible families"
-    (compile_mem {|
-time_unit = 'days
-dimensions { age = [a0, a1]  patch = [p0, p1] }
-compartments { S }
-stratify(by = patch)
-init { S[p in patch] = 10 }
-events { promote : advance(age) at [1] }
-simulate { from = 0 'days  to = 2 'days }
-|});
-
-  (* 10. Unordered read() dim -> E399 *)
-  with_temp_dir (fun dir ->
-    write_file (Filename.concat dir "age.tsv") "age\na0\na1\n";
-    expect_error_with_parts ~code:"E399" ~label:"advance on unordered read()"
-      ~parts:[ "advance(age)"; "ordered dimension"; "age.tsv"; "order_by" ]
-      (compile_in_dir ~dir {|
-time_unit = 'days
-dimensions { age = read("age.tsv", column = "age") }
-compartments { S }
-stratify(by = age)
-init { S[a in age] = 10 }
-events { promote : advance(age) at [1] }
-simulate { from = 0 'days  to = 2 'days }
-|}));
-
-  (* 11. A drain of the terminal cell on a promotion date compiles. *)
-  ignore
-    (expect_ok ~label:"terminal drain allowed on promotion day"
-       (compile_mem {|
-time_unit = 'days
-dimensions { age = [young, middle, old] }
-compartments { S, Exit }
-stratify(by = age, only = [S])
-init { S[young] = 100  S[middle] = 80  S[old] = 50  Exit = 0 }
-events {
-  promote : advance(age) at [1, 2]
-  exit_old : transfer(fraction = 1, from = S[old], to = Exit) at [1, 2]
-}
-simulate { from = 0 'days  to = 2 'days }
-|}));
-
-  (* 12. So does a drain of a promoted cell: the run checks drain conflicts. *)
-  ignore
-    (expect_ok ~label:"drain of a promoted cell on a promotion date"
-       (compile_mem {|
-time_unit = 'days
-dimensions { age = [young, middle, old] }
-compartments { S }
-stratify(by = age)
-init { S[young] = 100  S[middle] = 80  S[old] = 50 }
-events {
-  promote : advance(age) at [1]
-  vacc    : transfer(fraction = 0.5, from = S[young], to = S[old]) at [1]
-}
-simulate { from = 0 'days  to = 2 'days }
-|}))
+  Alcotest.(check int) "four families over 44 pairs, in one event" 176
+    (List.length (only_event d).actions)
 
 let () =
+  let case name f = Alcotest.test_case name `Quick f in
   Alcotest.run "Advance"
-    [ ( "Milestone C scheduled advancement",
-        [ Alcotest.test_case "reference expansion & 2-level" `Quick
-            test_reference_expansion_and_two_level;
-          Alcotest.test_case "mixed shapes, staged Erlang, derived exclusion & inspect" `Quick
-            test_mixed_shapes_staged_derived_and_inspect;
-          Alcotest.test_case "contextual non-reserved advance & schedule sharing" `Quick
-            test_contextual_non_reserved_and_schedule_sharing;
-          Alcotest.test_case "all refusals, and drains on a promotion date" `Quick
-            test_refusals_and_accepted_drains ] ) ]
+    [ "lowering",
+      [ case "one event of adjacent transfers" test_one_event_of_adjacent_transfers;
+        case "which families move, and what inspect says" test_families;
+        case "a new compartment is enrolled" test_a_new_compartment_is_enrolled;
+        case "the schedule is stored once" test_the_schedule_is_stored_once;
+        case "advance is not a reserved word" test_advance_is_not_reserved ] ]

@@ -1,100 +1,43 @@
-(* Compile-time `level(D)` tables, recursive `index_expr`,
-   named axes, generalized static `where` guards, consumer boundary checks
-   (E430/E431/E398), shared noise driver identity, guarded flow projections,
-   and compiled IR identity invariants. *)
+(* Compile-time `level(D)` tables, the index lookups they serve and the `where`
+   guards that compare levels: what each compiles to. The refusals are fixtures
+   under golden/diagnostics/semantic/{tables,references,guards}/. *)
 
-let with_temp_dir f =
-  let base = Filename.get_temp_dir_name () in
-  let dir = Filename.concat base (Printf.sprintf "camdl_de_test_%d_%d" (Unix.getpid ()) (Random.int 1_000_000)) in
-  Unix.mkdir dir 0o700;
-  Fun.protect
-    ~finally:(fun () ->
-      let entries = Sys.readdir dir in
-      Array.iter (fun e -> try Sys.remove (Filename.concat dir e) with _ -> ()) entries;
-      try Unix.rmdir dir with _ -> ())
-    (fun () -> f dir)
+open Compile_support
 
-let write_file path content =
-  let oc = open_out path in
-  Fun.protect ~finally:(fun () -> close_out oc) (fun () -> output_string oc content)
+let names = Alcotest.(check (list string))
 
-let compile_mem src =
-  let out = Compiler.compile_outcome ~filename:"test_level_tables.camdl" src in
-  let errs =
-    List.filter (fun (d : Diagnostics.diagnostic) -> d.severity = Diagnostics.Error) out.diagnostics
-  in
-  match out.value with
-  | Some d when errs = [] -> Ok d
-  | _ -> Error errs
+(* The names a transition's rate reads that start with [prefix], sorted. *)
+let rate_reads d transition_name prefix =
+  let rec strings = function
+    | `String s -> [ s ]
+    | `List l -> List.concat_map strings l
+    | `Assoc fields -> List.concat_map (fun (_, v) -> strings v) fields
+    | _ -> [] in
+  strings (Serde.expr_to_json (transition d transition_name).rate)
+  |> List.filter (String.starts_with ~prefix)
+  |> List.sort_uniq compare
 
-let compile_in_dir ~dir src =
-  let p = Filename.concat dir "model.camdl" in
-  write_file p src;
-  let out = Compiler.compile_outcome ~filename:p src in
-  let errs =
-    List.filter (fun (d : Diagnostics.diagnostic) -> d.severity = Diagnostics.Error) out.diagnostics
-  in
-  match out.value with
-  | Some d when errs = [] -> Ok d
-  | _ -> Error errs
-
-let expect_ok ~label = function
-  | Ok d -> d
-  | Error diags ->
-    Alcotest.failf "%s: expected clean compile, got:\n%s" label
-      (String.concat "\n"
-         (List.map (fun (d : Diagnostics.diagnostic) ->
-            Printf.sprintf "%s: %s" d.code d.message) diags))
-
-let expect_error_code ~code ~label = function
-  | Ok _ -> Alcotest.failf "%s: expected %s, but compiled cleanly" label code
-  | Error diags ->
-    let codes = List.map (fun (d : Diagnostics.diagnostic) -> d.code) diags in
-    if not (List.mem code codes) then
-      Alcotest.failf "%s: expected %s, got [%s]\n%s" label code
-        (String.concat ", " codes)
-        (String.concat "\n"
-           (List.map (fun (d : Diagnostics.diagnostic) ->
-              Printf.sprintf "%s: %s" d.code d.message) diags))
-
-let model_json (d : Compiler.compile_detail) =
-  Yojson.Safe.to_string (Serde.model_to_json d.model)
-
-let test_inline_and_file_level_tables_and_identity () =
-  (* 1. Contextual `level` is NOT globally reserved *)
-  ignore
-    (expect_ok ~label:"level as parameter name"
-       (compile_mem {|
+let test_level_is_not_reserved () =
+  ignore (compile_ok ~label:"a parameter named level" {|
 time_unit = 'days
 compartments { S, I }
 parameters { level : rate in [0.01, 1.0] }
 transitions { inf : S --> I @ level * S }
 init { S = 100  I = 1 }
 simulate { from = 0 'days  to = 10 'days }
-|}));
+|})
 
-  (* 2. Nested 2-level chain province_of[district_of[v]] selecting a fitted
-     parameter coverage[province], inline vs shuffled CSV file == byte-identical IR,
-     level tables NOT emitted in Ir.model.tables, unused cell does NOT change IR,
-     used cell DOES change IR. *)
-  with_temp_dir (fun dir ->
-    write_file (Filename.concat dir "places.csv")
-      "place,district_of,extra_note\n\
-       v3,d2,note3\n\
-       v1,d1,note1\n\
-       v2,d1,note2\n";
-    let mk_model dist_rhs prov_rhs = Printf.sprintf {|
+(* `province_of[district_of[v]]` picks the parameter of each place. *)
+let chained ~district_of ~province_of = Printf.sprintf {|
 time_unit = 'days
 dimensions {
   place    = [v1, v2, v3]
   district = [d1, d2, d_unused]
   province = [north, south]
 }
-compartments { S, I, R }
+compartments { S, R }
 stratify(by = place)
-parameters {
-  coverage[province] : rate in [0.01, 1.0]
-}
+parameters { coverage[province] : rate in [0.01, 1.0] }
 tables {
   district_of[place]    : level(district) = %s
   province_of[district] : level(province) = %s
@@ -102,56 +45,39 @@ tables {
 transitions {
   vax[v in place] : S[v] --> R[v] @ coverage[province_of[district_of[v]]] * S[v]
 }
-init { S[v in place] = 100  I[v in place] = 0  R[v in place] = 0 }
+init { S[v in place] = 100 }
 simulate { from = 0 'days  to = 5 'days }
-|} dist_rhs prov_rhs in
-    let d_inline =
-      expect_ok ~label:"inline chained level tables"
-        (compile_in_dir ~dir (mk_model "[d1, d1, d2]" "[north, south, north]"))
-    in
-    let d_csv =
-      expect_ok ~label:"shuffled CSV level table"
-        (compile_in_dir ~dir
-           (mk_model "read(\"places.csv\", ignore = [\"extra_note\"])" "[north, south, north]"))
-    in
-    Alcotest.(check int) "level tables omitted from Ir.model.tables" 0
-      (List.length d_inline.model.tables);
-    Alcotest.(check string) "shuffled CSV == inline IR byte-identical"
-      (model_json d_inline) (model_json d_csv);
+|} district_of province_of
 
+let test_nested_lookups_from_text_and_files () =
+  with_temp_dir (fun dir ->
+    write_file (Filename.concat dir "places.csv")
+      "place,district_of,extra_note\nv3,d2,note3\nv1,d1,note1\nv2,d1,note2\n";
     write_file (Filename.concat dir "places.tsv")
-      "place\tdistrict_of\textra_note\n\
-       v2\td1\tnote2\n\
-       v3\td2\tnote3\n\
-       v1\td1\tnote1\n";
-    let d_tsv =
-      expect_ok ~label:"shuffled TSV level table"
-        (compile_in_dir ~dir
-           (mk_model "read(\"places.tsv\", ignore = [\"extra_note\"])" "[north, south, north]"))
-    in
-    Alcotest.(check string) "shuffled TSV == inline IR byte-identical"
-      (model_json d_inline) (model_json d_tsv);
+      "place\tdistrict_of\textra_note\nv2\td1\tnote2\nv3\td2\tnote3\nv1\td1\tnote1\n";
+    let compile ?(province_of = "[north, south, north]") label district_of =
+      compile_ok ~dir ~label (chained ~district_of ~province_of) in
+    let inline = compile "inline" "[d1, d1, d2]" in
+    names "v2 is in d1, in the north" [ "coverage_north" ]
+      (rate_reads inline "vax_v2" "coverage");
+    names "v3 is in d2, in the south" [ "coverage_south" ]
+      (rate_reads inline "vax_v3" "coverage");
+    Alcotest.(check int) "no table reaches the IR" 0 (List.length inline.model.tables);
+    let same label d = Alcotest.(check string) label (model_json inline) (model_json d) in
+    same "a CSV file with shuffled rows"
+      (compile "csv" {|read("places.csv", ignore = ["extra_note"])|});
+    same "a TSV file with shuffled rows"
+      (compile "tsv" {|read("places.tsv", ignore = ["extra_note"])|});
+    same "another value in a cell nothing reads"
+      (compile "unused" "[d1, d1, d2]" ~province_of:"[north, south, south]");
+    Alcotest.(check bool) "another value in a cell a rate reads" false
+      (String.equal (model_json inline)
+         (model_json (compile "used" "[d1, d1, d2]" ~province_of:"[north, north, north]"))))
 
-    (* Changing unused cell (d_unused: north -> south) preserves byte-identical IR *)
-    let d_unused_changed =
-      expect_ok ~label:"unused level cell changed"
-        (compile_in_dir ~dir (mk_model "[d1, d1, d2]" "[north, south, south]"))
-    in
-    Alcotest.(check string) "unused cell change does NOT alter IR"
-      (model_json d_inline) (model_json d_unused_changed);
-
-    (* Changing used cell (d2: south -> north) DOES alter IR *)
-    let d_used_changed =
-      expect_ok ~label:"used level cell changed"
-        (compile_in_dir ~dir (mk_model "[d1, d1, d2]" "[north, north, north]"))
-    in
-    Alcotest.(check bool) "used cell change alters IR" false
-      (String.equal (model_json d_inline) (model_json d_used_changed));
-
-    (* Non-square 2 x 3 level table: verify multidimensional strides AND
-       reversed named-axis reordering produce exact per-cell parameter selection
-       in compiled IR (distinguishing row-major strides from transposed strides). *)
-    let src_2x3 = {|
+(* Every cell of a 2 x 3 table holds a level of its own, so a transposed or
+   misaligned lookup selects another parameter. *)
+let test_two_axis_lookup () =
+  let src = {|
 time_unit = 'days
 dimensions {
   row = [r0, r1]
@@ -177,124 +103,43 @@ transitions {
 init { S[r in row, c in col] = 100  I[r in row, c in col] = 1 }
 simulate { from = 0 'days  to = 5 'days }
 |} in
-    let d_2x3 = expect_ok ~label:"non-square 2x3 level table with positional & reversed named axes" (compile_mem src_2x3) in
-    let check_rate_param tr_name expected_param =
-      match List.find_opt (fun (t : Ir.transition) -> t.name = tr_name) d_2x3.model.transitions with
-      | None -> Alcotest.failf "missing transition %s" tr_name
-      | Some t ->
-        let rate_json = Yojson.Safe.to_string (Serde.expr_to_json t.rate) in
-        let needle = Printf.sprintf "\"%s\"" expected_param in
-        let has_param =
-          let n = String.length needle in
-          let m = String.length rate_json in
-          let rec scan i =
-            if i + n > m then false
-            else if String.sub rate_json i n = needle then true
-            else scan (i + 1)
-          in
-          scan 0
-        in
-        Alcotest.(check bool)
-          (Printf.sprintf "%s selects %s" tr_name expected_param)
-          true has_param
-    in
-    List.iter (fun (r, c, g) ->
-      check_rate_param (Printf.sprintf "inf_pos_%s_%s" r c) ("rate_g_" ^ g);
-      check_rate_param (Printf.sprintf "inf_nam_%s_%s" r c) ("rate_g_" ^ g)
-    ) [ ("r0","c0","g0"); ("r0","c1","g1"); ("r0","c2","g2");
-        ("r1","c0","g3"); ("r1","c1","g4"); ("r1","c2","g5") ];
+  let d = compile_ok ~label:"2 x 3 table" src in
+  List.iter (fun (cell, group) ->
+    List.iter (fun family ->
+      names (family ^ cell) [ "rate_g_" ^ group ] (rate_reads d (family ^ cell) "rate_g"))
+      [ "inf_pos_"; "inf_nam_" ])
+    [ "r0_c0", "g0"; "r0_c1", "g1"; "r0_c2", "g2";
+      "r1_c0", "g3"; "r1_c1", "g4"; "r1_c2", "g5" ]
 
-    (* 2D level table with named axes *)
-    let src_2d = {|
+(* One dimension on two labelled axes, and a file with a column per axis. The
+   table is not symmetric, so the two axes cannot be exchanged. *)
+let test_two_axis_file_over_one_dimension () =
+  let model cells = Printf.sprintf {|
 time_unit = 'days
-dimensions {
-  age = [young, old]
-  sex = [f, m]
-  grp = [g1, g2]
-}
-compartments { S, I }
-stratify(by = age)
-stratify(by = sex)
-tables {
-  band[a: age, s: sex] : level(grp) = [[g1, g1], [g1, g2]]
-  mu[grp] : rate 'per_year = [0.01, 0.05]
-}
-transitions {
-  inf[a in age, s in sex] : S[a, s] --> I[a, s] @ mu[band[s = s, a = a]] * S[a, s]
-}
-init { S[a in age, s in sex] = 100  I[a in age, s in sex] = 1 }
-simulate { from = 0 'days  to = 5 'days }
-|} in
-    ignore (expect_ok ~label:"2D level table with named axes" (compile_mem src_2d)))
-
-let test_level_table_validation () =
-  let mk decl = Printf.sprintf {|
-time_unit = 'days
-dimensions {
-  place    = [v1, v2]
-  district = [d1, d2]
-}
+dimensions { place = [v1, v2]  band = [near, mid, far, away] }
 compartments { S, I }
 stratify(by = place)
-parameters { beta : rate in [0.01, 1.0] }
-tables { %s }
-transitions { inf[v in place] : S[v] --> I[v] @ beta * S[v] }
-init { S[v in place] = 100  I[v in place] = 1 }
+parameters { k[band] : rate in [0.01, 1.0] }
+tables { reach[src: place, dst: place] : level(band) = %s }
+transitions {
+  move[p in place, q in place] : S[p] --> I[q] @ k[reach[dst = q, src = p]] * S[p]
+}
+init { S[p in place] = 100 }
 simulate { from = 0 'days  to = 5 'days }
-|} decl in
-  expect_error_code ~code:"E430" ~label:"0-axis level table"
-    (compile_mem (mk "m : level(district) = [d1]"));
-  expect_error_code ~code:"E430" ~label:"unit on level table"
-    (compile_mem (mk "m[place] : level(district) 'days = [d1, d2]"));
-  expect_error_code ~code:"E430" ~label:"list cells on level table"
-    (compile_mem (mk "m[place] : level(district)[] = [[d1], [d2]]"));
-  expect_error_code ~code:"E430" ~label:"undeclared output dim"
-    (compile_mem (mk "m[place] : level(ghost) = [d1, d2]"));
-  expect_error_code ~code:"E430" ~label:"external() on level table"
-    (compile_mem (mk "m[place] : level(district) = external(\"places\")"));
-  expect_error_code ~code:"E430" ~label:"computed/numeric cell"
-    (compile_mem (mk "m[place] : level(district) = [1, 2]"));
-  expect_error_code ~code:"E202" ~label:"shape mismatch"
-    (compile_mem (mk "m[place] : level(district) = [d1]"));
-  expect_error_code ~code:"E430" ~label:"unknown output level"
-    (compile_mem (mk "m[place] : level(district) = [d1, bogus]"));
-
+|} cells in
   with_temp_dir (fun dir ->
-    write_file (Filename.concat dir "dup.csv") "place,m\nv1,d1\nv1,d2\nv2,d2\n";
-    expect_error_code ~code:"E208" ~label:"duplicate row in CSV"
-      (compile_in_dir ~dir (mk "m[place] : level(district) = read(\"dup.csv\")"));
+    write_file (Filename.concat dir "reach.tsv")
+      "dst\treach\tsrc\nv1\tfar\tv2\nv2\taway\tv2\nv2\tmid\tv1\nv1\tnear\tv1\n";
+    let d = compile_ok ~dir ~label:"file" (model {|read("reach.tsv")|}) in
+    names "from v1 to v2" [ "k_mid" ] (rate_reads d "move_v1_v2" "k_");
+    names "from v2 to v1" [ "k_far" ] (rate_reads d "move_v2_v1" "k_");
+    Alcotest.(check string) "the nested list, first axis outermost"
+      (model_json (compile_ok ~label:"inline" (model "[[near, mid], [far, away]]")))
+      (model_json d))
 
-    write_file (Filename.concat dir "miss.csv") "place,m\nv1,d1\n";
-    expect_error_code ~code:"E211" ~label:"missing tuple in CSV"
-      (compile_in_dir ~dir (mk "m[place] : level(district) = read(\"miss.csv\")"));
-
-    write_file (Filename.concat dir "blank.csv") "place,m\nv1,d1\nv2,\n";
-    expect_error_code ~code:"E430" ~label:"blank cell in CSV"
-      (compile_in_dir ~dir (mk "m[place] : level(district) = read(\"blank.csv\")"));
-
-    write_file (Filename.concat dir "badout.csv") "place,m\nv1,d1\nv2,nope\n";
-    expect_error_code ~code:"E430" ~label:"unknown output level in CSV"
-      (compile_in_dir ~dir (mk "m[place] : level(district) = read(\"badout.csv\")"));
-
-    (* The first row for a key counts as that key's row although its value is
-       refused, so the second is a duplicate. *)
-    write_file (Filename.concat dir "dupbad.csv") "place,m\nv1,nope\nv1,d1\nv2,d2\n";
-    (match compile_in_dir ~dir (mk "m[place] : level(district) = read(\"dupbad.csv\")") with
-     | Ok _ -> Alcotest.fail "a refused row followed by a duplicate compiled"
-     | Error diags ->
-       Alcotest.(check (list string)) "refused row, then a duplicate" [ "E208"; "E430" ]
-         (List.sort compare (List.map (fun (d : Diagnostics.diagnostic) -> d.code) diags)));
-
-    write_file (Filename.concat dir "ok.csv") "place,m\nv1,d1\nv2,d2\n";
-    expect_error_code ~code:"E430" ~label:"default = on read() level table"
-      (compile_in_dir ~dir (mk "m[place] : level(district) = read(\"ok.csv\", default = d1)")))
-
-let test_shared_noise_guarded_sums_and_flow_projections () =
-  (* Compare lifted level-table model against explicit 0/1 membership model:
-     - env[mixing[a]] preserves exact shared noise driver identity
-     - sum(a in cohort where mixing[a] == g, I[a]) matches explicit group sum
-     - sum(a in cohort where reporting[a] == u5, incidence(recovery[a])) matches explicit CumulativeFlowSum
-     - named axes in numeric guard: distance[src = p, dst = q] < 50 and p != q *)
+(* A level table picks the noise driver of a transition, the members of a sum
+   and the flows of an observation. *)
+let test_groups_of_a_level_table () =
   let lifted = {|
 time_unit = 'days
 dimensions {
@@ -335,217 +180,125 @@ observations {
 }
 simulate { from = 0 'days  to = 14 'days }
 |} in
-  let d = expect_ok ~label:"lifted shared noise + guarded sum + flow projection" (compile_mem lifted) in
-  (* Verify k00 and k01 share driver env_child; k02 and k03 share driver env_adult *)
-  let driver_of tname =
-    match List.find_opt (fun (t : Ir.transition) -> t.name = tname) d.model.transitions with
-    | Some { draw_method = Ir.DrawSharedOverdispersed { driver }; _ } -> driver
-    | _ -> Alcotest.failf "expected SharedOverdispersed on %s" tname
-  in
-  Alcotest.(check string) "inf_k00 -> env_child" "env_child" (driver_of "inf_k00");
-  Alcotest.(check string) "inf_k01 -> env_child" "env_child" (driver_of "inf_k01");
-  Alcotest.(check string) "inf_k02 -> env_adult" "env_adult" (driver_of "inf_k02");
-  Alcotest.(check string) "inf_k03 -> env_adult" "env_adult" (driver_of "inf_k03");
-  (* Verify observation u5_rec projects exactly [recovery_k00; recovery_k01] *)
-  (match d.model.observations with
-   | [ { projection = Ir.CumulativeFlowSum fs; _ } ] ->
-     Alcotest.(check (list string)) "u5_rec flow sum" [ "recovery_k00"; "recovery_k01" ] fs
-   | _ -> Alcotest.fail "expected CumulativeFlowSum for u5_rec");
+  let d = compile_ok ~label:"grouped model" lifted in
+  let driver name =
+    match (transition d name).draw_method with
+    | Ir.DrawSharedOverdispersed { driver } -> driver
+    | _ -> Alcotest.failf "%s has no shared driver" name in
+  names "drivers" [ "env_child"; "env_child"; "env_adult"; "env_adult" ]
+    (List.map driver [ "inf_k00"; "inf_k01"; "inf_k02"; "inf_k03" ]);
+  match d.model.observations with
+  | [ { projection = Ir.CumulativeFlowSum flows; _ } ] ->
+    names "flows of the stream" [ "recovery_k00"; "recovery_k01" ] flows
+  | _ -> Alcotest.fail "expected one stream that sums flows"
 
-  (* Named axes in numeric guard: distance[src = p, dst = q] < 50 and p != q *)
-  let named_guard_src = {|
+(* The members of a sum that a numeric guard with named axes keeps. The table
+   is not symmetric: only the pair (p1, p0) is near in one direction alone. *)
+let test_numeric_guard_with_named_axes () =
+  let d = compile_ok ~label:"named axes in a guard" {|
 time_unit = 'days
 dimensions { patch = [p0, p1, p2] }
 compartments { S, I }
 stratify(by = patch)
 parameters { beta : rate in [0.01, 1.0] }
 tables {
-  distance[src: patch, dst: patch] : positive = [[0, 30, 80], [30, 0, 30], [80, 30, 0]]
+  distance[src: patch, dst: patch] : positive = [[0, 70, 80], [30, 0, 30], [80, 30, 0]]
 }
 transitions {
   inf[p in patch] : S[p] --> I[p]
-    @ beta * S[p] * sum(q in patch where distance[src = p, dst = q] < 50 and p != q, I[q]) / (100 'count)
+    @ beta * S[p] * (1 + sum(q in patch where distance[dst = q, src = p] < 50 and p != q, I[q]) / (100 'count))
 }
 init { S[p in patch] = 100  I[p in patch] = 1 }
 simulate { from = 0 'days  to = 5 'days }
 |} in
-  ignore (expect_ok ~label:"named axes in numeric where guard" (compile_mem named_guard_src))
+  names "none near p0" [] (rate_reads d "inf_p0" "I_");
+  names "p0 and p2 near p1" [ "I_p0"; "I_p2" ] (rate_reads d "inf_p1" "I_");
+  names "p1 near p2" [ "I_p1" ] (rate_reads d "inf_p2" "I_")
 
-let test_consumer_boundaries_and_guard_refusals () =
-  let hdr = {|
+(* Guards on levels keep the same members in every kind of family. *)
+let test_level_guards_select_members () =
+  let d = compile_ok ~label:"level guards" {|
 time_unit = 'days
-dimensions {
-  cohort  = [k00, k01]
-  contact = [child, adult]
-  risk    = [child, adult]
-}
-compartments { S, I, R }
+dimensions { cohort = [k0, k1, k2]  contact = [child, adult] }
+compartments { S, I }
 stratify(by = cohort)
-parameters {
-  beta  : rate in [0.01, 1.0]
-  sigma : positive dim T in [0.01, 1.0]
-}
-tables {
-  mixing[cohort]   : level(contact) = [child, adult]
-  wrong[cohort]    : level(risk)    = [child, adult]
-  mu[contact]      : rate 'per_year = [0.01, 0.05]
-  n0[contact]      : count          = [100, 200]
-  num_idx[cohort]  : real           = [0, 1]
-  campaigns[contact] : instant[]    = [[2 'days], [4 'days]]
-}
-|} in
-  (* Positive controls: valid level selecting numeric cell in rate, init, and schedule *)
-  ignore
-    (expect_ok ~label:"valid level selecting numeric rate, init, and schedule"
-       (compile_mem (hdr ^ {|
+parameters { beta : rate in [0.01, 1.0] }
+tables { mixing[cohort] : level(contact) = [child, child, adult] }
 transitions {
-  inf[a in cohort] : S[a] --> I[a] @ mu[mixing[a]] * S[a]
+  within[a in cohort, b in cohort] : S[a] --> I[b] @ beta * S[a] where mixing[a] == mixing[b]
+  across[a in cohort, b in cohort] : S[a] --> I[b] @ beta * S[a] where mixing[a] != mixing[b]
 }
 events {
-  vax[a in cohort] : transfer(fraction = 0.2, from = S[a], to = R[a]) at campaigns[mixing[a]]
+  school[a in cohort] : transfer(fraction = 0.1, from = S[a], to = I[a]) at [1] where mixing[a] == child
 }
-init { S[a in cohort] = n0[mixing[a]]  I[a in cohort] = 1  R[a in cohort] = 0 }
-simulate { from = 0 'days  to = 5 'days }
-|})));
-
-  (* 1. Level in numeric arithmetic: mixing[a] * S[a] -> E431 *)
-  expect_error_code ~code:"E431" ~label:"mixing[a] * S[a]"
-    (compile_mem (hdr ^ {|
-transitions { inf[a in cohort] : S[a] --> I[a] @ mixing[a] * S[a] }
+interventions {
+  work[a in cohort] : transfer(fraction = 0.1, from = S[a], to = I[a]) at [2] where mixing[a] != child
+}
 init { S[a in cohort] = 100  I[a in cohort] = 1 }
 simulate { from = 0 'days  to = 5 'days }
-|}));
+|} in
+  names "transitions"
+    [ "within_k0_k0"; "within_k0_k1"; "within_k1_k0"; "within_k1_k1"; "within_k2_k2";
+      "across_k0_k2"; "across_k1_k2"; "across_k2_k0"; "across_k2_k1" ]
+    (transition_names d);
+  names "events and interventions" [ "school_k0"; "school_k1"; "work_k2" ]
+    (List.sort compare (event_names d))
 
-  (* 2. Level in init RHS: S[a] = mixing[a] -> E431 *)
-  expect_error_code ~code:"E431" ~label:"init RHS mixing[a]"
-    (compile_mem (hdr ^ {|
-transitions { inf[a in cohort] : S[a] --> I[a] @ beta * S[a] }
-init { S[a in cohort] = mixing[a]  I[a in cohort] = 1 }
-simulate { from = 0 'days  to = 5 'days }
-|}));
-
-  (* 3. Level table as forcing table = mixing -> E431 *)
-  expect_error_code ~code:"E431" ~label:"forcing table = mixing"
-    (compile_mem (hdr ^ {|
-forcing { f : interpolated 'ratio { table = mixing  time_dim = cohort  method = linear } }
-transitions { inf[a in cohort] : S[a] --> I[a] @ beta * S[a] }
-init { S[a in cohort] = 100  I[a in cohort] = 1 }
-simulate { from = 0 'days  to = 5 'days }
-|}));
-
-  (* 4. Level table as schedule `at mixing` and `at [mixing[a]]` -> E431 *)
-  expect_error_code ~code:"E431" ~label:"schedule at mixing"
-    (compile_mem (hdr ^ {|
-transitions { inf[a in cohort] : S[a] --> I[a] @ beta * S[a] }
-events { ev : transfer(fraction = 0.5, from = S[k00], to = R[k00]) at mixing }
-init { S[a in cohort] = 100  I[a in cohort] = 1 }
-simulate { from = 0 'days  to = 5 'days }
-|}));
-
-  expect_error_code ~code:"E431" ~label:"schedule at [mixing[a]]"
-    (compile_mem (hdr ^ {|
-transitions { inf[a in cohort] : S[a] --> I[a] @ beta * S[a] }
-events { ev[a in cohort] : transfer(fraction = 0.5, from = S[a], to = R[a]) at [mixing[a]] }
-init { S[a in cohort] = 100  I[a in cohort] = 1 }
-simulate { from = 0 'days  to = 5 'days }
-|}));
-
-  (* 5. Level table as noise allocation fractions = mixing -> E431 *)
-  expect_error_code ~code:"E431" ~label:"noise fractions = mixing"
-    (compile_mem (hdr ^ {|
-noise { env[cohort] : gamma_white_noise(intensity = sigma, fractions = mixing) }
-transitions { inf[a in cohort] : S[a] --> I[a] @ beta * S[a] }
-init { S[a in cohort] = 100  I[a in cohort] = 1 }
-simulate { from = 0 'days  to = 5 'days }
-|}));
-
-  (* 6. Numeric table inside index slot: mu[num_idx[a]] -> E431 *)
-  expect_error_code ~code:"E431" ~label:"numeric table in index slot"
-    (compile_mem (hdr ^ {|
-transitions { inf[a in cohort] : S[a] --> I[a] @ mu[num_idx[a]] * S[a] }
-init { S[a in cohort] = 100  I[a in cohort] = 1 }
-simulate { from = 0 'days  to = 5 'days }
-|}));
-
-  (* 7. Ordering comparison on symbolic level: where mixing[a] < adult -> E431 *)
-  expect_error_code ~code:"E431" ~label:"ordering comparison on level"
-    (compile_mem (hdr ^ {|
-transitions { inf[a in cohort] : S[a] --> I[a] @ beta * S[a] where mixing[a] < adult }
-init { S[a in cohort] = 100  I[a in cohort] = 1 }
-simulate { from = 0 'days  to = 5 'days }
-|}));
-
-  (* 8. Symbolic level compared against numeric literal: where mixing[a] == 2 -> E431 *)
-  expect_error_code ~code:"E431" ~label:"level compared to number"
-    (compile_mem (hdr ^ {|
-transitions { inf[a in cohort] : S[a] --> I[a] @ beta * S[a] where mixing[a] == 2 }
-init { S[a in cohort] = 100  I[a in cohort] = 1 }
-simulate { from = 0 'days  to = 5 'days }
-|}));
-
-  (* 9. Ambiguous untyped bare literal comparison: where child == adult -> E431 *)
-  expect_error_code ~code:"E431" ~label:"ambiguous untyped literal guard"
-    (compile_mem (hdr ^ {|
-transitions { inf[a in cohort] : S[a] --> I[a] @ beta * S[a] where child == adult }
-init { S[a in cohort] = 100  I[a in cohort] = 1 }
-simulate { from = 0 'days  to = 5 'days }
-|}));
-
-  (* 10. Cross-dimension level map mismatch with shared labels: mu[wrong[a]] -> E398 *)
-  expect_error_code ~code:"E398" ~label:"wrong level map dim with shared labels"
-    (compile_mem (hdr ^ {|
-transitions { inf[a in cohort] : S[a] --> I[a] @ mu[wrong[a]] * S[a] }
-init { S[a in cohort] = 100  I[a in cohort] = 1 }
-simulate { from = 0 'days  to = 5 'days }
-|}));
-
-  (* 11. Cross-dimension level equality in where guard: mixing[a] == wrong[a] -> E398 *)
-  expect_error_code ~code:"E398" ~label:"cross-dimension where guard mixing[a] == wrong[a]"
-    (compile_mem (hdr ^ {|
-transitions { inf[a in cohort] : S[a] --> I[a] @ beta * S[a] where mixing[a] == wrong[a] }
-init { S[a in cohort] = 100  I[a in cohort] = 1 }
-simulate { from = 0 'days  to = 5 'days }
-|}));
-
-  (* 12. 2D level table swapped positional axes: band[s, a] where band[a: age, s: sex] -> E398 *)
-  expect_error_code ~code:"E398" ~label:"2D level table swapped positional axes"
-    (compile_mem {|
+(* A level lookup selects a number wherever a number is read: a rate, an
+   initial condition and a schedule. *)
+let test_a_lookup_selects_numbers () =
+  let model rate init at = Printf.sprintf {|
 time_unit = 'days
-dimensions {
-  age = [a0, a1]
-  sex = [a0, a1]
-  grp = [g1, g2]
-}
+dimensions { cohort = [k00, k01]  contact = [child, adult] }
 compartments { S, I }
-stratify(by = age)
-stratify(by = sex)
+stratify(by = cohort)
 tables {
-  band[a: age, s: sex] : level(grp) = [[g1, g1], [g1, g2]]
-  mu[grp] : rate 'per_year = [0.01, 0.05]
+  mixing[cohort]     : level(contact) = [adult, child]
+  mu[contact]        : rate 'per_day  = [0.1, 0.5]
+  n0[contact]        : count          = [100, 200]
+  campaigns[contact] : instant[]      = [[2 'days], [4 'days]]
 }
-transitions {
-  inf[a in age, s in sex] : S[a, s] --> I[a, s] @ mu[band[s, a]] * S[a, s]
+transitions { inf[a in cohort] : S[a] --> I[a] @ mu[%s] * S[a] }
+events { vax[a in cohort] : transfer(fraction = 0.2, from = S[a], to = I[a]) at campaigns[%s] }
+init { S[a in cohort] = n0[%s]  I[a in cohort] = 1 }
+simulate { from = 0 'days  to = 5 'days }
+|} rate at init in
+  let by_lookup = compile_ok ~label:"lookups" (model "mixing[a]" "mixing[a]" "mixing[a]") in
+  names "schedules" [ "vax_k00 4"; "vax_k01 2" ]
+    (List.map (fun (iv : Ir.intervention) ->
+       match iv.fire with
+       | Ir.Scheduled (Ir.AtTimes [ t ]) -> Printf.sprintf "%s %g" iv.name t
+       | _ -> iv.name) by_lookup.model.interventions);
+  (* The numbers of each cohort, written out. *)
+  let written = compile_ok ~label:"written out" {|
+time_unit = 'days
+dimensions { cohort = [k00, k01] }
+compartments { S, I }
+stratify(by = cohort)
+tables {
+  mu[cohort] : rate 'per_day = [0.5, 0.1]
+  n0[cohort] : count         = [200, 100]
+  campaigns[cohort] : instant[] = [[4 'days], [2 'days]]
 }
-init { S[a in age, s in sex] = 100  I[a in age, s in sex] = 1 }
+transitions { inf[a in cohort] : S[a] --> I[a] @ mu[a] * S[a] }
+events { vax[a in cohort] : transfer(fraction = 0.2, from = S[a], to = I[a]) at campaigns[a] }
+init { S[a in cohort] = n0[a]  I[a in cohort] = 1 }
 simulate { from = 0 'days  to = 5 'days }
-|});
+|} in
+  let numbers (d : Compiler.compile_detail) = Constant_fold.fold_model d.model in
+  let part f = (f (numbers by_lookup), f (numbers written)) in
+  let same label (a, b) = Alcotest.(check bool) label true (a = b) in
+  same "rates" (part (fun (m : Ir.model) ->
+    List.map (fun (t : Ir.transition) -> t.rate) m.transitions));
+  names "initial values: S_k00 reads the cell of adult" [ "S_k00 1"; "S_k01 0" ]
+    (List.filter_map (fun (name, spec) ->
+       match Ir.init_spec_exprs spec with
+       | [ Ir.TableLookup ("n0", [ Ir.Const cell ]) ] -> Some (Printf.sprintf "%s %g" name cell)
+       | _ -> None) by_lookup.model.initial_conditions)
 
-  (* 13. Level lookup in scenario set and simulate from -> E431 *)
-  expect_error_code ~code:"E431" ~label:"level lookup in scenario set"
-    (compile_mem (hdr ^ {|
-transitions { inf[a in cohort] : S[a] --> I[a] @ beta * S[a] }
-scenarios { sc { set = { beta = mixing[k00] } } }
-init { S[a in cohort] = 100  I[a in cohort] = 1 }
-simulate { from = 0 'days  to = 5 'days }
-|}));
-  expect_error_code ~code:"E431" ~label:"level lookup in simulate from"
-    (compile_mem (hdr ^ {|
-transitions { inf[a in cohort] : S[a] --> I[a] @ beta * S[a] }
-init { S[a in cohort] = 100  I[a in cohort] = 1 }
-simulate { from = mixing[k00]  to = 5 'days }
-|}))
-
-let test_alpha_renaming_named_vs_positional_and_permutation_equivalence () =
+(* Other names for the index variables, named axes, and named arguments in
+   another order. *)
+let test_index_spellings_are_one_model () =
   let base_src = {|
 time_unit = 'days
 dimensions {
@@ -581,7 +334,6 @@ observations {
 }
 simulate { from = 0 'days  to = 14 'days }
 |} in
-  (* Alpha-renamed binders (v -> x, g -> r) + named references + permuted named args *)
   let permuted_src = {|
 time_unit = 'days
 dimensions {
@@ -617,11 +369,9 @@ observations {
 }
 simulate { from = 0 'days  to = 14 'days }
 |} in
-  let d_base = expect_ok ~label:"base positional model" (compile_mem base_src) in
-  let d_perm = expect_ok ~label:"alpha-renamed + named + permuted model" (compile_mem permuted_src) in
-  Alcotest.(check string)
-    "alpha-renamed, named, and permuted-arg nested-map model emits byte-identical IR"
-    (model_json d_base) (model_json d_perm)
+  Alcotest.(check string) "one model"
+    (model_json (compile_ok ~label:"positional" base_src))
+    (model_json (compile_ok ~label:"named and renamed" permuted_src))
 
 (* [rk[low] = high], so the lookup sets the [high] cell and no other. *)
 let test_init_target_level_lookup () =
@@ -636,24 +386,23 @@ transitions { inf[r in risk] : S[r] --> I[r] @ beta * S[r] }
 init { %s  I[low] = 1 }
 simulate { from = 0 'days  to = 10 'days }
 |} init in
-  let json label init = model_json (expect_ok ~label (compile_mem (model init))) in
+  let json label init = model_json (compile_ok ~label (model init)) in
   let lookup = json "lookup" "S[rk[low]] = 100" in
   Alcotest.(check string) "sets S[high]" (json "high" "S[high] = 100") lookup;
   Alcotest.(check bool) "does not set S[low]" false
     (String.equal (json "low" "S[low] = 100") lookup)
 
 let () =
+  let case name f = Alcotest.test_case name `Quick f in
   Alcotest.run "Level_tables"
-    [ ( "level tables and static guards",
-        [ Alcotest.test_case "inline & file level tables, chaining, 2D named, identity" `Quick
-            test_inline_and_file_level_tables_and_identity;
-          Alcotest.test_case "level table validation" `Quick
-            test_level_table_validation;
-          Alcotest.test_case "a level lookup names the cell init sets" `Quick
-            test_init_target_level_lookup;
-          Alcotest.test_case "shared noise, guarded sums, flow projections, named numeric guard" `Quick
-            test_shared_noise_guarded_sums_and_flow_projections;
-          Alcotest.test_case "consumer boundaries (E431) and guard refusals" `Quick
-            test_consumer_boundaries_and_guard_refusals;
-          Alcotest.test_case "alpha-renaming, named vs positional, and permuted args equivalence" `Quick
-            test_alpha_renaming_named_vs_positional_and_permutation_equivalence ] ) ]
+    [ "level tables and static guards",
+      [ case "nested lookups, from text and from files" test_nested_lookups_from_text_and_files;
+        case "a lookup over two axes" test_two_axis_lookup;
+        case "a file over two axes of one dimension" test_two_axis_file_over_one_dimension;
+        case "a lookup names the cell init sets" test_init_target_level_lookup;
+        case "a lookup selects a rate, a value and a schedule" test_a_lookup_selects_numbers;
+        case "groups: noise, sums and flows" test_groups_of_a_level_table;
+        case "a numeric guard with named axes" test_numeric_guard_with_named_axes;
+        case "level guards select members" test_level_guards_select_members;
+        case "spellings of an index" test_index_spellings_are_one_model;
+        case "level is not a reserved word" test_level_is_not_reserved ] ]
