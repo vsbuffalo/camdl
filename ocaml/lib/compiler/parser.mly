@@ -26,7 +26,8 @@
       Ast.Unreadable
     end else
       match args with
-      | [ ("", Ast.EIdent (dim, _)) ] ->
+      (* A quoted string is an [EIdent] with no location. *)
+      | [ ("", Ast.EIdent (dim, l)) ] when l <> Ast.dummy_loc ->
         Ast.Advance { dim; loc = Parser_errors.ast_loc_of ~sp ~ep }
       | _ ->
         Parser_errors.push_error_hint ~sp ~ep ~code:"E429"
