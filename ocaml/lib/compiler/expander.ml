@@ -17017,7 +17017,15 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
                (arg_src first) (arg_src (List.hd rest)))
              ();
            Ir.DerivedExpr (Ir.Const 0.0)
-         | _ -> Ir.CumulativeFlow "?")
+         | first :: _ ->
+           Diagnostics.error ctx.diags ~code:"E250" ~loc:(arg_loc first)
+             ~message:(Printf.sprintf
+               "observation '%s': `incidence(...)` takes the name of a \
+                transition, not an expression" od.oname)
+             ~hint:"name a transition (`incidence(recovery)`) or one of its \
+                    cells (`incidence(recovery[child])`)"
+             ();
+           refused_projection ())
       | ProjDerived (EFuncCall ("prevalence", args)) ->
         (* `prevalence(of = X, among = Y)` is `X / Y`, with the same resolution
            and so the same IR, plus the checks plain division does not get

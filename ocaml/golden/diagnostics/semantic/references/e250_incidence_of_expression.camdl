@@ -1,0 +1,13 @@
+# invariant: `incidence(...)` takes the name of a transition, and an expression in its place is refused by name
+# spec: §12
+# expect: E250 Error
+time_unit = 'days
+compartments { S, I }
+parameters { b : rate }
+transitions { inf : S --> I @ b * S }
+init { S = 1 }
+observations { c { columns { time : time, n : count }
+ projected = incidence(3)
+ covers = closing_at(time, 7 'days)
+ n ~ poisson(rate = projected) } }
+simulate { from = 0 'days to = 10 'days }
