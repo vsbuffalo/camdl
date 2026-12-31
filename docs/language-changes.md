@@ -19,7 +19,7 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 wrong name are refused:
 
 - a dimension with no levels, from `[]` or a file column with no rows
-  (**E428**), and `consecutive(D)` over a dimension with one level (**E399**);
+  (**E428**);
 - in a `where` guard, a numeric table cell compared with another cell or an
   indexed parameter (**E284**), with a level (**E431**), or indexed wrongly
   (**E202**, **E263**, **E326**, **E332**, **E333**). Both operands of `and` and

@@ -6376,18 +6376,12 @@ let cartesian_product ?(loc = Diagnostics.no_loc) ibs ctx =
         match Domain_registry.as_ordered ctx.domains info.id ~use:loc ~use_construct with
         | Error diag -> Diagnostics.emit ctx.diags diag; []
         | Ok od ->
-          let pairs = Domain_registry.adjacent_pairs od in
-          (* A faulty declaration can leave a dimension short of levels; its
-             own error is the one to act on. *)
-          let declaration_refused = List.exists (fun (d : Diagnostics.diagnostic) ->
-            d.severity = Diagnostics.Error && d.loc = info.loc) ctx.diags.diags in
-          if pairs = [] && not declaration_refused then
-            Diagnostics.emit ctx.diags
-              (Domain_registry.no_adjacent_levels_error ctx.domains info.id
-                 ~use:loc ~use_construct);
+          (* One level has no pair, so the family has no member: a model
+             written for any number of age classes holds with one. *)
           List.map (fun (a, b) ->
             [ (v, Domain_registry.level_label ctx.domains a);
-              (vn, Domain_registry.level_label ctx.domains b) ]) pairs)
+              (vn, Domain_registry.level_label ctx.domains b) ])
+            (Domain_registry.adjacent_pairs od))
         (Domain_registry.find_by_name ctx.domains d)
     | IStages _ -> None   (* replaced by [lower_stage_forms] *)
     | IComp v ->
@@ -6398,8 +6392,8 @@ let cartesian_product ?(loc = Diagnostics.no_loc) ibs ctx =
         | Real    -> None
       ) ctx.comp_decls)
   ) ibs in
-  (* An axis with no values leaves no instantiation. Its cause is reported
-     here or where the dimension is declared. *)
+  (* An axis with no values leaves no instantiation: the pairs of a
+     one-level dimension, or an axis refused here or at its declaration. *)
   let rec cart = function
     | [] -> [[]]
     | ax :: rest ->
@@ -13782,13 +13776,15 @@ let validate_advance ctx ~(iv : intervention_decl) ~(kind : Ir.intervention_kind
            Diagnostics.emit ctx.diags diag;
            None
          | Ok od ->
-           let pairs = Domain_registry.adjacent_pairs od in
-           if pairs = [] then begin
+           let levels = Domain_registry.level_count ctx.domains info.id in
+           if levels = 0 then None   (* refused where it is declared *)
+           else if Domain_registry.adjacent_pairs od = [] then begin
              Diagnostics.error ctx.diags ~code:"E429" ~loc:act_loc
                ~message:(Printf.sprintf
-                 "event '%s': `advance(%s)` requires at least 2 levels, but '%s' has %d"
-                 iv.ivname dim dim (Domain_registry.level_count ctx.domains info.id))
-               ~hint:"add at least two ordered levels to the dimension"
+                 "event '%s': `advance(%s)` has nothing to advance: '%s' has one level"
+                 iv.ivname dim dim)
+               ~hint:"declare the dimension with at least two ordered levels, or \
+                      remove the event"
                ();
              None
            end else begin

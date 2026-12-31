@@ -1,8 +1,8 @@
-# invariant: `consecutive` over a dimension with one level has no pair to bind and is refused
-# spec: §9.4
-# expect: E399 Error
+# invariant: a dimension with no levels is refused where it is declared, and `consecutive` over it adds nothing
+# spec: §5, §9.4
+# expect: E428 Error
 time_unit = 'days
-dimensions { risk = [low, high]  site = [solo] }
+dimensions { risk = [low, high]  site = [] }
 compartments { S, I }
 stratify(by = risk)
 parameters { beta : rate in [0.01, 1.0] }

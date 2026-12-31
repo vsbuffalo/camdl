@@ -3142,8 +3142,9 @@ The binder `(a, a_next) in consecutive(dim)` binds each pair of adjacent levels
 of `dim` in its explicit level order. `dim` must be an **ordered** dimension —
 declared inline, by a symbolic range (§5), or by `read(..., order_by = "...")`
 (§6.3). Using `consecutive(dim)` on a file-read dimension without `order_by` is
-refused with **E399**, as is using it on a dimension with a single level, which
-has no pair to bind:
+refused with **E399**. A dimension with one level has no adjacent pair, so the
+family has no members and the model compiles without them; the same source
+therefore serves one age class or many:
 
 ```camdl-doctest-preamble consecutive-aging
 compartments { S, I, R }
@@ -8228,7 +8229,8 @@ A cell whose value is an expression, such as a parameter, is read through
 ### 25.7 Consecutive Pairs
 
 A `consecutive(dim)` binder enumerates each level with the next one; the last
-level has no successor and generates no transition.
+level has no successor and generates no transition, so a dimension with one level
+generates none at all.
 
 ```camdl
 # DSL, with age = [age_0_5, age_5_15, age_15_50], compartments = [S, I, R]

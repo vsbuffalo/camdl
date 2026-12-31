@@ -352,6 +352,50 @@ let test_dimension_file_columns () =
   check "blank first field that looks like a comment" ~order_by:false
     "note\tcohort\n\t#1\na\t#2\n" [ "#1"; "#2" ]
 
+(* One source for any number of age classes: `consecutive(age)` binds one pair
+   fewer than there are levels, so a single class ages into nothing. *)
+let test_consecutive_over_any_number_of_levels () =
+  let transitions levels =
+    let src = Printf.sprintf {|
+time_unit = 'days
+dimensions { age = [%s] }
+compartments { S, R }
+stratify(by = age)
+parameters {
+  birth : rate in [0.0, 1.0]
+  nu    : rate in [0.0, 1.0]
+  delta : rate in [0.0, 1.0]
+  omega : rate in [0.0, 1.0]
+}
+let N = sum(a in age, S[a] + R[a])
+transitions {
+  born                                   : --> S[a1]           @ birth * N
+  vax[a in age]                          : S[a] --> R[a]       @ nu * S[a]
+  age_s[(a, a_next) in consecutive(age)] : S[a] --> S[a_next]  @ omega * S[a]
+  age_r[(a, a_next) in consecutive(age)] : R[a] --> R[a_next]  @ omega * R[a]
+  die_s[a in age]                        : S[a] -->            @ delta * S[a]
+  die_r[a in age]                        : R[a] -->            @ delta * R[a]
+}
+init { S[a in age] = 100 }
+simulate { from = 0 'days  to = 10 'days }
+|} levels in
+    let out = Compiler.compile_outcome ~filename:"generic_age.camdl" src in
+    match out.value, out.diagnostics with
+    | Some d, [] -> List.map (fun (t : Ir.transition) -> t.name) d.model.transitions
+    | _, ds ->
+      Alcotest.failf "age = [%s]: expected a model and no diagnostic, got:\n  %s" levels
+        (String.concat "\n  "
+           (List.map (fun (d : Diagnostics.diagnostic) -> d.code ^ " " ^ d.message) ds))
+  in
+  let check = Alcotest.(check (list string)) in
+  check "three classes"
+    [ "born"; "vax_a1"; "vax_a2"; "vax_a3"; "age_s_a1"; "age_s_a2"; "age_r_a1"; "age_r_a2";
+      "die_s_a1"; "die_s_a2"; "die_s_a3"; "die_r_a1"; "die_r_a2"; "die_r_a3" ]
+    (transitions "a1, a2, a3");
+  let one_class = [ "born"; "vax_a1"; "die_s_a1"; "die_r_a1" ] in
+  check "one class" one_class (transitions "a1");
+  check "a range of one class" one_class (transitions "a1..a1")
+
 let () =
   Alcotest.run "Ordered_dimensions"
     [ ( "Milestone B ordered dimensions",
@@ -359,5 +403,7 @@ let () =
           Alcotest.test_case "symbolic ranges invalid" `Quick test_symbolic_ranges_invalid;
           Alcotest.test_case "file order_by valid + unordered preserved + E399" `Quick
             test_file_order_by_valid_and_unordered_preserved;
+          Alcotest.test_case "consecutive over any number of levels" `Quick
+            test_consecutive_over_any_number_of_levels;
           Alcotest.test_case "columns of a dimension file" `Quick test_dimension_file_columns;
           Alcotest.test_case "file order_by errors" `Quick test_file_order_by_errors ] ) ]
