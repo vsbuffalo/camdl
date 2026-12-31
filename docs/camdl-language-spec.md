@@ -1561,10 +1561,12 @@ into the runtime IR's numeric table store. It must have at least one input axis,
 cannot carry a physical unit or `[]` list cells, and accepts only an inline
 nested list of literal symbolic levels or `read(...)` (with optional
 `ignore = [...]`; `external(...)`, `default = ...`, computed cells, and
-parameter entries are refused with **E430**). File-backed `level(DIM)` tables
-follow the header and shared-file rules of §§6.2 and 6.4 and require exactly one
-row per input tuple (duplicates, missing tuples, blank values, and unknown
-output levels are **E430**).
+parameter entries are refused with **E430**). An inline value whose nesting does
+not match the table's axes is **E202**. A file-backed `level(DIM)` table follows
+the rules of §§6.2 and 6.4 for a one-value table without `default`, with the
+same codes: a column fault is **E383**, a row of the wrong width **E206**, an
+unknown key **E207**, a repeated key **E208** and a key with no row **E211**. A
+value that is blank or names no level of `DIM` is **E430**.
 
 A `level(DIM)` lookup may appear in any compatible index slot (nested
 arbitrarily, e.g. `mu[death_band[a]]`, `province_of[district_of[v]]`,
@@ -1696,9 +1698,13 @@ A non-finite or out-of-range value is **E382**.
 
 | Table form | Duplicate key in file | Missing cell in file | Allowed `default` |
 | --- | --- | --- | --- |
-| One-value (`kind`) | refused (**E208**) | refused (**E211**) unless `default = VALUE` | signed constant number (in the table's unit) or `date("YYYY-MM-DD")` for `instant` |
+| One-value (`kind`, `level(DIM)`) | refused (**E208**) | refused (**E211**) unless `default = VALUE` | none for `level(DIM)`; otherwise a signed constant number (in the table's unit) or `date("YYYY-MM-DD")` for `instant` |
 | Indexed list (`[axes] : kind[]`) | collected in file order | refused (**E211**) unless `default = []` | `default = []` only |
 | Unindexed list (`: kind[]`) | collected in file order | header with no rows yields `[]` | none (refused) |
+
+A row whose value is refused still counts as the row of its key. When a row
+could not be placed because its width or its key is wrong, missing cells are not
+reported: one of them may be the cell that row was meant for.
 
 A `default` value is range-checked against the table's kind (**E382**). A
 mismatched `default` (`default = []` on a one-value or unindexed table, a
@@ -1743,6 +1749,11 @@ tables {
   pop[patch] : count = read("data/lga_pop.tsv")
 }
 ```
+
+The file is read by the rules of §6.2: the same separators, comments and
+byte-order mark, a header without blank or repeated names (**E383**), and rows
+as wide as the header (**E206**). A named column the file does not have is
+**E218**. A row with a blank cell in the level column is **E428**.
 
 To give a file-read dimension an explicit adjacency order, supply a finite
 numeric key column with `order_by = "key_col"`:
@@ -2124,7 +2135,9 @@ a table file is read (§6.2): separator from the extension, blank and `#` lines
 skipped, the first remaining line the header. A `time_col` cell is a number in
 the model's `time_unit` or, under an `origin`, an ISO date (`YYYY-MM-DD`)
 converted through `origin` and `time_unit`; a date cell in a model without
-`origin` is **E209**. A file with no data rows is **E227**.
+`origin` is **E209**. A blank or repeated header name is **E383** and a row
+whose width differs from the header's is **E206**. A file with no data rows is
+**E227**.
 
 An `interpolated` forcing is defined from its first knot to its last, whatever
 its `method`. A run that evaluates it outside that range is an error naming the
@@ -8387,7 +8400,7 @@ information.
 | E380 | Error   | Table kind/unit mismatch: `rate` requires a per-time unit, `duration` requires a duration unit, `count`/`probability`/`instant` take no unit (§6.1) |
 | E381 | Error   | Table axis label error: repeated dimension without distinct labels, duplicate axis label, axis label colliding with the table name, or explicit label shadowing another declared dimension (§6.1) |
 | E382 | Error   | A constant table cell or `default` value is non-finite (before or after unit conversion) or outside its declared kind's range (§6.1) |
-| E383 | Error   | Table file header or `ignore = [...]` error: blank or duplicate header, missing expected axis or value column, unread dimension-named column without `ignore`, or invalid/stale `ignore` entry (§6.2) |
+| E383 | Error   | Data file header or `ignore = [...]` error: blank or duplicate header (any `read(...)` or forcing file), missing expected axis or value column, unread dimension-named column without `ignore`, or invalid/stale `ignore` entry (§6.2) |
 | E384 | Error   | Invalid `default = ...` argument on a `read(...)` or `external(...)` table for its cell cardinality or kind (§6.2) |
 | E385 | Error   | List table (`kind[]`) used where a scalar or dimension is expected, or a non-`instant[]` list passed to an `at` schedule (§6.1, §13.2) |
 | E386 | Error   | Unknown process constructor in a `noise {}` declaration — only `gamma_white_noise(intensity = ...)` is supported (§9.8.1) |
@@ -8412,9 +8425,9 @@ information.
 | E425 | Error   | A forcing's `lag` that the compiler cannot establish is zero or more: it reads a parameter whose declared range admits a negative value or an `instant` parameter, or is an expression such as a difference (§7, "Lagged forcing") |
 | E426 | Error   | A derived compartment used in a prohibited state-mutating or unsupported position: transition source, `via` dwell source, `transfer` `from`, `init` LHS, `ode` LHS, `balance` target, `set`/`add` target, or explicit `stratify(..., only = [...])` (§3.1) |
 | E427 | Error   | A transition or `transfer(..., to = R)` names a derived compartment `R` as a destination, but `R`'s defining expression is not statically affine in simulated state or its algebraic change under the event's simulated stoichiometry disagrees with the declared multiplicity (§3.1) |
-| E428 | Error   | Invalid symbolic range (`[a0..a9]`) or `order_by` file ordering on a dimension declaration: mismatched prefix/padding, descending endpoints, duplicate level, missing/non-finite/inconsistent/tied `order_by` key, or `order_by` on an inline list (§5, §6.3) |
+| E428 | Error   | Invalid symbolic range (`[a0..a9]`) or `order_by` file ordering on a dimension declaration: mismatched prefix/padding, descending endpoints, duplicate level, a blank level in a `read(...)` column, missing/non-finite/inconsistent/tied `order_by` key, or `order_by` on an inline list (§5, §6.3) |
 | E429 | Error   | Invalid `advance(dim)` action: used outside `events {}`, unsupported schedule form, dimension with fewer than two levels, no eligible integer compartment family, real or hyper-Erlang compartment carrying `dim`, or statically provable concurrent drain conflict (> 100%) on a promoted source cell (§13.5) |
-| E430 | Error   | Invalid compile-time `level(dim)` table declaration: zero axes, physical unit, list cells, undeclared output dimension, `external(...)`, non-literal/unknown output level, shape mismatch, or file `read(...)` missing/duplicate/blank cell or `default = ...` (§6.1) |
+| E430 | Error   | Invalid compile-time `level(dim)` table declaration: zero axes, physical unit, list cells, undeclared output dimension, `external(...)`, `default = ...`, or a cell that is blank, not a literal level or no level of the output dimension (§6.1). Faults shared with numeric tables have the codes of §6.2 |
 | E431 | Error   | Symbolic `level(dim)` consumer boundary violation: symbolic level used as a numeric value, `init` RHS, `forcing` table, `noise` allocation `fractions`, schedule instant, ordering comparison (`<`, `<=`, `>`, `>=`), comparison with a number, untyped bare-literal guard, or non-level table used inside an index slot (§6.1, §8.2.1, §9.3) |
 | W103 | Warning | Let binding name shadows a stratum value in some dimension                                |
 

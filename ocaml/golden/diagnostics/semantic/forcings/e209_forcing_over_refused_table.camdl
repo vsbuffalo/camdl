@@ -1,0 +1,12 @@
+# invariant: a forcing over a table whose file has a fault adds no diagnostic
+# spec: §7
+# expect: E209 Error
+time_unit = 'days
+dimensions { week = read("data/knot_table_bad_cell.tsv", column = "week") }
+compartments { S, I }
+parameters { beta : rate in [0.01, 1.0] }
+tables { m[week] : real 'ratio = read("data/knot_table_bad_cell.tsv") }
+forcing { w : interpolated 'ratio { table = m  time_dim = week  method = linear } }
+transitions { inf : S --> I @ beta * w(t) * S }
+init { S = 100  I = 1 }
+simulate { from = 0 'days  to = 5 'days }

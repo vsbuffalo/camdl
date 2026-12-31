@@ -58,9 +58,9 @@ sets: `init { S[mixing[a0]] = 100 }`.
    symbolic level maps (`mixing[cohort] : level(contact) = [...]` or
    `= read("map.csv")`; `level` is contextual and not globally reserved). Maps
    require at least one input axis, accept no units, `[]` lists, `external()`,
-   `default =`, or computed cells, and enforce exact 1-row-per-tuple
-   completeness (**E430**). They are resolved at compile time and never emitted
-   to `Ir.model.tables`.
+   `default =`, or computed cells (**E430**). A file needs exactly one row per
+   input tuple and is checked with the codes of a numeric table's file. They are
+   resolved at compile time and never emitted to `Ir.model.tables`.
 2. **Nested typed index lookups and generalized `where` guards.** Index slots
    and `where` guards across transitions, events, interventions, reactive
    interventions, restricted sums, and observation flow projections now accept

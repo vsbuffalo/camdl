@@ -344,7 +344,7 @@ type context = {
   mutable reads           : (string * string) list;
       (** Each data file opened during expansion, as (path as written, path
           resolved), newest first and with repeats. All file reads go
-          through [read_csv_rows], which records them; [reads] returns the
+          through [read_data_file], which records them; [reads] returns the
           distinct files in first-read order. *)
   file_sha256             : (string, string) Hashtbl.t;
       (** The SHA-256 of each data file by resolved path, filled by
@@ -914,147 +914,6 @@ let resolve_data_path ctx path =
     Filename.concat ctx.source_dir path
   else path
 
-(** Split a line by a separator character, returning a list of fields. *)
-let split_by sep line =
-  let parts = ref [] in
-  let buf   = Buffer.create 16 in
-  String.iter (fun c ->
-    if c = sep then (parts := Buffer.contents buf :: !parts; Buffer.clear buf)
-    else Buffer.add_char buf c
-  ) line;
-  parts := Buffer.contents buf :: !parts;
-  List.rev !parts
-
-(** Read a CSV/TSV file, calling [on_header] with the header fields and
-    [on_row] with each data row's fields (trimmed, non-empty, non-comment lines).
-    Handles path resolution, extension-based separator detection, and error
-    reporting. Returns [None] if the file is missing; [Some result] from
-    [on_done] otherwise. [on_done] is called after all rows, before close. *)
-let read_csv_rows ctx path ~ref_desc ~ref_hint_example ~on_header ~on_row ~on_done =
-  (* W104: an absolute file path ties the model to one machine's file
-     system, so it breaks sharing the model, reusing it from another
-     repository, and bundling it with [camdl mre]. Every compile-time file
-     read ([read(...)] tables and dimensions, and a forcing's [data =] time
-     series) goes through this function, so this one check covers them;
-     [ref_desc] and [ref_hint_example] let each caller name the construct
-     the author wrote. It is a warning because an absolute path still works
-     on the machine that wrote it. The check is on the path as written,
-     before the existence check below, so it fires whether or not the file
-     exists here. A relative path that climbs out with [../] is a legitimate
-     layout for a repository of several models and is not flagged. *)
-  if not (Filename.is_relative path) then
-    Diagnostics.warning ctx.diags
-      ~code:"W104"
-      ~loc:Diagnostics.no_loc
-      ~message:(Printf.sprintf
-        "%s uses an absolute path %S — non-portable model" ref_desc path)
-      ~hint:(Printf.sprintf
-        "use a path relative to the .camdl source file (e.g. %s) so the \
-         model runs on any machine" ref_hint_example)
-      ();
-  let abs_path = resolve_data_path ctx path in
-  if not (Sys.file_exists abs_path) then begin
-    Diagnostics.error ctx.diags
-      ~code:"E200"
-      ~loc:Diagnostics.no_loc
-      ~message:(Printf.sprintf "data file not found: %s" path)
-      ~hint:"check the path is relative to the .camdl source file"
-      ();
-    None
-  end else begin
-    (* Record the (as-written, resolved) pair for the dependency file
-       [camdlc --emit-deps] writes. Only files that exist and are opened are
-       recorded; a missing file was reported as E200 above. *)
-    ctx.reads <- (path, abs_path) :: ctx.reads;
-    let ext = String.lowercase_ascii (Filename.extension path) in
-    let sep = match ext with
-      | ".csv" -> ','
-      | ".tsv" -> '\t'
-      | _ ->
-        Diagnostics.error ctx.diags
-          ~code:"E205"
-          ~loc:Diagnostics.no_loc
-          ~message:(Printf.sprintf "unrecognized extension '%s' in %s; use .csv or .tsv" ext path)
-          ();
-        '\t'
-    in
-    let ic = open_in abs_path in
-    (* [Fun.protect] closes the channel on every exit, including an
-       exception other than [End_of_file] raised by an I/O error or by a
-       callback, which would otherwise leak the file descriptor. *)
-    let result = Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
-      (* The header is the first line that is neither blank nor a [#]
-         comment, so a leading block of provenance comments (source URL,
-         fetch date) is allowed; comment and blank lines among the data rows
-         are skipped the same way below. [row_num] counts physical lines, so
-         a row's diagnostic names its line in the file even when comments
-         precede the header. *)
-      let row_num = ref 0 in
-      let is_comment_or_blank line =
-        line = "" || (String.length line > 0 && line.[0] = '#')
-      in
-      let rec read_header () =
-        let raw_line = input_line ic in   (* raises End_of_file at EOF *)
-        incr row_num;
-        let line = String.trim raw_line in
-        if is_comment_or_blank line then read_header ()
-        else List.map String.trim (split_by sep line)
-      in
-      try
-        let header_cols = read_header () in
-        on_header header_cols;
-        (try while true do
-          let raw_line = input_line ic in
-          incr row_num;
-          let line = String.trim raw_line in
-          if not (is_comment_or_blank line) then begin
-            let cols = split_by sep line in
-            on_row !row_num cols
-          end
-        done with End_of_file -> ());
-        on_done ()
-      with End_of_file ->
-        Diagnostics.error ctx.diags
-          ~code:"E210"
-          ~loc:Diagnostics.no_loc
-          ~message:(Printf.sprintf "%s: file is empty (no header row)" path)
-          ();
-        on_done ()
-    ) in
-    Some result
-  end
-
-(** Strip a leading UTF-8 BOM (0xEF 0xBB 0xBF) if present. *)
-let strip_utf8_bom s =
-  if String.length s >= 3
-     && Char.code s.[0] = 0xEF
-     && Char.code s.[1] = 0xBB
-     && Char.code s.[2] = 0xBF
-  then String.sub s 3 (String.length s - 3)
-  else s
-
-(** Strip only trailing CR/LF line endings, never trailing tabs or spaces, so a
-    trailing blank TSV cell stays a blank field rather than a short row. *)
-let strip_line_ending s =
-  let n = ref (String.length s) in
-  while !n > 0 && (s.[!n - 1] = '\r' || s.[!n - 1] = '\n') do
-    decr n
-  done;
-  String.sub s 0 !n
-
-(** Trim ASCII spaces (0x20) around a cell or header field. *)
-let trim_spaces s =
-  let len = String.length s in
-  let i = ref 0 in
-  while !i < len && s.[!i] = ' ' do incr i done;
-  let j = ref len in
-  while !j > !i && s.[!j - 1] = ' ' do decr j done;
-  String.sub s !i (!j - !i)
-
-let is_blank_or_comment_line raw =
-  let s = String.trim raw in
-  s = "" || s.[0] = '#'
-
 (** Whether a string has the shape of an ISO calendar date (`YYYY-MM-DD`). *)
 let looks_like_iso_date s =
   String.length s = 10
@@ -1084,363 +943,12 @@ let table_kind_label = function
   | Numeric_kind k -> param_type_label k
   | Level_kind d -> Printf.sprintf "level(%s)" d
 
-(** Load a `read(path, ...)` long-format table file using header-based column
-    matching (proposal 2026-11-30 §4). Matches each axis by its label and the
-    value column by [td.tname], checks levels, kind range, finiteness before
-    and after scaling, duplicate headers, row widths, and unread
-    dimension-named columns (unless listed in [ignore_cols]). *)
-let load_table_file ctx path ~(td : table_decl) ~(kind : param_type) ~(loc : Diagnostics.loc)
-    ~(scale : float) ~(default_val : float option) ~(default_empty_list : bool)
-    ~(ignore_cols : string list) : Ir.table_values =
-  let axis_info = List.map (fun (a : table_axis_decl) ->
-    (a.ta_label, a.ta_dim, dim_levels_or_empty ctx a.ta_dim)
-  ) td.taxes in
-  let n_axes = List.length axis_info in
-  let dim_sizes = List.map (fun (_, _, lvs) -> List.length lvs) axis_info in
-  let total = if n_axes = 0 then 1 else List.fold_left ( * ) 1 dim_sizes in
-  let strides = Array.make n_axes 1 in
-  for i = n_axes - 2 downto 0 do
-    strides.(i) <- strides.(i + 1) * (List.nth dim_sizes (i + 1))
-  done;
-
-  (* Open file using the same path resolution, W104, E200, E205 and depfile
-     recording as [read_csv_rows]. *)
-  if not (Filename.is_relative path) then
-    Diagnostics.warning ctx.diags
-      ~code:"W104" ~loc
-      ~message:(Printf.sprintf "read() uses an absolute path %S — non-portable model" path)
-      ~hint:"use a path relative to the .camdl source file (e.g. read(\"data/contact.tsv\")) \
-             so the model runs on any machine"
-      ();
-  let abs_path = resolve_data_path ctx path in
-  if not (Sys.file_exists abs_path) then begin
-    Diagnostics.error ctx.diags
-      ~code:"E200" ~loc
-      ~message:(Printf.sprintf "data file not found: %s" path)
-      ~hint:"check the path is relative to the .camdl source file"
-      ();
-    match td.tcell with
-    | TCellOne -> Ir.Scalars (List.init total (fun _ -> Ir.Const 0.0))
-    | TCellList -> Ir.Lists { offsets = List.init (total + 1) (fun _ -> 0); values = [] }
-  end else begin
-    ctx.reads <- (path, abs_path) :: ctx.reads;
-    let ext = String.lowercase_ascii (Filename.extension path) in
-    let sep_opt = match ext with
-      | ".csv" -> Some ','
-      | ".tsv" -> Some '\t'
-      | _ ->
-        Diagnostics.error ctx.diags
-          ~code:"E205" ~loc
-          ~message:(Printf.sprintf "unrecognized extension '%s' in %s; use .csv or .tsv" ext path)
-          ();
-        None
-    in
-    match sep_opt with
-    | None ->
-      (match td.tcell with
-       | TCellOne -> Ir.Scalars (List.init total (fun _ -> Ir.Const 0.0))
-       | TCellList -> Ir.Lists { offsets = List.init (total + 1) (fun _ -> 0); values = [] })
-    | Some sep ->
-      let ic = open_in abs_path in
-      Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
-        let row_num = ref 0 in
-        let rec read_header () =
-          let raw = input_line ic in
-          incr row_num;
-          let raw = if !row_num = 1 then strip_utf8_bom raw else raw in
-          let line = strip_line_ending raw in
-          if is_blank_or_comment_line line then read_header ()
-          else List.map trim_spaces (split_by sep line)
-        in
-        match (try Some (read_header ()) with End_of_file -> None) with
-        | None ->
-          Diagnostics.error ctx.diags
-            ~code:"E210" ~loc
-            ~message:(Printf.sprintf "%s: file is empty (no header row)" path)
-            ();
-          (match td.tcell with
-           | TCellOne -> Ir.Scalars (List.init total (fun _ -> Ir.Const 0.0))
-           | TCellList -> Ir.Lists { offsets = List.init (total + 1) (fun _ -> 0); values = [] })
-        | Some header_cols ->
-          let n_header = List.length header_cols in
-          let header_ok = ref true in
-          (* Duplicate headers anywhere in the file are refused. *)
-          let seen_hdr = Hashtbl.create n_header in
-          List.iter (fun h ->
-            if h = "" then begin
-              header_ok := false;
-              Diagnostics.error ctx.diags ~code:"E383" ~loc
-                ~message:(Printf.sprintf "%s: header contains a blank column name" path) ()
-            end else if Hashtbl.mem seen_hdr h then begin
-              header_ok := false;
-              Diagnostics.error ctx.diags ~code:"E383" ~loc
-                ~message:(Printf.sprintf "%s: duplicate column header '%s'" path h)
-                ~hint:"every column in the header must have a unique name" ()
-            end else Hashtbl.replace seen_hdr h ()
-          ) header_cols;
-          let col_index name = List.find_index (fun h -> h = name) header_cols in
-          let expected_headers = List.map (fun (lbl, _, _) -> lbl) axis_info @ [td.tname] in
-          let axis_col_idxs = List.map (fun (lbl, _, _) ->
-            match col_index lbl with
-            | Some i -> Some i
-            | None ->
-              header_ok := false;
-              Diagnostics.error ctx.diags ~code:"E383" ~loc
-                ~message:(Printf.sprintf
-                  "%s: table '%s' expects axis column '%s', but the file's headers are: %s"
-                  path td.tname lbl (String.concat ", " header_cols))
-                ~hint:(Printf.sprintf "expected headers: %s (rename the file column or label the axis)"
-                         (String.concat ", " expected_headers))
-                ();
-              None
-          ) axis_info in
-          let val_col_idx = match col_index td.tname with
-            | Some i -> Some i
-            | None ->
-              header_ok := false;
-              Diagnostics.error ctx.diags ~code:"E383" ~loc
-                ~message:(Printf.sprintf
-                  "%s: table '%s' expects value column '%s', but the file's headers are: %s"
-                  path td.tname td.tname (String.concat ", " header_cols))
-                ~hint:(Printf.sprintf "expected headers: %s (name the table for the column, or rename the column in the file)"
-                         (String.concat ", " expected_headers))
-                ();
-              None
-          in
-          (* Check ignore = [...] entries against file headers. *)
-          List.iter (fun ig ->
-            if not (List.mem ig header_cols) then begin
-              header_ok := false;
-              Diagnostics.error ctx.diags ~code:"E383" ~loc
-                ~message:(Printf.sprintf
-                  "%s: table '%s' lists '%s' in `ignore = [...]`, but the file has no column '%s' (headers: %s)"
-                  path td.tname ig ig (String.concat ", " header_cols))
-                ~hint:"remove the stale entry from `ignore = [...]` or fix the column name" ()
-            end
-          ) ignore_cols;
-          (* Refuse unread columns named after any declared dimension not on this table,
-             unless acknowledged via `ignore = [...]`. *)
-          let declared_dims = Domain_registry.names ctx.domains in
-          let table_dims_set = List.map (fun (_, d, _) -> d) axis_info in
-          List.iter (fun h ->
-            if not (List.mem h expected_headers)
-               && List.mem h declared_dims
-               && not (List.mem h table_dims_set)
-               && not (List.mem h ignore_cols) then begin
-              header_ok := false;
-              Diagnostics.error ctx.diags ~code:"E383" ~loc
-                ~message:(Printf.sprintf
-                  "%s: unread column '%s' matches declared dimension '%s', which is not an axis of table '%s'"
-                  path h h td.tname)
-                ~hint:(Printf.sprintf
-                  "add `[%s]` as an axis of '%s', remove column '%s' from the file, \
-                   or acknowledge it as metadata with `ignore = [\"%s\"]`"
-                  h td.tname h h)
-                ()
-            end
-          ) header_cols;
-
-          if not !header_ok then begin
-            match td.tcell with
-            | TCellOne -> Ir.Scalars (List.init total (fun _ -> Ir.Const 0.0))
-            | TCellList -> Ir.Lists { offsets = List.init (total + 1) (fun _ -> 0); values = [] }
-          end else begin
-            let axis_cols = Array.of_list (List.map Option.get axis_col_idxs) in
-            let axis_arr = Array.of_list axis_info in
-            let val_col = Option.get val_col_idx in
-
-            let scalar_arr =
-              match td.tcell with
-              | TCellOne ->
-                let init = match default_val with Some f -> f *. scale | None -> Float.nan in
-                Array.make total init
-              | TCellList -> [||]
-            in
-            let set_flags = Array.make total false in
-            let list_buckets =
-              match td.tcell with
-              | TCellList -> Array.init total (fun _ -> ref [])
-              | TCellOne -> [||]
-            in
-
-            let parse_value_cell rnum cell_raw =
-              let cell = trim_spaces cell_raw in
-              if cell = "" then begin
-                Diagnostics.error ctx.diags ~code:"E209" ~loc
-                  ~message:(Printf.sprintf "%s row %d column '%s': blank value" path rnum td.tname) ();
-                None
-              end else
-                let raw_opt = match float_of_string_opt cell with
-                  | Some f ->
-                    if not (Float.is_finite f) then begin
-                      Diagnostics.error ctx.diags ~code:"E382" ~loc
-                        ~message:(Printf.sprintf
-                          "%s row %d column '%s': value '%s' for table '%s' is not finite"
-                          path rnum td.tname cell td.tname) ();
-                      None
-                    end else Some f
-                  | None ->
-                    (match kind, ctx.origin with
-                     | PInstant, Some origin_str ->
-                       (try Some (parse_date_to_float origin_str cell ctx.time_unit)
-                        with Failure msg | Invalid_argument msg ->
-                          Diagnostics.error ctx.diags ~code:"E209" ~loc
-                            ~message:(Printf.sprintf
-                              "%s row %d column '%s': expected a number or ISO date (YYYY-MM-DD), got '%s' (%s)"
-                              path rnum td.tname cell msg) ();
-                          None)
-                     | PInstant, None when looks_like_iso_date cell ->
-                       Diagnostics.error ctx.diags ~code:"E209" ~loc
-                         ~message:(Printf.sprintf
-                           "%s row %d column '%s': date cell '%s' needs a top-level `origin = date(...)` to resolve"
-                           path rnum td.tname cell)
-                         ~hint:"add `origin = date(\"YYYY-MM-DD\")` to the model, or supply numbers in model time" ();
-                       None
-                     | PDuration, _ when looks_like_iso_date cell ->
-                       Diagnostics.error ctx.diags ~code:"E209" ~loc
-                         ~message:(Printf.sprintf
-                           "%s row %d column '%s': ISO date '%s' is not valid in a `duration` table"
-                           path rnum td.tname cell)
-                         ~hint:"a `duration` is a length of time, not a calendar date; use `instant` for dates" ();
-                       None
-                     | PInstant, None ->
-                       Diagnostics.error ctx.diags ~code:"E209" ~loc
-                         ~message:(Printf.sprintf
-                           "%s row %d column '%s': expected a number or ISO date (YYYY-MM-DD), got '%s'"
-                           path rnum td.tname cell) ();
-                       None
-                     | _, _ ->
-                       Diagnostics.error ctx.diags ~code:"E209" ~loc
-                         ~message:(Printf.sprintf
-                           "%s row %d column '%s': expected a number, got '%s'"
-                           path rnum td.tname cell) ();
-                       None)
-                in
-                match raw_opt with
-                | None -> None
-                | Some raw_v ->
-                  if not (table_kind_accepts kind raw_v) then begin
-                    Diagnostics.error ctx.diags ~code:"E382" ~loc
-                      ~message:(Printf.sprintf
-                        "%s row %d: value %g for table '%s' (kind '%s') is outside %s"
-                        path rnum raw_v td.tname (param_type_label kind)
-                        (table_kind_range_desc kind)) ();
-                    None
-                  end else begin
-                    let scaled = raw_v *. scale in
-                    if not (Float.is_finite scaled) then begin
-                      Diagnostics.error ctx.diags ~code:"E382" ~loc
-                        ~message:(Printf.sprintf
-                          "%s row %d: value %g for table '%s' overflows after unit conversion (scale %g)"
-                          path rnum raw_v td.tname scale) ();
-                      None
-                    end else Some scaled
-                  end
-            in
-
-            let rec read_rows () =
-              match (try Some (input_line ic) with End_of_file -> None) with
-              | None -> ()
-              | Some raw ->
-                incr row_num;
-                let line = strip_line_ending raw in
-                if not (is_blank_or_comment_line line) then begin
-                  let cols = Array.of_list (split_by sep line) in
-                  let ncols = Array.length cols in
-                  if ncols <> n_header then begin
-                    Diagnostics.error ctx.diags ~code:"E206" ~loc
-                      ~message:(Printf.sprintf "%s row %d: expected %d column(s) to match header, got %d"
-                        path !row_num n_header ncols) ()
-                  end else begin
-                    let flat_idx = ref 0 in
-                    let ok = ref true in
-                    for i = 0 to n_axes - 1 do
-                      let (lbl, dname, levels) = axis_arr.(i) in
-                      let cell = trim_spaces cols.(axis_cols.(i)) in
-                      match List.find_index (fun v -> v = cell) levels with
-                      | Some idx -> flat_idx := !flat_idx + idx * strides.(i)
-                      | None ->
-                        Diagnostics.error ctx.diags ~code:"E207" ~loc
-                          ~message:(Printf.sprintf
-                            "'%s' in column '%s' (row %d) of %s is not a valid '%s' level"
-                            cell lbl !row_num path dname) ();
-                        ok := false
-                    done;
-                    if !ok then begin
-                      let idx = !flat_idx in
-                      match td.tcell with
-                      | TCellOne ->
-                        if set_flags.(idx) then
-                          Diagnostics.error ctx.diags ~code:"E208" ~loc
-                            ~message:(Printf.sprintf "%s row %d: duplicate key for table '%s'" path !row_num td.tname) ()
-                        else begin
-                          set_flags.(idx) <- true;
-                          match parse_value_cell !row_num cols.(val_col) with
-                          | Some v -> scalar_arr.(idx) <- v
-                          | None -> ()
-                        end
-                      | TCellList ->
-                        set_flags.(idx) <- true;
-                        match parse_value_cell !row_num cols.(val_col) with
-                        | Some v -> list_buckets.(idx) := Ir.Const v :: !(list_buckets.(idx))
-                        | None -> ()
-                    end
-                  end
-                end;
-                read_rows ()
-            in
-            read_rows ();
-
-            let coord_string idx =
-              let coords = ref [] in
-              let rem = ref idx in
-              for i = 0 to n_axes - 1 do
-                let q = !rem / strides.(i) in
-                rem := !rem mod strides.(i);
-                let (lbl, _, levels) = axis_arr.(i) in
-                let level = if q < List.length levels then List.nth levels q else "?" in
-                coords := (lbl ^ "=" ^ level) :: !coords
-              done;
-              String.concat ", " (List.rev !coords)
-            in
-
-            match td.tcell with
-            | TCellOne ->
-              if default_val = None then begin
-                for idx = 0 to total - 1 do
-                  if not set_flags.(idx) then
-                    Diagnostics.error ctx.diags ~code:"E211" ~loc
-                      ~message:(Printf.sprintf "missing entry for (%s) in %s for table '%s'"
-                        (coord_string idx) path td.tname)
-                      ~hint:"add the missing row or pass `default = VALUE` to `read(...)`" ()
-                done
-              end;
-              for i = 0 to total - 1 do
-                if Float.is_nan scalar_arr.(i) then scalar_arr.(i) <- 0.0
-              done;
-              Ir.Scalars (Array.to_list (Array.map (fun f -> Ir.Const f) scalar_arr))
-            | TCellList ->
-              if n_axes > 0 && not default_empty_list then begin
-                for idx = 0 to total - 1 do
-                  if not set_flags.(idx) then
-                    Diagnostics.error ctx.diags ~code:"E211" ~loc
-                      ~message:(Printf.sprintf "no rows for (%s) in %s for list table '%s'"
-                        (coord_string idx) path td.tname)
-                      ~hint:"add rows for that level, or pass `default = []` if an empty list is intended" ()
-                done
-              end;
-              let offsets_rev = ref [0] in
-              let values_rev = ref [] in
-              let cur = ref 0 in
-              for idx = 0 to total - 1 do
-                let cell_vals = List.rev !(list_buckets.(idx)) in
-                List.iter (fun e -> values_rev := e :: !values_rev; incr cur) cell_vals;
-                offsets_rev := !cur :: !offsets_rev
-              done;
-              Ir.Lists { offsets = List.rev !offsets_rev; values = List.rev !values_rev }
-          end
-      )
-  end
+(** {!Delimited_file.read} for a file the model names, recorded in
+    [ctx.reads]. *)
+let read_data_file ctx ~loc ~construct ~example path : Delimited_file.t option =
+  let resolved = resolve_data_path ctx path in
+  Delimited_file.read ctx.diags ~loc ~construct ~example ~resolved path
+    ~opened:(fun () -> ctx.reads <- (path, resolved) :: ctx.reads)
 
 (* Convert an Ast.loc into a Diagnostics.loc. If the AST loc's file
    field is empty (parser didn't know the filename), substitute the
@@ -3325,162 +2833,97 @@ let lower_via_transitions ctx =
 
 (* ── Dimensions pass ─────────────────────────────────────────────────────── *)
 
-(** Read unique values from a named column in a file, preserving first-occurrence order.
-    Returns (levels, n_rows, n_duplicates). *)
-let read_dim_column_from_file ctx path col_name =
-  let col_pos = ref (-1) in
-  let seen = Hashtbl.create 16 in
-  let order = ref [] in
-  let n_rows = ref 0 in
-  let n_dups = ref 0 in
-  let on_header headers =
-    (match List.find_index (fun h -> h = col_name) headers with
-     | Some i -> col_pos := i
-     | None ->
-       Diagnostics.error ctx.diags
-         ~code:"E218"
-         ~loc:Diagnostics.no_loc
-         ~message:(Printf.sprintf "column '%s' not found in %s (headers: %s)"
-           col_name path (String.concat ", " headers))
-         ())
-  in
-  let on_row _row_num cols =
-    incr n_rows;
-    if !col_pos >= 0 then
-      match List.nth_opt cols !col_pos with
-      | None -> ()
-      | Some cell ->
-        let v = String.trim cell in
-        if v <> "" then begin
-          if Hashtbl.mem seen v then incr n_dups
-          else begin
-            Hashtbl.add seen v ();
-            order := v :: !order
-          end
-        end
-  in
-  let on_done () = (List.rev !order, !n_rows, !n_dups) in
-  match read_csv_rows ctx path
-          ~ref_desc:"read()" ~ref_hint_example:"read(\"data/levels.tsv\")"
-          ~on_header ~on_row ~on_done with
-  | Some result -> result
-  | None -> ([], 0, 0)
-
-(** Read unique values from a named column in a file, ordered ascending by a
-    finite numeric [order_by] key column.
-    Reports E428 on: missing [order_by] column, missing/blank/non-numeric/non-finite
-    key, repeated rows for one level disagreeing on key, or ties across distinct
-    levels (never broken by level name).
-    Returns (sorted_levels, n_rows, n_consistent_duplicates). *)
-let read_ordered_dim_column_from_file ctx ~loc ~dim_name path col_name order_col =
-  let col_pos = ref (-1) in
-  let ord_pos = ref (-1) in
-  let seen : (string, float * int) Hashtbl.t = Hashtbl.create 16 in
-  let entries = ref [] in
-  let n_rows = ref 0 in
-  let n_dups = ref 0 in
-  let on_header headers =
-    (match List.find_index (fun h -> h = col_name) headers with
-     | Some i -> col_pos := i
-     | None ->
-       Diagnostics.error ctx.diags
-         ~code:"E218"
-         ~loc
-         ~message:(Printf.sprintf "column '%s' not found in %s (headers: %s)"
-           col_name path (String.concat ", " headers))
-         ());
-    (match List.find_index (fun h -> h = order_col) headers with
-     | Some i -> ord_pos := i
-     | None ->
-       Diagnostics.error ctx.diags
-         ~code:"E428"
-         ~loc
-         ~message:(Printf.sprintf
-           "dimension '%s': order_by column '%s' not found in %s (headers: %s)"
-           dim_name order_col path (String.concat ", " headers))
-         ~hint:"name a numeric column present in the file header"
-         ())
-  in
-  let on_row row_num cols =
-    incr n_rows;
-    if !col_pos >= 0 && !ord_pos >= 0 then
-      match List.nth_opt cols !col_pos with
-      | None -> ()
-      | Some cell ->
-        let v = String.trim cell in
-        if v <> "" then begin
-          let raw_key =
-            match List.nth_opt cols !ord_pos with
-            | Some k -> String.trim k
-            | None -> ""
-          in
-          if raw_key = "" then
-            Diagnostics.error ctx.diags
-              ~code:"E428"
-              ~loc
-              ~message:(Printf.sprintf
-                "dimension '%s': missing order_by key in %s column \"%s\" for level '%s' (row %d)"
-                dim_name path order_col v row_num)
-              ~hint:"every level must have a finite numeric key in the order_by column"
-              ()
-          else
-            match float_of_string_opt raw_key with
-            | Some k when Float.is_finite k ->
-              (match Hashtbl.find_opt seen v with
-               | Some (prev_k, prev_row) ->
-                 if k <> prev_k then
-                   Diagnostics.error ctx.diags
-                     ~code:"E428"
-                     ~loc
-                     ~message:(Printf.sprintf
-                       "dimension '%s': repeated rows for level '%s' disagree on %s column \"%s\" (%g at row %d vs %g at row %d)"
-                       dim_name v path order_col prev_k prev_row k row_num)
-                     ~hint:"assign one consistent numeric key to each level"
-                     ()
-                 else
-                   incr n_dups
-               | None ->
-                 Hashtbl.add seen v (k, row_num);
-                 entries := (v, k) :: !entries)
-            | _ ->
-              Diagnostics.error ctx.diags
-                ~code:"E428"
-                ~loc
-                ~message:(Printf.sprintf
-                  "dimension '%s': non-numeric or non-finite order_by key '%s' in %s column \"%s\" for level '%s' (row %d)"
-                  dim_name raw_key path order_col v row_num)
-                ~hint:"order_by keys must be finite numbers (fractional and negative values are allowed)"
-                ()
-        end
-  in
-  let on_done () =
-    let sorted =
-      List.sort (fun (l1, k1) (l2, k2) ->
-        let c = Float.compare k1 k2 in
-        if c <> 0 then c else String.compare l1 l2) !entries
-    in
-    let rec check_ties = function
-      | (l1, k1) :: ((l2, k2) :: _ as rest) ->
-        if k1 = k2 then
-          Diagnostics.error ctx.diags
-            ~code:"E428"
-            ~loc
-            ~message:(Printf.sprintf
-              "dimension '%s': tied order_by key %g in %s column \"%s\" for distinct levels '%s' and '%s'"
-              dim_name k1 path order_col l1 l2)
-            ~hint:"assign a distinct finite numeric key to every level; ties are never broken by level name"
-            ();
-        check_ties rest
-      | _ -> ()
-    in
-    check_ties sorted;
-    (List.map fst sorted, !n_rows, !n_dups)
-  in
-  match read_csv_rows ctx path
-          ~ref_desc:"read()" ~ref_hint_example:"read(\"data/levels.tsv\")"
-          ~on_header ~on_row ~on_done with
-  | Some result -> result
-  | None -> ([], 0, 0)
+(** The levels of a dimension read from the column [column] of a file. Without
+    [order_by] they are in order of first occurrence; with it, ascending in the
+    finite numeric key of that column. Rows that repeat a level collapse, with
+    W311. A fault is reported at [loc], and the levels that could be read are
+    returned, so that the references to them are not reported as well. *)
+let read_dimension_levels ctx ~loc ~dim_name ~path ~column ~order_by : string list =
+  let error ?hint message = Diagnostics.error ctx.diags ~code:"E428" ~loc ~message ?hint () in
+  match read_data_file ctx ~loc ~construct:"read()" ~example:"read(\"data/levels.tsv\")" path with
+  | None -> []
+  | Some file ->
+    match Delimited_file.column file column with
+    | None ->
+      Diagnostics.error ctx.diags ~code:"E218" ~loc
+        ~message:(Printf.sprintf "column '%s' not found in %s (headers: %s)"
+          column path (Delimited_file.header_text file)) ();
+      []
+    | Some level_col ->
+      let key_col = Option.bind order_by (fun name ->
+        match Delimited_file.column file name with
+        | Some c -> Some (name, c)
+        | None ->
+          error (Printf.sprintf
+            "dimension '%s': order_by column '%s' not found in %s (headers: %s)"
+            dim_name name path (Delimited_file.header_text file))
+            ~hint:"name a numeric column present in the file header";
+          None) in
+      let key_of level (row : Delimited_file.row) =
+        Option.bind key_col (fun (name, c) ->
+          let written = row.fields.(c) in
+          match float_of_string_opt written with
+          | Some k when Float.is_finite k -> Some k
+          | _ when written = "" ->
+            error (Printf.sprintf
+              "dimension '%s': missing order_by key in %s column \"%s\" for level '%s' (row %d)"
+              dim_name path name level row.line)
+              ~hint:"every level must have a finite numeric key in the order_by column";
+            None
+          | _ ->
+            error (Printf.sprintf
+              "dimension '%s': non-numeric or non-finite order_by key '%s' in %s column \"%s\" for level '%s' (row %d)"
+              dim_name written path name level row.line)
+              ~hint:"order_by keys must be finite numbers (fractional and negative values are allowed)";
+            None) in
+      (* Each distinct level with its key and the line that gave it. *)
+      let seen : (string, float option * int) Hashtbl.t = Hashtbl.create 16 in
+      let repeated = ref 0 in
+      let levels = List.filter_map (fun (row : Delimited_file.row) ->
+        let level = row.fields.(level_col) in
+        if level = "" then begin
+          error (Printf.sprintf "dimension '%s': blank level in %s column \"%s\" (row %d)"
+            dim_name path column row.line)
+            ~hint:"every row of the file must name a level; fill in the cell or remove the row";
+          None
+        end else
+          let key = key_of level row in
+          match Hashtbl.find_opt seen level with
+          | None -> Hashtbl.add seen level (key, row.line); Some level
+          | Some (first_key, first_line) ->
+            (match key_col, first_key, key with
+             | Some (name, _), Some k0, Some k when k <> k0 ->
+               error (Printf.sprintf
+                 "dimension '%s': repeated rows for level '%s' disagree on %s column \"%s\" (%g at row %d vs %g at row %d)"
+                 dim_name level path name k0 first_line k row.line)
+                 ~hint:"assign one consistent numeric key to each level"
+             | _ -> incr repeated);
+            None) file.rows in
+      if !repeated > 0 then
+        Diagnostics.warning ctx.diags ~code:"W311" ~loc
+          ~message:(Printf.sprintf
+            "dimension '%s' from %s column \"%s\": %d duplicate rows \
+             collapsed to %d unique levels (of %d total)"
+            dim_name path column !repeated (List.length levels) (List.length file.rows)) ();
+      match key_col with
+      | None -> levels
+      | Some (name, _) ->
+        let key level = fst (Hashtbl.find seen level) in
+        let sorted =
+          List.stable_sort (fun a b -> Option.compare Float.compare (key a) (key b)) levels in
+        let rec check_ties = function
+          | a :: (b :: _ as rest) ->
+            (match key a, key b with
+             | Some ka, Some kb when ka = kb ->
+               error (Printf.sprintf
+                 "dimension '%s': tied order_by key %g in %s column \"%s\" for distinct levels '%s' and '%s'"
+                 dim_name ka path name a b)
+                 ~hint:"assign a distinct finite numeric key to every level; ties are never broken by level name"
+             | _ -> ());
+            check_ties rest
+          | _ -> () in
+        check_ties sorted;
+        sorted
 
 let check_inline_dim_duplicates ctx ~loc ~dim_name levels =
   let seen = Hashtbl.create (List.length levels) in
@@ -3579,37 +3022,12 @@ let resolve_dimensions ctx =
              ([], Domain_registry.Unordered,
               Domain_registry.Src_file { path; column = ""; order_by = !order_by_ref })
            | Some col ->
-             match !order_by_ref with
-             | None ->
-               let (vs, n_rows, n_dups) = read_dim_column_from_file ctx path col in
-               if n_dups > 0 then
-                 Diagnostics.warning ctx.diags
-                   ~code:"W311"
-                   ~loc:Diagnostics.no_loc
-                   ~message:(Printf.sprintf
-                     "dimension '%s' from %s column \"%s\": %d duplicate rows \
-                      collapsed to %d unique levels (of %d total)"
-                     de.dename path col n_dups (List.length vs) n_rows)
-                   ();
-               (vs,
-                Domain_registry.Unordered,
-                Domain_registry.Src_file { path; column = col; order_by = None })
-             | Some order_col ->
-               let (vs, n_rows, n_dups) =
-                 read_ordered_dim_column_from_file ctx ~loc ~dim_name:de.dename path col order_col
-               in
-               if n_dups > 0 then
-                 Diagnostics.warning ctx.diags
-                   ~code:"W311"
-                   ~loc:Diagnostics.no_loc
-                   ~message:(Printf.sprintf
-                     "dimension '%s' from %s column \"%s\": %d duplicate rows \
-                      collapsed to %d unique levels (of %d total)"
-                     de.dename path col n_dups (List.length vs) n_rows)
-                   ();
-               (vs,
-                Domain_registry.Ordered (Domain_registry.By_key order_col),
-                Domain_registry.Src_file { path; column = col; order_by = Some order_col }))
+             let order_by = !order_by_ref in
+             (read_dimension_levels ctx ~loc ~dim_name:de.dename ~path ~column:col ~order_by,
+              (match order_by with
+               | None -> Domain_registry.Unordered
+               | Some key -> Domain_registry.Ordered (Domain_registry.By_key key)),
+              Domain_registry.Src_file { path; column = col; order_by }))
       in
       (match Domain_registry.register ctx.domains
                ~name:de.dename ~levels ~ordering ~source ~loc with
@@ -5182,6 +4600,9 @@ let guard_cell ctx env ~loc tname items : (float, Diagnostics.diagnostic list) r
      | Error ds -> Error ds
      | Ok vs ->
        match Hashtbl.find_opt ctx.table_index tname with
+       | None when not (Hashtbl.mem ctx.external_table_map tname) ->
+         (* Its values were refused at the declaration. *)
+         Error []
        | None ->
          undecidable (Printf.sprintf
            "the where-predicate references '%s', which is not a compile-time-constant \
@@ -10930,15 +10351,284 @@ let parse_table_ignore_arg ctx ~loc (td : table_decl) (args : (string * expr) li
         td.tname) ();
     []
 
-(** Parse an inline jagged list table literal with exact nesting depth
-    [List.length td.taxes + 1] (proposal §3). *)
-let parse_inline_list_table ctx ~loc ~kind (td : table_decl) (e : expr) : Ir.table_values =
-  let dim_sizes = List.map (fun a -> List.length (dim_levels_or_empty ctx a.ta_dim)) td.taxes in
-  let parse_leaf_cell (cell_expr : expr) : Ir.expr list =
-    let items = match cell_expr with
-      | EList es ->
-        let es = splice_date_ranges ctx es in
-        List.map (resolve_inline_leaf ctx) es
+(* ── Table cells from a file or a nested list ────────────────────────────── *)
+
+(** The cell at a row-major position, as messages name it: [src=low, dst=high]. *)
+let cell_label ctx (axes : Domain_registry.axis list) position =
+  List.map2 (fun (a : Domain_registry.axis) v ->
+    a.label ^ "=" ^ Domain_registry.level_label ctx.domains v)
+    axes (Domain_registry.cell_at ctx.domains axes position)
+  |> String.concat ", "
+
+(** Whether some axis has no levels, which its dimension's declaration has
+    reported. The cells of such a table are not checked. *)
+let has_empty_axis ctx axes = Domain_registry.cell_count ctx.domains axes = 0
+
+(** One row of a table's file: the line it is on, the row-major position of the
+    cell its key names, and the text of its value. *)
+type keyed_row = { kr_line : int; kr_cell : int; kr_value : string }
+
+type keyed_rows = {
+  kf_path     : string;
+  kf_rows     : keyed_row list;
+  kf_complete : bool;
+      (** Every row of the file is in [kf_rows]. One whose width or key is wrong
+          was reported and is not, and the cell it was meant for is unknown, so
+          a cell without a row is then not reported as missing. *)
+}
+
+(** Reads the file of the table [td] and places each row by its key. The columns
+    are found by name: one per axis label, and the table's own name for the
+    value. Whatever the table holds, a column fault is E383, a row of the wrong
+    width E206 and a key that is no level of its axis E207. [None] means that no
+    row can be placed; the reason has been reported. *)
+let read_keyed_rows ctx ~loc ~(td : table_decl) ~(axes : Domain_registry.axis list)
+    ~(ignore_cols : string list) path : keyed_rows option =
+  match read_data_file ctx ~loc ~construct:"read()" ~example:"read(\"data/contact.tsv\")" path with
+  | None -> None
+  | Some file ->
+    let ok = ref true in
+    let error ?hint message =
+      ok := false;
+      Diagnostics.error ctx.diags ~code:"E383" ~loc ~message ?hint () in
+    let headers = Delimited_file.header_text file in
+    let labels = List.map (fun (a : Domain_registry.axis) -> a.label) axes in
+    let expected = labels @ [ td.tname ] in
+    let expected_text = String.concat ", " expected in
+    let find ~role ~remedy name =
+      match Delimited_file.column file name with
+      | Some c -> c
+      | None ->
+        error (Printf.sprintf
+          "%s: table '%s' expects %s column '%s', but the file's headers are: %s"
+          path td.tname role name headers)
+          ~hint:(Printf.sprintf "expected headers: %s (%s)" expected_text remedy);
+        0 in
+    let key_cols = List.map (fun (a : Domain_registry.axis) ->
+      (a, find a.label ~role:"axis" ~remedy:"rename the file column or label the axis")) axes in
+    let value_col = find td.tname ~role:"value"
+        ~remedy:"name the table for the column, or rename the column in the file" in
+    List.iter (fun ig ->
+      if Delimited_file.column file ig = None then
+        error (Printf.sprintf
+          "%s: table '%s' lists '%s' in `ignore = [...]`, but the file has no column '%s' (headers: %s)"
+          path td.tname ig ig headers)
+          ~hint:"remove the stale entry from `ignore = [...]` or fix the column name")
+      ignore_cols;
+    (* A column named after a dimension that is not an axis would merge the rows
+       of that dimension's levels. *)
+    let is_axis_dim h =
+      List.exists (fun (a : Domain_registry.axis) ->
+        (Domain_registry.find_by_id ctx.domains a.domain).name = h) axes in
+    List.iter (fun h ->
+      if Domain_registry.mem_name ctx.domains h
+         && not (List.mem h expected || is_axis_dim h || List.mem h ignore_cols) then
+        error (Printf.sprintf
+          "%s: unread column '%s' matches declared dimension '%s', which is not an axis of table '%s'"
+          path h h td.tname)
+          ~hint:(Printf.sprintf
+            "add `[%s]` as an axis of '%s', remove column '%s' from the file, \
+             or acknowledge it as metadata with `ignore = [\"%s\"]`"
+            h td.tname h h)) file.header;
+    if not !ok || has_empty_axis ctx axes then None
+    else begin
+      let place (row : Delimited_file.row) =
+        let levels = List.map (fun ((a : Domain_registry.axis), c) ->
+          let written = row.fields.(c) in
+          let level = Domain_registry.lookup_level ctx.domains a.domain written in
+          if level = None then begin
+            let dim = (Domain_registry.find_by_id ctx.domains a.domain).name in
+            Diagnostics.error ctx.diags ~code:"E207" ~loc
+              ~message:(Printf.sprintf
+                "'%s' in column '%s' (row %d) of %s is not a valid '%s' level"
+                written a.label row.line path dim)
+              ~hint:(Printf.sprintf "valid levels of '%s': %s" dim
+                (String.concat ", " (Domain_registry.level_names ctx.domains a.domain))) ()
+          end;
+          level) key_cols in
+        if List.mem None levels then None
+        else Some {
+          kr_line = row.line;
+          kr_cell = Domain_registry.cell_offset ctx.domains (List.filter_map Fun.id levels);
+          kr_value = row.fields.(value_col) } in
+      let rows = List.filter_map place file.rows in
+      Some { kf_path = path; kf_rows = rows;
+             kf_complete = file.complete && List.compare_lengths rows file.rows = 0 }
+    end
+
+(** E211, once for the table, when the file has a row for every key but some
+    cells have none. True when no cell is missing. *)
+let check_no_missing_cell ctx ~loc ~(td : table_decl) ~axes ~hint (file : keyed_rows) =
+  let has_row = Array.make (Domain_registry.cell_count ctx.domains axes) false in
+  List.iter (fun row -> has_row.(row.kr_cell) <- true) file.kf_rows;
+  match List.filter (fun k -> not has_row.(k)) (List.init (Array.length has_row) Fun.id) with
+  | missing when missing <> [] && file.kf_complete ->
+    let n = List.length missing in
+    let shown = List.filteri (fun i _ -> i < 5) missing
+                |> List.map (fun k -> "(" ^ cell_label ctx axes k ^ ")")
+                |> String.concat ", " in
+    Diagnostics.error ctx.diags ~code:"E211" ~loc
+      ~message:(Printf.sprintf "%s has no row for %s of table '%s'%s" file.kf_path shown td.tname
+        (if n > 5 then Printf.sprintf " (%d cells have none)" n else ""))
+      ~hint ();
+    false
+  | _ -> true
+
+(** The cells of a table with one value per cell, row-major. [parse] turns the
+    text of a value into a cell, or reports why it is none. A second row for a
+    key is E208, also when the value of the first was refused. [None] means
+    that some cell has no value and that the reason has been reported. *)
+let single_cells ctx ~loc ~(td : table_decl) ~axes ~(default : 'a option) ~missing_hint
+    ~(parse : path:string -> line:int -> string -> 'a option) (file : keyed_rows) : 'a array option =
+  let n = Domain_registry.cell_count ctx.domains axes in
+  let first_line = Array.make n None in
+  let cells = Array.make n default in
+  let ok = ref file.kf_complete in
+  List.iter (fun row ->
+    match first_line.(row.kr_cell) with
+    | Some first ->
+      ok := false;
+      Diagnostics.error ctx.diags ~code:"E208" ~loc
+        ~message:(Printf.sprintf "%s row %d: duplicate key (%s) for table '%s' (first seen at row %d)"
+          file.kf_path row.kr_line (cell_label ctx axes row.kr_cell) td.tname first)
+        ~hint:"each key must appear on exactly one row" ()
+    | None ->
+      first_line.(row.kr_cell) <- Some row.kr_line;
+      match parse ~path:file.kf_path ~line:row.kr_line row.kr_value with
+      | Some v -> cells.(row.kr_cell) <- Some v
+      | None -> ok := false) file.kf_rows;
+  if default = None && not (check_no_missing_cell ctx ~loc ~td ~axes ~hint:missing_hint file)
+  then ok := false;
+  if !ok then Some (Array.map Option.get cells) else None
+
+(** The cells of a list table, row-major, each holding its rows' values in file
+    order. A cell without a row is the empty list when the table has no axes or
+    [empty_default] is set, and E211 otherwise. *)
+let list_cells ctx ~loc ~(td : table_decl) ~axes ~empty_default
+    ~(parse : path:string -> line:int -> string -> 'a option) (file : keyed_rows) : 'a list array option =
+  let cells = Array.make (Domain_registry.cell_count ctx.domains axes) [] in
+  let ok = ref file.kf_complete in
+  List.iter (fun row ->
+    match parse ~path:file.kf_path ~line:row.kr_line row.kr_value with
+    | Some v -> cells.(row.kr_cell) <- v :: cells.(row.kr_cell)
+    | None -> ok := false) file.kf_rows;
+  if axes <> [] && not empty_default
+     && not (check_no_missing_cell ctx ~loc ~td ~axes file
+               ~hint:"add rows for that cell, or pass `default = []` if an empty list is intended")
+  then ok := false;
+  if !ok then Some (Array.map List.rev cells) else None
+
+(** Parses one value of a numeric table's file: a number of the table's kind in
+    its unit, or an ISO date in an [instant] table under an [origin]. The result
+    is in model time units. *)
+let parse_numeric_cell ctx ~loc ~(td : table_decl) ~(kind : param_type) ~(scale : float)
+    ~path ~line (cell : string) : float option =
+  let refuse_cell ~code ?hint message =
+    Diagnostics.error ctx.diags ~code ~loc ~message ?hint (); None in
+  let bad ?hint what =
+    refuse_cell ~code:"E209" ?hint
+      (Printf.sprintf "%s row %d column '%s': %s" path line td.tname what) in
+  let raw =
+    match float_of_string_opt cell with
+    | Some f when Float.is_finite f -> Some f
+    | Some _ ->
+      refuse_cell ~code:"E382"
+        (Printf.sprintf "%s row %d column '%s': value '%s' for table '%s' is not finite"
+           path line td.tname cell td.tname)
+    | None when cell = "" -> bad "blank value"
+    | None ->
+      match kind, ctx.origin with
+      | PInstant, Some origin ->
+        (try Some (parse_date_to_float origin cell ctx.time_unit)
+         with Failure msg | Invalid_argument msg ->
+           bad (Printf.sprintf "expected a number or ISO date (YYYY-MM-DD), got '%s' (%s)" cell msg))
+      | PInstant, None when looks_like_iso_date cell ->
+        bad (Printf.sprintf "date cell '%s' needs a top-level `origin = date(...)` to resolve" cell)
+          ~hint:"add `origin = date(\"YYYY-MM-DD\")` to the model, or supply numbers in model time"
+      | PDuration, _ when looks_like_iso_date cell ->
+        bad (Printf.sprintf "ISO date '%s' is not valid in a `duration` table" cell)
+          ~hint:"a `duration` is a length of time, not a calendar date; use `instant` for dates"
+      | PInstant, None ->
+        bad (Printf.sprintf "expected a number or ISO date (YYYY-MM-DD), got '%s'" cell)
+      | _ -> bad (Printf.sprintf "expected a number, got '%s'" cell)
+  in
+  Option.bind raw (fun v ->
+    let scaled = v *. scale in
+    if not (table_kind_accepts kind v) then
+      refuse_cell ~code:"E382"
+        (Printf.sprintf "%s row %d: value %g for table '%s' (kind '%s') is outside %s"
+           path line v td.tname (param_type_label kind) (table_kind_range_desc kind))
+    else if not (Float.is_finite scaled) then
+      refuse_cell ~code:"E382"
+        (Printf.sprintf "%s row %d: value %g for table '%s' overflows after unit conversion (scale %g)"
+           path line v td.tname scale)
+    else Some scaled)
+
+(** List cells in the layout of the IR: each cell's values are
+    [values\[offsets\[k\] .. offsets\[k+1\]\]]. *)
+let ir_lists (cells : Ir.expr list list) : Ir.table_values =
+  let ends = List.fold_left (fun acc cell -> (List.hd acc + List.length cell) :: acc) [ 0 ] cells in
+  Ir.Lists { offsets = List.rev ends; values = List.concat cells }
+
+(** The values of a numeric table read from a file, or [None] when a fault in
+    the file has been reported. *)
+let load_numeric_table ctx path ~(td : table_decl) ~kind ~loc ~scale
+    ~(default_val : float option) ~(default_empty_list : bool) ~ignore_cols : Ir.table_values option =
+  let axes = List.map (fun (a : table_axis_decl) -> (a.ta_label, a.ta_dim)) td.taxes in
+  match Domain_registry.resolve_axes ctx.domains axes with
+  | Error _ -> None  (* reported by [validate_table_header] *)
+  | Ok axes ->
+    let parse = parse_numeric_cell ctx ~loc ~td ~kind ~scale in
+    Option.bind (read_keyed_rows ctx ~loc ~td ~axes ~ignore_cols path) (fun file ->
+      match td.tcell with
+      | TCellOne ->
+        single_cells ctx ~loc ~td ~axes ~parse file
+          ~default:(Option.map (fun v -> v *. scale) default_val)
+          ~missing_hint:"add the missing row or pass `default = VALUE` to `read(...)`"
+        |> Option.map (fun cells ->
+             Ir.Scalars (List.map (fun v -> Ir.Const v) (Array.to_list cells)))
+      | TCellList ->
+        list_cells ctx ~loc ~td ~axes ~parse file ~empty_default:default_empty_list
+        |> Option.map (fun cells ->
+             ir_lists (List.map (List.map (fun v -> Ir.Const v)) (Array.to_list cells))))
+
+(** The cells of a table written as nested lists, one bracket level per axis, in
+    row-major order: each with its position and its expression. [None] when the
+    nesting does not have the shape of [axes] (E202), or when an axis has no
+    levels. [cell] describes what stands inside the innermost bracket level. *)
+let nested_cells ctx ~loc ~(td : table_decl) ~(axes : Domain_registry.axis list) ~cell (e : expr)
+    : (int * expr) list option =
+  let error message =
+    Diagnostics.error ctx.diags ~code:"E202" ~loc ~message
+      ~hint:(Printf.sprintf
+        "write one bracket level per axis of `[%s]`, the first axis outermost, with %s for each cell"
+        (String.concat ", " (List.map (fun (a : Domain_registry.axis) -> a.label) axes)) cell) ();
+    None in
+  let rec collect (axes : Domain_registry.axis list) e : expr list option =
+    match axes, e with
+    | [], _ -> Some [ e ]
+    | a :: rest, EList es ->
+      let expected = Domain_registry.level_count ctx.domains a.domain in
+      if List.length es <> expected then
+        error (Printf.sprintf "table '%s': axis '%s' has %d level(s) but its list has %d entr%s"
+          td.tname a.label expected (List.length es) (if List.length es = 1 then "y" else "ies"))
+      else
+        let parts = List.map (collect rest) es in
+        if List.mem None parts then None
+        else Some (List.concat (List.filter_map Fun.id parts))
+    | a :: _, _ ->
+      error (Printf.sprintf "table '%s': expected a bracketed list of %d entries for axis '%s'"
+        td.tname (Domain_registry.level_count ctx.domains a.domain) a.label)
+  in
+  if has_empty_axis ctx axes then None
+  else Option.map (List.mapi (fun position e -> (position, e))) (collect axes e)
+
+(** The values of a list table written inline: a nested list whose cells are
+    themselves lists. *)
+let parse_inline_list_table ctx ~loc ~kind (td : table_decl) (e : expr) : Ir.table_values option =
+  let parse_cell (_, cell) : Ir.expr list =
+    let items = match cell with
+      | EList es -> List.map (resolve_inline_leaf ctx) (splice_date_ranges ctx es)
       | EFuncCall ("date_range", args) ->
         List.map (resolve_inline_leaf ctx) (expand_date_range_to_consts ctx args)
       | _ ->
@@ -10956,41 +10646,12 @@ let parse_inline_list_table ctx ~loc ~kind (td : table_decl) (e : expr) : Ir.tab
     | Some u -> scale_table_values ctx ~loc ~table_name:td.tname ~unit:u items
     | None   -> items
   in
-  let rec collect_cells sizes expr : Ir.expr list list =
-    match sizes with
-    | [] -> [parse_leaf_cell expr]
-    | sz :: rest ->
-      match expr with
-      | EList es ->
-        if sz > 0 && List.length es <> sz then begin
-          Diagnostics.error ctx.diags ~code:"E202" ~loc
-            ~message:(Printf.sprintf
-              "list table '%s': expected %d entries along axis (%d levels), got %d"
-              td.tname sz sz (List.length es))
-            ~hint:"write one `[...]` list per level of each axis, using `[]` for empty cells" ();
-          []
-        end else
-          List.concat_map (collect_cells rest) es
-      | _ ->
-        Diagnostics.error ctx.diags ~code:"E202" ~loc
-          ~message:(Printf.sprintf
-            "list table '%s': expected a nested list of length %d for its declared axes"
-            td.tname sz)
-          ~hint:"write one outer `[...]` per declared axis, with each cell as `[...]`" ();
-        []
-  in
-  let cells =
-    if List.exists (fun s -> s = 0) dim_sizes then []
-    else collect_cells dim_sizes e
-  in
-  let offsets_rev = ref [0] in
-  let values_rev = ref [] in
-  let cur = ref 0 in
-  List.iter (fun cell ->
-    List.iter (fun v -> values_rev := v :: !values_rev; incr cur) cell;
-    offsets_rev := !cur :: !offsets_rev
-  ) cells;
-  Ir.Lists { offsets = List.rev !offsets_rev; values = List.rev !values_rev }
+  match Domain_registry.resolve_axes ctx.domains
+          (List.map (fun (a : table_axis_decl) -> (a.ta_label, a.ta_dim)) td.taxes) with
+  | Error _ -> None  (* reported by [validate_table_header] *)
+  | Ok axes ->
+    nested_cells ctx ~loc ~td ~axes ~cell:"a `[...]` list (`[]` if empty)" e
+    |> Option.map (fun cells -> ir_lists (List.map parse_cell cells))
 
 let expand_tables ctx =
   List.filter_map (fun (td : table_decl) ->
@@ -11031,7 +10692,7 @@ let expand_tables ctx =
          | Some path ->
            let default_val, default_empty_list = parse_table_default_arg ctx ~loc ~kind td ~scale args in
            let ignore_cols = parse_table_ignore_arg ctx ~loc td args in
-           Some (load_table_file ctx path ~td ~kind ~loc ~scale ~default_val ~default_empty_list ~ignore_cols))
+           load_numeric_table ctx path ~td ~kind ~loc ~scale ~default_val ~default_empty_list ~ignore_cols)
       | EFuncCall ("external", args) ->
         (match extract_path_arg ctx "external" args with
          | None -> None
@@ -11050,7 +10711,7 @@ let expand_tables ctx =
            Some (Ir.External { Ir.ext_name; ext_cell; ext_default; ext_scale = scale; ext_ignore = ignore_cols; ext_declared_dims }))
       | inline_expr ->
         (match td.tcell with
-         | TCellList -> Some (parse_inline_list_table ctx ~loc ~kind td inline_expr)
+         | TCellList -> parse_inline_list_table ctx ~loc ~kind td inline_expr
          | TCellOne ->
            let vals = flatten_expr_list ctx inline_expr in
            let dim_sizes = List.map (fun a -> List.length (dim_levels_or_empty ctx a.ta_dim)) td.taxes in
@@ -11080,277 +10741,74 @@ let expand_tables ctx =
         Ir.values; Ir.out_of_bounds = Ir.Error }) values_opt
   ) ctx.table_decls
 
-(** Loads and validates compile-time [level(D)] tables into [ctx.level_tables].
-    Refuses units, list cells, missing axes, undeclared output dimensions,
-    [external()], [default = ...], computed/parameter cells, shape mismatches,
-    duplicate rows, missing tuples, blank values, and unknown output levels
-    with [E430]. Never emits [level(D)] tables to [Ir.model.tables]. *)
+(** The cells of a [level(D)] table read from a file. *)
+let load_level_table ctx ~loc ~(td : table_decl) ~axes ~(out : Domain_registry.domain_info) path args
+    : Domain_registry.index_val array option =
+  let error ?hint message =
+    Diagnostics.error ctx.diags ~code:"E430" ~loc
+      ~message:(Printf.sprintf "level(%s) table '%s': %s" out.name td.tname message) ?hint () in
+  let refused_kwargs = List.filter (fun (kw, _) -> kw <> "" && kw <> "ignore") args in
+  List.iter (function
+    | "default", _ ->
+      error (Printf.sprintf
+        "`default = ...` is not supported; every input tuple must have an explicit row in %s" path)
+        ~hint:"list every input tuple in the file — an absent classification should be visible"
+    | kw, _ ->
+      error (Printf.sprintf "unknown keyword '%s' in read(...)" kw)
+        ~hint:"valid keyword for level-table `read(...)`: `ignore = [...]`") refused_kwargs;
+  let ignore_cols = parse_table_ignore_arg ctx ~loc td args in
+  let parse ~path ~line text =
+    match Domain_registry.lookup_level ctx.domains out.id text with
+    | Some _ as level -> level
+    | None ->
+      error (Printf.sprintf "%s row %d %s" path line
+          (if text = "" then "has a blank level"
+           else Printf.sprintf "has '%s', which is not a level of dimension '%s'" text out.name))
+        ~hint:(Printf.sprintf "valid levels of '%s': %s" out.name
+          (String.concat ", " (Domain_registry.level_names ctx.domains out.id)));
+      None in
+  if refused_kwargs <> [] then None
+  else
+    Option.bind (read_keyed_rows ctx ~loc ~td ~axes ~ignore_cols path)
+      (single_cells ctx ~loc ~td ~axes ~default:None ~parse
+         ~missing_hint:"every input tuple of a level table must have exactly one row")
+
+(** The cells of a [level(D)] table written as nested lists of level names. *)
+let parse_inline_level_table ctx ~loc ~(td : table_decl) ~axes ~(out : Domain_registry.domain_info) e
+    : Domain_registry.index_val array option =
+  let parse_cell (position, cell) =
+    let error ~loc ?hint what =
+      Diagnostics.error ctx.diags ~code:"E430" ~loc
+        ~message:(Printf.sprintf "level(%s) table '%s': the cell at (%s) %s"
+          out.name td.tname (cell_label ctx axes position) what) ?hint ();
+      None in
+    match cell with
+    | EIdent (written, l) ->
+      (match Domain_registry.lookup_level ctx.domains out.id written with
+       | Some _ as level -> level
+       | None ->
+         error ~loc:(if l.line > 0 then diag_loc_of_ast_ctx ctx l else loc)
+           (Printf.sprintf "is '%s', which is not a level of dimension '%s'" written out.name)
+           ~hint:(Printf.sprintf "valid levels of '%s': %s" out.name
+             (String.concat ", " (Domain_registry.level_names ctx.domains out.id))))
+    | _ ->
+      error ~loc (Printf.sprintf
+        "must be a literal symbolic level of '%s' (not a number, parameter, or expression)" out.name)
+  in
+  Option.bind (nested_cells ctx ~loc ~td ~axes ~cell:(Printf.sprintf "a level of '%s'" out.name) e)
+    (fun cells ->
+      let levels = List.map parse_cell cells in
+      if List.mem None levels then None
+      else Some (Array.of_list (List.filter_map Fun.id levels)))
+
+(** Resolves every [level(D)] table into [ctx.level_tables]. A declaration that
+    is no level table is E430: one with a unit, list cells or no axes, an output
+    dimension that is undeclared or internal, [external()], [default = ...], or
+    a cell that is no level of [D]. The faults it can share with a numeric table
+    have the codes they have there: the file's shape, columns and keys, and the
+    shape of an inline value. No [level(D)] table reaches [Ir.model.tables]. *)
 let resolve_level_tables ctx : unit =
   Hashtbl.reset ctx.level_tables;
-  let load_level_file ~loc ~(td : table_decl) ~(axes : Domain_registry.axis list)
-      ~(out_dim_id : Domain_registry.Domain_id.t) ~(out_dim_name : string)
-      ~(strides : int list) ~(total : int) path args =
-    (* Reject default = ... and unknown kwargs; allow ignore = [...] *)
-    let kw_ok = ref true in
-    List.iter (fun (kw, _) ->
-      if kw = "" || kw = "ignore" then ()
-      else if kw = "default" then begin
-        kw_ok := false;
-        Diagnostics.error ctx.diags ~code:"E430" ~loc
-          ~message:(Printf.sprintf
-            "level(%s) table '%s': `default = ...` is not supported; every input tuple must have an explicit row in %s"
-            out_dim_name td.tname path)
-          ~hint:"list every input tuple in the file — an absent classification should be visible"
-          ()
-      end else begin
-        kw_ok := false;
-        Diagnostics.error ctx.diags ~code:"E430" ~loc
-          ~message:(Printf.sprintf
-            "level(%s) table '%s': unknown keyword '%s' in read(...)"
-            out_dim_name td.tname kw)
-          ~hint:"valid keyword for level-table `read(...)`: `ignore = [...]`"
-          ()
-      end
-    ) args;
-    let ignore_cols = parse_table_ignore_arg ctx ~loc td args in
-    if not !kw_ok then None
-    else begin
-      if not (Filename.is_relative path) then
-        Diagnostics.warning ctx.diags ~code:"W104" ~loc
-          ~message:(Printf.sprintf "read() uses an absolute path %S — non-portable model" path)
-          ~hint:"use a path relative to the .camdl source file"
-          ();
-      let abs_path = resolve_data_path ctx path in
-      if not (Sys.file_exists abs_path) then begin
-        Diagnostics.error ctx.diags ~code:"E200" ~loc
-          ~message:(Printf.sprintf "data file not found: %s" path)
-          ~hint:"check the path is relative to the .camdl source file"
-          ();
-        None
-      end else begin
-        ctx.reads <- (path, abs_path) :: ctx.reads;
-        let ext = String.lowercase_ascii (Filename.extension path) in
-        let sep_opt = match ext with
-          | ".csv" -> Some ','
-          | ".tsv" -> Some '\t'
-          | _ ->
-            Diagnostics.error ctx.diags ~code:"E205" ~loc
-              ~message:(Printf.sprintf "unrecognized extension '%s' in %s; use .csv or .tsv" ext path)
-              ();
-            None
-        in
-        match sep_opt with
-        | None -> None
-        | Some sep ->
-          let ic = open_in abs_path in
-          Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
-            let row_num = ref 0 in
-            let rec read_header () =
-              let raw = input_line ic in
-              incr row_num;
-              let raw = if !row_num = 1 then strip_utf8_bom raw else raw in
-              let line = strip_line_ending raw in
-              if is_blank_or_comment_line line then read_header ()
-              else List.map trim_spaces (split_by sep line)
-            in
-            match (try Some (read_header ()) with End_of_file -> None) with
-            | None ->
-              Diagnostics.error ctx.diags ~code:"E210" ~loc
-                ~message:(Printf.sprintf "%s: file is empty (no header row)" path)
-                ();
-              None
-            | Some header_cols ->
-              let header_ok = ref true in
-              let seen_hdr = Hashtbl.create (List.length header_cols) in
-              List.iter (fun h ->
-                if h = "" then begin
-                  header_ok := false;
-                  Diagnostics.error ctx.diags ~code:"E430" ~loc
-                    ~message:(Printf.sprintf "%s: header contains a blank column name" path) ()
-                end else if Hashtbl.mem seen_hdr h then begin
-                  header_ok := false;
-                  Diagnostics.error ctx.diags ~code:"E430" ~loc
-                    ~message:(Printf.sprintf "%s: duplicate column header '%s'" path h) ()
-                end else Hashtbl.replace seen_hdr h ()
-              ) header_cols;
-              let col_index name = List.find_index (fun h -> h = name) header_cols in
-              let expected_headers = List.map (fun (a : Domain_registry.axis) -> a.label) axes @ [ td.tname ] in
-              let axis_col_idxs = List.map (fun (a : Domain_registry.axis) ->
-                match col_index a.label with
-                | Some i -> Some i
-                | None ->
-                  header_ok := false;
-                  Diagnostics.error ctx.diags ~code:"E430" ~loc
-                    ~message:(Printf.sprintf
-                      "%s: level(%s) table '%s' expects axis column '%s' (headers: %s)"
-                      path out_dim_name td.tname a.label (String.concat ", " header_cols))
-                    ();
-                  None
-              ) axes in
-              let val_col_idx = match col_index td.tname with
-                | Some i -> Some i
-                | None ->
-                  header_ok := false;
-                  Diagnostics.error ctx.diags ~code:"E430" ~loc
-                    ~message:(Printf.sprintf
-                      "%s: level(%s) table '%s' expects value column '%s' (headers: %s)"
-                      path out_dim_name td.tname td.tname (String.concat ", " header_cols))
-                    ();
-                  None
-              in
-              List.iter (fun ig ->
-                if not (List.mem ig header_cols) then begin
-                  header_ok := false;
-                  Diagnostics.error ctx.diags ~code:"E430" ~loc
-                    ~message:(Printf.sprintf
-                      "%s: table '%s' lists '%s' in `ignore = [...]`, but the file has no column '%s'"
-                      path td.tname ig ig) ()
-                end
-              ) ignore_cols;
-              let declared_dims = Domain_registry.names ctx.domains in
-              let table_dims_set =
-                List.map (fun (a : Domain_registry.axis) ->
-                  (Domain_registry.find_by_id ctx.domains a.domain).name) axes
-              in
-              List.iter (fun h ->
-                if not (List.mem h expected_headers)
-                   && List.mem h declared_dims
-                   && not (List.mem h table_dims_set)
-                   && not (List.mem h ignore_cols) then begin
-                  header_ok := false;
-                  Diagnostics.error ctx.diags ~code:"E430" ~loc
-                    ~message:(Printf.sprintf
-                      "%s: unread column '%s' matches declared dimension '%s', which is not an axis of level(%s) table '%s'"
-                      path h h out_dim_name td.tname)
-                    ~hint:(Printf.sprintf "add `[%s]` as an axis of '%s' or acknowledge with `ignore = [\"%s\"]`" h td.tname h)
-                    ()
-                end
-              ) header_cols;
-              if not !header_ok then None
-              else begin
-                let axis_cols = Array.of_list (List.map Option.get axis_col_idxs) in
-                let axis_arr = Array.of_list axes in
-                let stride_arr = Array.of_list strides in
-                let val_col = Option.get val_col_idx in
-                let cells : Domain_registry.index_val option array = Array.make total None in
-                let row_of_cell : int array = Array.make total 0 in
-                let rows_ok = ref true in
-                let n_hdr = List.length header_cols in
-                (try
-                   while true do
-                     let raw = input_line ic in
-                     incr row_num;
-                     let line = strip_line_ending raw in
-                     if not (is_blank_or_comment_line line) then begin
-                       let cols = Array.of_list (List.map trim_spaces (split_by sep line)) in
-                       if Array.length cols <> n_hdr then begin
-                         rows_ok := false;
-                         Diagnostics.error ctx.diags ~code:"E430" ~loc
-                           ~message:(Printf.sprintf
-                             "%s row %d: expected %d columns, got %d (table '%s')"
-                             path !row_num n_hdr (Array.length cols) td.tname) ()
-                       end else begin
-                         let offset = ref 0 in
-                         let key_parts = ref [] in
-                         let key_ok = ref true in
-                         for i = 0 to Array.length axis_cols - 1 do
-                           let k = cols.(axis_cols.(i)) in
-                           key_parts := k :: !key_parts;
-                           let ax = axis_arr.(i) in
-                           match Domain_registry.lookup_level ctx.domains ax.domain k with
-                           | Some iv -> offset := !offset + iv.ordinal * stride_arr.(i)
-                           | None ->
-                             key_ok := false;
-                             rows_ok := false;
-                             let dinfo = Domain_registry.find_by_id ctx.domains ax.domain in
-                             Diagnostics.error ctx.diags ~code:"E430" ~loc
-                               ~message:(Printf.sprintf
-                                 "%s row %d: table '%s' key '%s' in column '%s' is not a level of dimension '%s'"
-                                 path !row_num td.tname k ax.label dinfo.name)
-                               ~hint:(Printf.sprintf "valid levels of '%s': %s"
-                                        dinfo.name (String.concat ", " (Domain_registry.level_names ctx.domains dinfo.id)))
-                               ()
-                         done;
-                         if !key_ok then begin
-                           let key_desc = String.concat ", " (List.rev !key_parts) in
-                           if cells.(!offset) <> None then begin
-                             rows_ok := false;
-                             Diagnostics.error ctx.diags ~code:"E430" ~loc
-                               ~message:(Printf.sprintf
-                                 "%s row %d: duplicate row for key (%s) in level(%s) table '%s' (first seen at row %d)"
-                                 path !row_num key_desc out_dim_name td.tname row_of_cell.(!offset))
-                               ~hint:"each input tuple must appear exactly once"
-                               ()
-                           end else begin
-                             let raw_v = cols.(val_col) in
-                             if raw_v = "" then begin
-                               rows_ok := false;
-                               Diagnostics.error ctx.diags ~code:"E430" ~loc
-                                 ~message:(Printf.sprintf
-                                   "%s row %d: blank value for key (%s) in level(%s) table '%s'"
-                                   path !row_num key_desc out_dim_name td.tname)
-                                 ~hint:(Printf.sprintf "supply a level of '%s' for every input tuple" out_dim_name)
-                                 ()
-                             end else
-                               match Domain_registry.lookup_level ctx.domains out_dim_id raw_v with
-                               | Some out_iv ->
-                                 cells.(!offset) <- Some out_iv;
-                                 row_of_cell.(!offset) <- !row_num
-                               | None ->
-                                 rows_ok := false;
-                                 let out_info = Domain_registry.find_by_id ctx.domains out_dim_id in
-                                 Diagnostics.error ctx.diags ~code:"E430" ~loc
-                                   ~message:(Printf.sprintf
-                                     "%s row %d: table '%s' value '%s' for key (%s) is not a level of dimension '%s'"
-                                     path !row_num td.tname raw_v key_desc out_dim_name)
-                                   ~hint:(Printf.sprintf "valid levels of '%s': %s"
-                                            out_dim_name (String.concat ", " (Domain_registry.level_names ctx.domains out_info.id)))
-                                   ()
-                           end
-                         end
-                       end
-                     end
-                   done
-                 with End_of_file -> ());
-                (* Verify completeness: every input tuple must have a row *)
-                let missing = ref [] in
-                for idx = 0 to total - 1 do
-                  if cells.(idx) = None then begin
-                    let rem = ref idx in
-                    let parts =
-                      Array.mapi (fun i st ->
-                        let ord = !rem / st in
-                        rem := !rem mod st;
-                        let ax = axis_arr.(i) in
-                        Option.value ~default:"?" (Domain_registry.level_at ctx.domains ax.domain ord)
-                      ) stride_arr
-                    in
-                    missing := Printf.sprintf "(%s)" (String.concat ", " (Array.to_list parts)) :: !missing
-                  end
-                done;
-                let missing = List.rev !missing in
-                if missing <> [] then begin
-                  rows_ok := false;
-                  let shown =
-                    if List.length missing <= 5 then String.concat ", " missing
-                    else
-                      String.concat ", " (List.filteri (fun i _ -> i < 5) missing)
-                      ^ Printf.sprintf " ... (%d missing total)" (List.length missing)
-                  in
-                  Diagnostics.error ctx.diags ~code:"E430" ~loc
-                    ~message:(Printf.sprintf
-                      "%s: level(%s) table '%s' is missing row(s) for input key(s): %s"
-                      path out_dim_name td.tname shown)
-                    ~hint:"every input tuple must have exactly one row in the file"
-                    ()
-                end;
-                if !rows_ok then
-                  Some (Array.map Option.get cells)
-                else None
-              end)
-      end
-    end
-  in
   List.iter (fun (td : table_decl) ->
     match td.tkind with
     | Numeric_kind _ -> ()
@@ -11413,23 +10871,13 @@ let resolve_level_tables ctx : unit =
       in
       match !ok, out_dim_opt, axes_opt with
       | true, Some out_info, Some axes ->
-        let sizes = List.map (fun (a : Domain_registry.axis) ->
-          Domain_registry.level_count ctx.domains a.domain) axes in
-        let total = List.fold_left ( * ) 1 sizes in
-        let n_axes = List.length sizes in
-        let stride_arr = Array.make n_axes 1 in
-        for i = n_axes - 2 downto 0 do
-          stride_arr.(i) <- stride_arr.(i + 1) * List.nth sizes (i + 1)
-        done;
-        let strides = Array.to_list stride_arr in
         let cells_opt =
           match td.tvalue with
           | EFuncCall ("read", args) ->
             (match extract_path_arg ctx "read" args with
              | None -> None
              | Some path ->
-               load_level_file ~loc ~td ~axes ~out_dim_id:out_info.id
-                 ~out_dim_name ~strides ~total path args)
+               load_level_table ctx ~loc ~td ~axes ~out:out_info path args)
           | EFuncCall ("external", _) ->
             Diagnostics.error ctx.diags ~code:"E430" ~loc
               ~message:(Printf.sprintf
@@ -11438,70 +10886,8 @@ let resolve_level_tables ctx : unit =
               ~hint:"provide the map inline (`[...]`) or with compile-time `read(\"file.tsv\")`"
               ();
             None
-          | EList _ as root_list ->
-            let inline_ok = ref true in
-            let rec collect (rem_axes : Domain_registry.axis list) (key_acc : string list) (e : expr)
-                : Domain_registry.index_val list =
-              match rem_axes with
-              | [] ->
-                let key_desc = String.concat ", " (List.rev key_acc) in
-                (match e with
-                 | EIdent (lv, l) ->
-                   let eloc = if l.line > 0 then diag_loc_of_ast_ctx ctx l else loc in
-                   (match Domain_registry.lookup_level ctx.domains out_info.id lv with
-                    | Some iv -> [ iv ]
-                    | None ->
-                      inline_ok := false;
-                      Diagnostics.error ctx.diags ~code:"E430" ~loc:eloc
-                        ~message:(Printf.sprintf
-                          "level(%s) table '%s': cell '%s' at key (%s) is not a level of dimension '%s'"
-                          out_dim_name td.tname lv key_desc out_dim_name)
-                        ~hint:(Printf.sprintf "valid levels of '%s': %s"
-                                 out_dim_name (String.concat ", " (Domain_registry.level_names ctx.domains out_info.id)))
-                        ();
-                      [])
-                 | _ ->
-                   inline_ok := false;
-                   Diagnostics.error ctx.diags ~code:"E430" ~loc
-                     ~message:(Printf.sprintf
-                       "level(%s) table '%s': cell at key (%s) must be a literal symbolic level of '%s' (not a number, parameter, or expression)"
-                       out_dim_name td.tname key_desc out_dim_name)
-                     ();
-                   [])
-              | ax :: rest ->
-                let ax_info = Domain_registry.find_by_id ctx.domains ax.domain in
-                let expected = Domain_registry.level_count ctx.domains ax.domain in
-                (match e with
-                 | EList es ->
-                   if List.length es <> expected then begin
-                     inline_ok := false;
-                     Diagnostics.error ctx.diags ~code:"E430" ~loc
-                       ~message:(Printf.sprintf
-                         "level(%s) table '%s': axis '%s' (%s) expects %d entries, got %d"
-                         out_dim_name td.tname ax.label ax_info.name expected (List.length es))
-                       ();
-                     []
-                   end else
-                     List.concat
-                       (List.mapi (fun i sub ->
-                          let key_lbl =
-                            Option.value ~default:"?"
-                              (Domain_registry.level_at ctx.domains ax.domain i)
-                          in
-                          collect rest (key_lbl :: key_acc) sub) es)
-                 | _ ->
-                   inline_ok := false;
-                   Diagnostics.error ctx.diags ~code:"E430" ~loc
-                     ~message:(Printf.sprintf
-                       "level(%s) table '%s': expected a bracketed list of length %d for axis '%s'"
-                       out_dim_name td.tname expected ax.label)
-                     ();
-                   [])
-            in
-            let flat = collect axes [] root_list in
-            if !inline_ok && List.length flat = total then
-              Some (Array.of_list flat)
-            else None
+          | EList _ as nested ->
+            parse_inline_level_table ctx ~loc ~td ~axes ~out:out_info nested
           | _ ->
             Diagnostics.error ctx.diags ~code:"E430" ~loc
               ~message:(Printf.sprintf
@@ -12162,35 +11548,15 @@ let resolve_comp_name ctx env e =
 
 (* ── Time function expansion ──────────────────────────────────────────────── *)
 
-(** Load times and values for one level of an indexed interpolated function.
-    Reads the file, finds columns by name from header, filters rows where the
-    key column equals key_val. Returns (times, values) as float lists. *)
-let load_interpolated_for_level ctx path ~key_col ~key_val ~time_col ~value_col =
-  let key_ci   = ref (-1) in
-  let time_ci  = ref 0 in
-  let value_ci = ref 0 in
-  let times  = ref [] in
-  let values = ref [] in
-  let on_header headers =
-    let find_col name =
-      match List.find_index (fun h -> h = name) headers with
-      | Some i -> i
-      | None ->
-        Diagnostics.error ctx.diags ~code:"E219" ~loc:Diagnostics.no_loc
-          ~message:(Printf.sprintf "%s: column '%s' not found in header" path name) ();
-        0
-    in
-    key_ci   := if key_col = "" then -1 else find_col key_col;
-    time_ci  := find_col time_col;
-    value_ci := find_col value_col
-  in
+(** The knots of an [interpolated] forcing read from a file: the times and values
+    of the rows whose [key_col] holds [key_val], or of every row when [key_col]
+    is empty. [None] means that a fault in the file has been reported. *)
+let load_interpolated_for_level ctx ~loc path ~key_col ~key_val ~time_col ~value_col
+    : (float * float) list option =
   (* A forcing's time_col is internal time. A bare number is taken directly; an
      ISO date (YYYY-MM-DD) resolves via the model's origin + time_unit — the
      same rule observation-data time columns and instant/duration tables follow
-     (docs/dates.md, "The one rule"). A failure is reported as E209 rather
-     than dropped: dropping the time while keeping the value would misalign
-     the two arrays, and the runtime would then interpolate to 0
-     everywhere. *)
+     (docs/dates.md, "The one rule"). *)
   let parse_time_cell row_num cell =
     match float_of_string_opt cell with
     | Some t -> Some t
@@ -12199,14 +11565,14 @@ let load_interpolated_for_level ctx path ~key_col ~key_val ~time_col ~value_col 
        | Ok _, Some origin_str ->
          (try Some (parse_date_to_float origin_str cell ctx.time_unit)
           with Failure msg | Invalid_argument msg ->
-            Diagnostics.error ctx.diags ~code:"E209" ~loc:Diagnostics.no_loc
+            Diagnostics.error ctx.diags ~code:"E209" ~loc:loc
               ~message:(Printf.sprintf
                 "%s row %d: time_col cell '%s' is not a number or resolvable ISO date (%s)"
                 path row_num cell msg)
               ();
             None)
        | Ok _, None ->
-         Diagnostics.error ctx.diags ~code:"E209" ~loc:Diagnostics.no_loc
+         Diagnostics.error ctx.diags ~code:"E209" ~loc:loc
            ~message:(Printf.sprintf
              "%s row %d: time_col has date cell '%s' but the model declares no origin"
              path row_num cell)
@@ -12215,7 +11581,7 @@ let load_interpolated_for_level ctx path ~key_col ~key_val ~time_col ~value_col 
            ();
          None
        | Error why, _ ->
-         Diagnostics.error ctx.diags ~code:"E209" ~loc:Diagnostics.no_loc
+         Diagnostics.error ctx.diags ~code:"E209" ~loc:loc
            ~message:(Printf.sprintf
              "%s row %d: time_col cell '%s' is neither a number nor an ISO date (%s)"
              path row_num cell why)
@@ -12226,31 +11592,39 @@ let load_interpolated_for_level ctx path ~key_col ~key_val ~time_col ~value_col 
     match float_of_string_opt cell with
     | Some v -> Some v
     | None ->
-      Diagnostics.error ctx.diags ~code:"E209" ~loc:Diagnostics.no_loc
+      Diagnostics.error ctx.diags ~code:"E209" ~loc:loc
         ~message:(Printf.sprintf
           "%s row %d: value_col cell '%s' is not a number" path row_num cell)
         ();
       None
   in
-  let on_row row_num cols =
-    let get i = String.trim (try List.nth cols i with _ -> "") in
-    if !key_ci < 0 || get !key_ci = key_val then
-      (* Push time and value together so a parse failure cannot desync the two
-         arrays — a diagnostic has already been emitted, which fails the compile. *)
-      match parse_time_cell row_num (get !time_ci),
-            parse_value_cell row_num (get !value_ci) with
-      | Some t, Some v ->
-        times  := t :: !times;
-        values := v :: !values
-      | _ -> ()
-  in
-  let on_done () = (List.rev !times, List.rev !values) in
-  match read_csv_rows ctx path
-          ~ref_desc:"the forcing data reference"
-          ~ref_hint_example:"data = \"data/forcing.tsv\""
-          ~on_header ~on_row ~on_done with
-  | Some result -> result
-  | None -> ([], [])
+  match read_data_file ctx ~loc ~construct:"the forcing data reference"
+          ~example:"data = \"data/forcing.tsv\"" path with
+  | None -> None
+  | Some file ->
+    let ok = ref file.complete in
+    let find name =
+      match Delimited_file.column file name with
+      | Some c -> c
+      | None ->
+        ok := false;
+        Diagnostics.error ctx.diags ~code:"E219" ~loc
+          ~message:(Printf.sprintf "%s: column '%s' not found in header" path name) ();
+        0 in
+    let key = if key_col = "" then None else Some (find key_col) in
+    let time = find time_col in
+    let value = find value_col in
+    if not !ok then None
+    else begin
+      let rows = List.filter (fun (row : Delimited_file.row) ->
+        match key with None -> true | Some c -> row.fields.(c) = key_val) file.rows in
+      let knots = List.filter_map (fun (row : Delimited_file.row) ->
+        match parse_time_cell row.line row.fields.(time),
+              parse_value_cell row.line row.fields.(value) with
+        | Some t, Some v -> Some (t, v)
+        | _ -> None) rows in
+      if List.compare_lengths knots rows = 0 then Some knots else None
+    end
 
 let expand_time_function_one ctx fname (env : (string * string) list)
     (findices : index_binding list) ~(fspan : Ast.loc) (fkind_v : forcing_kind) (funit : unit_lit) fargs =
@@ -12640,7 +12014,9 @@ let expand_time_function_one ctx fname (env : (string * string) list)
               fname tbl n_axes d d n_binders)) (List.sort_uniq compare stratum_dims);
       let cells = match Hashtbl.find_opt ctx.table_index tbl with
         | Some (arr, _) -> arr | None -> [||] in
-      if Array.length cells = 0 then
+      if Array.length cells = 0 && not (Hashtbl.mem ctx.external_table_map tbl) then
+        []  (* its values were refused at the declaration *)
+      else if Array.length cells = 0 then
         (err (Printf.sprintf
            "forcing '%s': table '%s' has no compile-time values to slice \
             (an external `--table` cannot be sliced)" fname tbl); [])
@@ -12760,8 +12136,8 @@ let expand_time_function_one ctx fname (env : (string * string) list)
                ();
              (get_file_col "key_col" "key", "")
          in
-         let (times, values) =
-           load_interpolated_for_level ctx path ~key_col ~key_val ~time_col ~value_col
+         let loaded =
+           load_interpolated_for_level ctx path ~loc:(diag_loc_of_ast_ctx ctx fspan) ~key_col ~key_val ~time_col ~value_col
          in
          (* Record which file these knots came from and what was in it. The
             values are inlined below, so the runtime never opens the file
@@ -12779,7 +12155,7 @@ let expand_time_function_one ctx fname (env : (string * string) list)
             everywhere. For an indexed forcing that almost always means
             the key filter matched nothing — fail here, naming the stratum, so
             the user is not left with the runtime's opaque "no knots" error. *)
-         (if times = [] then
+         (if loaded = Some [] then
             if env = [] then
               Diagnostics.error ctx.diags ~code:"E227" ~loc:Diagnostics.no_loc
                 ~message:(Printf.sprintf
@@ -12794,10 +12170,11 @@ let expand_time_function_one ctx fname (env : (string * string) list)
                 ~hint:"check that key_col names the column holding the stratum \
                        id and that the file has rows for every level"
                 ());
+         let knots = Option.value ~default:[] loaded in
          Ir.Interpolated {
            source = Ir.Knots {
-             times  = List.map (fun f -> Ir.Const f) times;
-             values = List.map (fun f -> Ir.Const f) values;
+             times  = List.map (fun (t, _) -> Ir.Const t) knots;
+             values = List.map (fun (_, v) -> Ir.Const v) knots;
            };
            method_;
          }

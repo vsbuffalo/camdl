@@ -1,0 +1,10 @@
+# invariant: a forcing file row with fewer fields than the header is refused
+# spec: §7
+# expect: E206 Error
+time_unit = 'days
+compartments { S, I }
+parameters { beta : rate in [0.01, 1.0] }
+forcing { w : interpolated 'ratio { data = "data/forcing_row_narrower.tsv"  time_col = "day"  value_col = "w"  method = linear } }
+transitions { inf : S --> I @ beta * w(t) * S }
+init { S = 100  I = 1 }
+simulate { from = 0 'days  to = 5 'days }

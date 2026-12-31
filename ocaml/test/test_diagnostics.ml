@@ -237,7 +237,8 @@ let fixture_cases () =
 (* The areas whose fixtures each hold one fault. The code set of [test_fixture]
    cannot see a fault reported twice, or a message that names a recovery value
    in place of what the modeller wrote. *)
-let single_fault_areas = ["references"; "guards"; "advance"; "dimensions"]
+let single_fault_areas =
+  ["references"; "guards"; "advance"; "dimensions"; "tables"; "forcings"]
 
 let test_one_fault_one_diagnostic () =
   List.iter (fun area ->
@@ -599,8 +600,12 @@ let shared_codes : (string * string list) list = [
   "E385", ["expander.ml"; "index_resolver.ml"];
   (* a malformed `simulate`, `output` or reactive configuration block *)
   "E106", ["expander.ml"; "parser.mly"];
-  (* expander.ml reports it; doctest.ml reads it to skip data blocks *)
-  "E200", ["doctest.ml"; "expander.ml"];
+  (* a data file the model names is missing (delimited_file.ml) or the call has
+     no path (expander.ml); doctest.ml reads the code to skip data blocks *)
+  "E200", ["delimited_file.ml"; "doctest.ml"; "expander.ml"];
+  (* a column fault of a data file: delimited_file.ml checks that the header's
+     names are usable, expander.ml that they are the ones the table needs *)
+  "E383", ["delimited_file.ml"; "expander.ml"];
   (* an unknown or repeated keyword argument *)
   "E251", ["expander.ml"; "parser.mly"];
   (* a dimension's declared levels are not usable: parser.mly refuses the

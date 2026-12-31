@@ -1,0 +1,18 @@
+# invariant: a level-table row with a blank level gives one diagnostic
+# spec: §6.1
+# expect: E430 Error
+time_unit = 'days
+dimensions {
+  place    = [v1, v2]
+  district = [d1, d2]
+}
+compartments { S, I }
+stratify(by = place)
+parameters {
+  beta : rate in [0.01, 1.0]
+  b[district] : rate in [0.01, 1.0]
+}
+tables { m[place] : level(district) = read("data/level_file_blank_level.tsv") }
+transitions { inf[v in place] : S[v] --> I[v] @ b[m[v]] * S[v] }
+init { S[v in place] = 100  I[v in place] = 1 }
+simulate { from = 0 'days  to = 5 'days }

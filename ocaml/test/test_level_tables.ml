@@ -227,7 +227,7 @@ simulate { from = 0 'days  to = 5 'days }
 |} in
     ignore (expect_ok ~label:"2D level table with named axes" (compile_mem src_2d)))
 
-let test_level_table_e430_validation () =
+let test_level_table_validation () =
   let mk decl = Printf.sprintf {|
 time_unit = 'days
 dimensions {
@@ -254,18 +254,18 @@ simulate { from = 0 'days  to = 5 'days }
     (compile_mem (mk "m[place] : level(district) = external(\"places\")"));
   expect_error_code ~code:"E430" ~label:"computed/numeric cell"
     (compile_mem (mk "m[place] : level(district) = [1, 2]"));
-  expect_error_code ~code:"E430" ~label:"shape mismatch"
+  expect_error_code ~code:"E202" ~label:"shape mismatch"
     (compile_mem (mk "m[place] : level(district) = [d1]"));
   expect_error_code ~code:"E430" ~label:"unknown output level"
     (compile_mem (mk "m[place] : level(district) = [d1, bogus]"));
 
   with_temp_dir (fun dir ->
     write_file (Filename.concat dir "dup.csv") "place,m\nv1,d1\nv1,d2\nv2,d2\n";
-    expect_error_code ~code:"E430" ~label:"duplicate row in CSV"
+    expect_error_code ~code:"E208" ~label:"duplicate row in CSV"
       (compile_in_dir ~dir (mk "m[place] : level(district) = read(\"dup.csv\")"));
 
     write_file (Filename.concat dir "miss.csv") "place,m\nv1,d1\n";
-    expect_error_code ~code:"E430" ~label:"missing tuple in CSV"
+    expect_error_code ~code:"E211" ~label:"missing tuple in CSV"
       (compile_in_dir ~dir (mk "m[place] : level(district) = read(\"miss.csv\")"));
 
     write_file (Filename.concat dir "blank.csv") "place,m\nv1,d1\nv2,\n";
@@ -275,6 +275,15 @@ simulate { from = 0 'days  to = 5 'days }
     write_file (Filename.concat dir "badout.csv") "place,m\nv1,d1\nv2,nope\n";
     expect_error_code ~code:"E430" ~label:"unknown output level in CSV"
       (compile_in_dir ~dir (mk "m[place] : level(district) = read(\"badout.csv\")"));
+
+    (* The first row for a key counts as that key's row although its value is
+       refused, so the second is a duplicate. *)
+    write_file (Filename.concat dir "dupbad.csv") "place,m\nv1,nope\nv1,d1\nv2,d2\n";
+    (match compile_in_dir ~dir (mk "m[place] : level(district) = read(\"dupbad.csv\")") with
+     | Ok _ -> Alcotest.fail "a refused row followed by a duplicate compiled"
+     | Error diags ->
+       Alcotest.(check (list string)) "refused row, then a duplicate" [ "E208"; "E430" ]
+         (List.sort compare (List.map (fun (d : Diagnostics.diagnostic) -> d.code) diags)));
 
     write_file (Filename.concat dir "ok.csv") "place,m\nv1,d1\nv2,d2\n";
     expect_error_code ~code:"E430" ~label:"default = on read() level table"
@@ -638,8 +647,8 @@ let () =
     [ ( "level tables and static guards",
         [ Alcotest.test_case "inline & file level tables, chaining, 2D named, identity" `Quick
             test_inline_and_file_level_tables_and_identity;
-          Alcotest.test_case "E430 level table validation" `Quick
-            test_level_table_e430_validation;
+          Alcotest.test_case "level table validation" `Quick
+            test_level_table_validation;
           Alcotest.test_case "a level lookup names the cell init sets" `Quick
             test_init_target_level_lookup;
           Alcotest.test_case "shared noise, guarded sums, flow projections, named numeric guard" `Quick

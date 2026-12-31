@@ -1,0 +1,11 @@
+# invariant: a dimension file row with fewer fields than the header is refused
+# spec: §6.3
+# expect: E206 Error
+time_unit = 'days
+dimensions { site = read("data/dimension_row_narrower.tsv", column = "site", order_by = "ord") }
+compartments { S, I }
+stratify(by = site)
+parameters { beta : rate in [0.01, 1.0] }
+transitions { inf[s in site] : S[s] --> I[s] @ beta * S[s] }
+init { S[s in site] = 100  I[s in site] = 1 }
+simulate { from = 0 'days  to = 10 'days }

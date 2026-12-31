@@ -1,0 +1,17 @@
+# invariant: the missing entries of one table are one diagnostic
+# spec: §6.2
+# expect: E211 Error
+time_unit = 'days
+dimensions {
+  place    = [v1, v2]
+  district = [d1, d2]
+}
+compartments { S, I }
+stratify(by = place)
+parameters {
+  beta : rate in [0.01, 1.0]
+}
+tables { m[place, district] : real = read("data/numeric_file_missing_keys.tsv") }
+transitions { inf[v in place] : S[v] --> I[v] @ beta * m[v, d1] * S[v] }
+init { S[v in place] = 100  I[v in place] = 1 }
+simulate { from = 0 'days  to = 5 'days }

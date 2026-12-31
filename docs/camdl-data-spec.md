@@ -559,6 +559,10 @@ level; the binder name (`p`) and the column name (`patch`) need not coincide,
 and a level with no matching rows is a compile error (**E227**), not a silent
 zero-forcing.
 
+The file is read by the [rules for table files](#file-format-rules-tables): a
+row whose width differs from the header's is **E206**, and a blank or repeated
+header name is **E383**.
+
 **Two data sources.** The form above reads its own long-format file (`data = …`,
 or `data = external("NAME")` bound at run time). Alternatively the series can
 come from a scalar table already in `tables {}` with `table =` and `time_dim =`

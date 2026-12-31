@@ -320,6 +320,38 @@ simulate { from = 0 'days  to = 10 'days }
     expect_error_with_parts ~code:"E428" ~label:"missing order_by column"
       ~parts:[ "nocol.tsv"; "ord" ] (compile_in_dir ~dir (mk "nocol.tsv")))
 
+(* The levels of `cohort`, read from a file with these [bytes]. *)
+let levels_of_file ~order_by bytes =
+  with_temp_dir (fun dir ->
+    write_file (Filename.concat dir "cohorts.tsv") bytes;
+    let src = Printf.sprintf {|
+time_unit = 'days
+dimensions { cohort = read("cohorts.tsv", column = "cohort"%s) }
+compartments { S, I }
+stratify(by = cohort)
+parameters { beta : rate in [0.01, 1.0] }
+transitions { inf[c in cohort] : S[c] --> I[c] @ beta * S[c] }
+init { S[c in cohort] = 100  I[c in cohort] = 1 }
+simulate { from = 0 'days  to = 10 'days }
+|} (if order_by then {|, order_by = "ord"|} else "") in
+    match compile_in_dir ~dir src with
+    | Ok (d, _) -> Option.value ~default:[] (Expander.dim_values d.ctx "cohort")
+    | Error diags ->
+      Alcotest.failf "%s" (String.concat "; "
+        (List.map (fun (d : Diagnostics.diagnostic) -> d.code ^ " " ^ d.message) diags)))
+
+(* A blank first field is a field, so the others keep their columns; a byte-order
+   mark is not part of the first header. *)
+let test_dimension_file_columns () =
+  let check label ~order_by bytes expected =
+    Alcotest.(check (list string)) label expected (levels_of_file ~order_by bytes) in
+  let blank_first = "note\tcohort\tord\n\tk02\t2\n\tk01\t1\nx\tk00\t0\n" in
+  check "blank first field, by key" ~order_by:true blank_first [ "k00"; "k01"; "k02" ];
+  check "blank first field, unordered" ~order_by:false blank_first [ "k02"; "k01"; "k00" ];
+  check "byte-order mark" ~order_by:true "\xEF\xBB\xBFcohort\tord\r\nk1\t2\r\nk0\t1\r\n" [ "k0"; "k1" ];
+  check "blank first field that looks like a comment" ~order_by:false
+    "note\tcohort\n\t#1\na\t#2\n" [ "#1"; "#2" ]
+
 let () =
   Alcotest.run "Ordered_dimensions"
     [ ( "Milestone B ordered dimensions",
@@ -327,4 +359,5 @@ let () =
           Alcotest.test_case "symbolic ranges invalid" `Quick test_symbolic_ranges_invalid;
           Alcotest.test_case "file order_by valid + unordered preserved + E399" `Quick
             test_file_order_by_valid_and_unordered_preserved;
+          Alcotest.test_case "columns of a dimension file" `Quick test_dimension_file_columns;
           Alcotest.test_case "file order_by errors" `Quick test_file_order_by_errors ] ) ]

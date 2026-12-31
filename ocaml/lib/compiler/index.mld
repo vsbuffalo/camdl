@@ -264,7 +264,7 @@ the [ir] library because it reads IR expressions. {!Sha256} hashes the data
 files expansion reads, so that the compiled model can record which file
 contents it was built from.
 
-{!modules: Expander Expr_sites Forcing_schema Time_typing Time_census Lineage Sha256}
+{!modules: Expander Expr_sites Delimited_file Domain_registry Row_major Forcing_schema Time_typing Time_census Lineage Sha256}
 
 {1 The intermediate representation}
 
