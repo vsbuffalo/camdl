@@ -128,9 +128,10 @@ are compiled with a non-exhaustive match as an error, and {!Autodiff} and
 {!Dim_sites} match on every constructor without a catch-all, so the build
 itself lists the places a new constructor must be handled. A new declaration,
 or a new field of a declaration's record, is listed the same way by
-{!Time_census}, which matches every declaration and every field it reads with
-no catch-all and fails the build until it says whether the new thing holds a
-time, and of which kind. Any change to the
+{!Expr_sites}, which matches every declaration and every field it reads with
+no catch-all and fails the build until it says whether the new thing holds an
+expression, a guard, an indexed reference or a time. {!Time_census} and the
+expander's checks before expansion fold over that list. Any change to the
 shape of {!Ir.model} or its JSON changes [ir/VERSION] and every golden IR file
 together. A new check of the expanded model belongs in [run_analysis], so that
 [camdlc check] and a compile both run it.
@@ -263,7 +264,7 @@ the [ir] library because it reads IR expressions. {!Sha256} hashes the data
 files expansion reads, so that the compiled model can record which file
 contents it was built from.
 
-{!modules: Expander Time_typing Time_census Lineage Sha256}
+{!modules: Expander Expr_sites Forcing_schema Time_typing Time_census Lineage Sha256}
 
 {1 The intermediate representation}
 

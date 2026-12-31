@@ -18004,6 +18004,75 @@ let test_time_census_coverage_goldens () =
            (String.concat "\n  " missing))) files;
   if !checked < 20 then Alcotest.failf "only %d golden models compiled" !checked
 
+(* The checks before expansion read the declarations back from the context
+   ([Expander.current_declarations]). A kind of declaration left out of that
+   list would go unchecked, so each model's sites are counted per kind on both
+   sides. A `via` model is skipped: its lowering adds transitions. *)
+let sites_scratch_model = {|
+time_unit = 'days
+compartments { S, I, R, W : derived = S + I }
+parameters {
+  d_E : duration in [1 'days, 9 'days]
+  d_I : duration in [1 'days, 9 'days]
+  cov : probability in [0.0, 1.0]
+}
+transitions {
+  infection : S --> I @ S * I / (S + I + R) / d_E
+  recovery  : I --> R @ I / d_I
+}
+init { S = 990  I = 10 }
+simulate { from = 0 'days  to = 100 'days }
+timepoints { midpoint = 50 'days }
+interventions { sia : transfer(fraction = cov, from = S, to = R) at [40 'days] }
+scenarios { with_sia { enable = [sia] } }
+quantities { total = final(R) }
+contrasts { averted = fitted.quantities.total - with_sia.quantities.total }
+reparameterizations {
+  total_and_share {
+    replaces = [d_E, d_I]
+    coordinates {
+      whole : duration
+      share : probability
+    }
+    to_model {
+      d_E = whole * share
+      d_I = whole * (1 - share)
+    }
+    from_model {
+      whole = d_E + d_I
+      share = d_E / (d_E + d_I)
+    }
+  }
+}
+|}
+
+let test_current_declarations_hold_every_site () =
+  let per_kind decls =
+    List.map (fun (s : Expr_sites.site) -> s.kind) (Expr_sites.sites decls)
+    |> List.sort compare
+    |> List.fold_left (fun acc k ->
+         match acc with
+         | (k', n) :: rest when k' = k -> (k, n + 1) :: rest
+         | _ -> (k, 1) :: acc) [] in
+  let kinds = ref [] in
+  let check ?filename name src =
+    match Compiler.compile_detail_result ~name ?filename src with
+    | Error _ -> ()
+    | Ok d when d.Compiler.ctx.Expander.via_transitions <> [] -> ()
+    | Ok d ->
+      let written = per_kind d.Compiler.decls in
+      kinds := List.map fst written @ !kinds;
+      if written <> per_kind (Expander.current_declarations d.Compiler.ctx) then
+        Alcotest.failf "%s: the context's declarations hold other sites than the model's" name
+  in
+  List.iter (check "scratch") (sites_scratch_model :: census_scratch_models);
+  Sys.readdir golden_dir |> Array.iter (fun f ->
+    if Filename.check_suffix f ".camdl" then
+      let path = Filename.concat golden_dir f in
+      check ~filename:path f (read_file path));
+  let seen = List.length (List.sort_uniq compare !kinds) in
+  Alcotest.(check int) "kinds of declaration covered" 21 seen
+
 (* ── Time positions under an origin: refusals from a base known only at run
    time, their hints, and instant arithmetic (docs/dev/proposals/
    2026-11-16-calendar-durations-by-position.md, §8 Stage 1a) ──────────────── *)
@@ -21609,6 +21678,8 @@ let () =
         `Quick test_time_census_coverage_scratch;
       Alcotest.test_case "census: every position in the golden models is lowered"
         `Quick test_time_census_coverage_goldens;
+      Alcotest.test_case "the context's declarations hold every expression site"
+        `Quick test_current_declarations_hold_every_site;
     ];
     "typed_time_phase1", [
       (* Positive cases — must compile without error. *)

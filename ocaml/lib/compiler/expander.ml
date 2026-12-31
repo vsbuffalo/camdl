@@ -48,7 +48,9 @@
       one-transition-per-pair coupling pattern), [check_hierarchical_cycles]
       (priors that depend on themselves), [check_guards] (a guard that reads
       anything but levels and indices), [check_surface_time_typing] and
-      [check_expression_positions]. The last two apply the time rules that
+      [check_expression_positions]. [check_no_shadowing] and
+      [check_surface_time_typing] read the
+      model's expressions from one list, {!Expr_sites.sites}. The last two apply the time rules that
       need to tell an instant such as [date(...)] from a duration,
       a difference resolution erases by turning both into numbers.
       [check_surface_time_typing] refuses a calendar [time_unit] under an
@@ -10332,7 +10334,7 @@ let classify_and_resolve_prior_spec ?(loc = Diagnostics.no_loc) ?(bounds = None)
     match Time_typing.param_kind_of_name (time_env ctx) pname with
     | Some `Instant ->
       { ps with ps_args = List.map (fun (k, e) ->
-            if List.mem k Time_census.prior_location_args
+            if List.mem k Expr_sites.prior_location_args
             then (k, calendar_instant_expr ctx e) else (k, e)) ps.ps_args }
     | Some `Duration | None -> ps
   in
@@ -12278,13 +12280,13 @@ let expand_time_function_one ctx fname (env : (string * string) list)
       Ir.Const 0.0
     | Some fv -> (match expr_of_farg key fv with
                   | Some e ->
-                    (match Time_census.Forcing_schema.role fkind_v key with
-                     | Some Time_census.Forcing_schema.Length_value ->
+                    (match Forcing_schema.role fkind_v key with
+                     | Some Forcing_schema.Length_value ->
                        Lower.length_expr ctx env ~context:forcing_context
-                         (Time_census.Forcing_schema.length ~loc:fspan e)
-                     | Some Time_census.Forcing_schema.Phase_value ->
+                         (Forcing_schema.length ~loc:fspan e)
+                     | Some Forcing_schema.Phase_value ->
                        Lower.phase_expr ctx env ~context:forcing_context
-                         (Time_census.Forcing_schema.phase ~loc:fspan e)
+                         (Forcing_schema.phase ~loc:fspan e)
                      | _ -> resolve_expr ctx env e)
                   | None   -> Ir.Const 0.0)
   in
@@ -12297,8 +12299,8 @@ let expand_time_function_one ctx fname (env : (string * string) list)
         ();
       []
     | Some fv -> match expr_of_farg key fv with
-      | Some e when Time_census.Forcing_schema.role fkind_v key
-                    = Some Time_census.Forcing_schema.Instants ->
+      | Some e when Forcing_schema.role fkind_v key
+                    = Some Forcing_schema.Instants ->
         (* interpolated `times`: each entry an instant. *)
         List.map (fun p ->
           match Lower.instant_expr ctx env
@@ -12307,7 +12309,7 @@ let expand_time_function_one ctx fname (env : (string * string) list)
           | Lower.At f -> Ir.Const f
           | Lower.At_anchor a -> Ir.ObsAnchor a
           | Lower.At_bad -> Ir.Const 0.0)
-          (Time_census.Forcing_schema.instant_entries ~loc:fspan e)
+          (Forcing_schema.instant_entries ~loc:fspan e)
       | Some (EList es) -> List.map (resolve_expr ctx env) es
       | Some e          -> [resolve_expr ctx env e]
       | None            -> []
@@ -12338,7 +12340,7 @@ let expand_time_function_one ctx fname (env : (string * string) list)
         | Lower.At f -> Ir.Const f
       in
       (match expr_of_farg key fv with
-       | Some e -> List.map one (Time_census.Forcing_schema.instant_entries ~loc:fspan e)
+       | Some e -> List.map one (Forcing_schema.instant_entries ~loc:fspan e)
        | None   -> [])
   in
   let get_breakpoints_list () =
@@ -12690,9 +12692,9 @@ let expand_time_function_one ctx fname (env : (string * string) list)
   (* Unknown forcing kwargs are refused (E409): otherwise a typo such as
      `value_column = C` would be dropped and the selector would fall back to
      its default. Each kind's accepted keys are
-     [Time_census.Forcing_schema.keys]; `lag` applies to every kind. An
+     [Forcing_schema.keys]; `lag` applies to every kind. An
      unknown kind is left to the E408 default arm. *)
-  (match Option.map (List.map fst) (Time_census.Forcing_schema.keys fkind_v) with
+  (match Option.map (List.map fst) (Forcing_schema.keys fkind_v) with
    | None -> ()
    | Some keys ->
      let known = "lag" :: keys in
@@ -12893,7 +12895,7 @@ let expand_time_function_one ctx fname (env : (string * string) list)
           let step_expr = match Option.bind (List.assoc_opt "step" fargs) (expr_of_farg "step") with
             | Some e ->
               Lower.length_expr ctx env ~context:forcing_context
-                (Time_census.Forcing_schema.length ~loc:fspan e)
+                (Forcing_schema.length ~loc:fspan e)
             | None ->
               Diagnostics.error ctx.diags ~code:"E404" ~loc:Diagnostics.no_loc
                 ~message:(Printf.sprintf "periodic time function '%s' with 'on' requires 'step' (bin width)" fname)
@@ -12984,9 +12986,9 @@ let expand_time_function_one ctx fname (env : (string * string) list)
                   ~hint:Time_typing.hint_bare_numeric_on_periodic
                   ();
               let lo = Lower.on_endpoint ctx ~context:forcing_context ~fname ~bound:"lower"
-                  (Time_census.Forcing_schema.phase ~loc:fspan lo_e) in
+                  (Forcing_schema.phase ~loc:fspan lo_e) in
               let hi = Lower.on_endpoint ctx ~context:forcing_context ~fname ~bound:"upper"
-                  (Time_census.Forcing_schema.phase ~loc:fspan hi_e) in
+                  (Forcing_schema.phase ~loc:fspan hi_e) in
               (* `lo` and `hi` are model time, in whole
                  units and inclusive, so `lo:hi` covers [lo, hi + 1). Bin i
                  covers [i * step, (i + 1) * step), so the range is bins
@@ -13321,7 +13323,7 @@ let expand_time_function_one ctx fname (env : (string * string) list)
     | None   -> None
     | Some e ->
       Some (Lower.length_expr ctx env ~context:forcing_context
-              (Time_census.Forcing_schema.length ~loc:fspan e))
+              (Forcing_schema.length ~loc:fspan e))
   in
   (* Return the load-time rescale factor [scale] alongside the expanded
      forcing: lint L403 needs it to tell a rescaled forcing from a same-unit
@@ -18351,10 +18353,9 @@ and guard_index_mentions v = function
     prepends `(v, _) :: env`), so a shadowing `sum` silently rebinds: e.g.
     `sum(p in patch, …)` inside `infection[p in patch]` becomes a global sum
     over all patches instead of the per-stratum term, with no diagnostic. This
-    is a silent-wrong result, so it is a hard error. Checked across every
-    index-binding construct that carries a user expression: transitions, lets,
-    init, observations, interventions, events, and forcing args. (ODE equations
-    and the balance expr have no index binder, so they are exempt.)
+    is a silent-wrong result, so it is a hard error. Checked in transitions,
+    lets, init, observations, interventions, events and forcings. ODE
+    equations and the balance expression have no index binder.
 
     A binder that reuses a declared global name is reported by
     `resolve_expr`'s ESum arm instead: that diagnostic replaces the body's
@@ -18362,7 +18363,7 @@ and guard_index_mentions v = function
     and only the resolution site can decline to resolve the body.
 
     The loc is the `sum` binder's own. *)
-let check_no_shadowing ctx =
+let check_no_shadowing ctx (sites : Expr_sites.site list) =
   let report ~loc decl v =
     Diagnostics.error ctx.diags
       ~code:"E283"
@@ -18424,73 +18425,32 @@ let check_no_shadowing ctx =
     | EObsAccess _        -> ()
     | ERunMember _        -> ()
   in
-  List.iter (fun (tr : transition_decl) ->
-    let decl = Printf.sprintf "transition '%s'" tr.trname in
-    let seed = loop_vars_of_indices tr.trindices in
-    List.iter (walk decl seed) (trans_dynamics_exprs tr.trdyn);
-    match tr.trdst with
-    | DstBranch branches -> List.iter (fun (_, w) -> walk decl seed w) branches
-    | DstSum _ -> ()
-  ) ctx.transitions;
-  List.iter (fun (lb : let_binding) ->
-    walk (Printf.sprintf "let '%s'" lb.lname)
-      (loop_vars_of_indices lb.lindices) lb.lbody
-  ) ctx.let_bindings;
-  List.iter (fun (ie : init_entry) ->
-    List.iter
-      (walk (Printf.sprintf "init '%s'" ie.icomp)
-         (loop_vars_of_indices ie.ibindings))
-      (init_value_exprs ie.ivalue)
-  ) ctx.init_entries;
+  let binds_and_reads : Expr_sites.kind -> bool = function
+    | Transition | Let | Init | Observation | Intervention | Event | Forcing -> true
+    | Compartment | Parameter | Table | Noise | Reactive | Ode | Output | Simulate
+    | Timepoint | Scenario | Balance | Quantity | Contrast | Reparameterization -> false
+  in
+  List.iter (fun (s : Expr_sites.site) ->
+    if binds_and_reads s.kind then
+      let bound = loop_vars_of_indices (List.rev_map fst s.binders) in
+      match s.content with
+      | Value e | Word e -> walk s.what bound e
+      | Time (Time_pos.Any p) -> walk s.what bound (Time_pos.expr p)
+      | Instant_value _ | Level_cells _ | Trigger _ | Where _ | Cell _ | Cell_family _
+      | Flow _ -> ()) sites;
   List.iter (fun (od : obs_decl) ->
-    let decl = Printf.sprintf "observation '%s'" od.oname in
-    let seed = loop_vars_of_indices od.oindices in
+    let header = loop_vars_of_indices od.oindices in
     List.iter (fun (fl : obs_flow_let) ->
-      let fl_vars = loop_vars_of_indices fl.ofl_indices in
       List.iter (fun v ->
-        if List.mem v seed then
-          let fl_decl = Printf.sprintf "flow binding '%s' in %s" fl.ofl_name decl in
+        if List.mem v header then
           Diagnostics.error ctx.diags ~code:"E283"
             ~loc:(diag_loc_of_ast_ctx ctx fl.ofl_loc)
             ~message:(Printf.sprintf
-              "%s: index binder '%s' shadows the stream binder '%s'"
-              fl_decl v v)
+              "flow binding '%s' in observation '%s': index binder '%s' shadows the stream binder '%s'"
+              fl.ofl_name od.oname v v)
             ~hint:"rename the flow binding's index variable so it does not \
                    shadow the stream header binder"
-            ()
-      ) fl_vars;
-      walk decl (fl_vars @ seed) fl.ofl_body
-    ) od.oflow_lets;
-    (match od.oprojection with
-     | Some (ProjDerived e) -> walk decl seed e
-     | Some (ProjIncidence _) | None -> ());
-    (match od.omeasurement with
-     | Some om ->
-       List.iter (fun (_, e) -> walk decl seed e) (likelihood_kwargs om.om_lik)
-     | None -> ())
-  ) ctx.obs_decls;
-  let walk_action decl seed = function
-    | ATransfer kwargs -> List.iter (fun (_, e) -> walk decl seed e) kwargs
-    | ASet (_, _, e) | AAdd (_, _, e) -> walk decl seed e
-    | AAdvance _ -> ()
-  in
-  (* interventions and events share intervention_decl (the same [p in dim]
-     index binder + expr actions). *)
-  List.iter (fun (iv : intervention_decl) ->
-    List.iter
-      (walk_action (Printf.sprintf "intervention '%s'" iv.ivname)
-         (loop_vars_of_indices iv.ivindices)) iv.ivaction
-  ) ctx.interv_decls;
-  List.iter (fun (ev : intervention_decl) ->
-    List.iter
-      (walk_action (Printf.sprintf "event '%s'" ev.ivname)
-         (loop_vars_of_indices ev.ivindices)) ev.ivaction
-  ) ctx.event_decls;
-  List.iter (fun (fd : func_decl) ->
-    let decl = Printf.sprintf "forcing '%s'" fd.fname in
-    let seed = loop_vars_of_indices fd.findices in
-    List.iter (fun (_, fv) -> match farg_expr_opt fv with Some e -> walk decl seed e | None -> ()) fd.fargs
-  ) ctx.func_decls
+            ()) (loop_vars_of_indices fl.ofl_indices)) od.oflow_lets) ctx.obs_decls
 
 (** Warns W105 for the per-(p,q) coupling pattern: a transition indexed by
     two variables over the same dimension, one of which appears in the rate
@@ -18548,7 +18508,7 @@ let check_quadratic_coupling ctx =
 
     E320, E321 and E360 are rules about the calendar, and none of them fires
     in a model with no [origin]. *)
-let check_surface_time_typing ctx =
+let check_surface_time_typing ctx (sites : Expr_sites.site list) =
   let anchored = ctx.origin <> None in
 
   (* ── E320: time_unit = 'months/'years with origin declared ──────── *)
@@ -18568,121 +18528,24 @@ let check_surface_time_typing ctx =
         ()
     | _ -> ());
 
-  (* A time position inside an ordinary expression (a comparison with `t`, an
-     offset from `t`, `value_at`'s time) is judged by its [Lower] function, so
-     the walk does not descend into it. *)
-  let walk ~loc ~context e =
-    check_instant_arithmetic ~children:(Time_census.ordinary_children (census_env ctx)) ctx ~loc ~context e in
-
-  (* ── transition rates ───────────────────────────────────────────────── *)
-  List.iter (fun (tr : transition_decl) ->
-    List.iter
-      (walk ~loc:(diag_loc_of_ast_ctx ctx tr.trloc)
-         ~context:(Printf.sprintf "transition '%s'" tr.trname))
-      (trans_dynamics_exprs tr.trdyn)
-  ) ctx.transitions;
-
-  (* ── ODE derivatives ────────────────────────────────────────────────── *)
-  List.iter (fun (od : ode_decl) ->
-    walk ~loc:(diag_loc_of_ast_ctx ctx od.odspan)
-      ~context:(Printf.sprintf "ODE d(%s)/dt" od.ocomp) od.oderiv
-  ) ctx.ode_decls;
-
-  (* ── parameter bounds & priors ──────────────────────────────────────── *)
-  (* A bound's classifier does not leak to uses of the parameter, but a
-     bound that itself contains `date(...) + <calendar>` is malformed. *)
-  List.iter (fun pd ->
-    let ploc = match pd with PScalar s -> s.ploc | PIndexed s -> s.ploc in
-    let loc = diag_loc_of_ast_ctx ctx ploc in
-    let pbounds = match pd with PScalar s -> s.pbounds | PIndexed s -> s.pbounds in
-    (match pbounds with
-     | Some (Value_bounds (lo, hi)) ->
-       walk ~loc ~context:"parameter bound" lo;
-       walk ~loc ~context:"parameter bound" hi
-     (* Instant and length bounds are time positions, judged by [Lower]. *)
-     | Some (Instant_bounds _ | Length_bounds _) | None -> ());
-    let pname = match pd with PScalar s -> s.pname | PIndexed s -> s.pname in
-    let pprior = match pd with PScalar s -> s.pprior | PIndexed s -> s.pprior in
-    let pkind = match pd with PScalar s -> s.pkind | PIndexed s -> s.pkind in
-    (match pprior with
-     | Some ps ->
-       List.iter (fun (k, e) ->
-         (* An instant parameter's location arguments are date positions,
-            judged by [Lower] ([check_expression_positions]). *)
-         if not (pkind = PInstant && List.mem k Time_census.prior_location_args) then
-           walk ~loc ~context:(Printf.sprintf "prior on '%s'" pname) e
-       ) ps.ps_args
-     | None -> ())
-  ) ctx.param_decls;
-
-  (* ── let bindings: walk their body so a let used in a non-Add context
-       still surfaces an in-body calendar+instant. The case
-       `let d = 6 'months; date(...) + d` is caught at the use site, where
-       [Time_typing.classify] follows the name into [let_tbl]; this walk
-       catches `let bad = date("2020-02-24") + 6 'months` itself. ── *)
-  List.iter (fun (lb : let_binding) ->
-    walk ~loc:(diag_loc_of_ast_ctx ctx lb.lloc)
-      ~context:(Printf.sprintf "let binding '%s'" lb.lname) lb.lbody
-  ) ctx.let_bindings;
-
-  (* ── init values ────────────────────────────────────────────────────── *)
-  List.iter (fun (ie : init_entry) ->
-    List.iter
-      (walk ~loc:(diag_loc_of_ast_ctx ctx ie.iloc)
-         ~context:(Printf.sprintf "init '%s'" ie.icomp))
-      (init_value_exprs ie.ivalue)
-  ) ctx.init_entries;
-
-  (* ── intervention and event actions ─────────────────────────────────── *)
-  let check_actions (ivs : intervention_decl list) ~label =
-    List.iter (fun (iv : intervention_decl) ->
-      let loc = diag_loc_of_ast_ctx ctx iv.ivloc in
-      List.iter (fun a -> match a with
-       | ATransfer kws -> List.iter (fun (_, e) -> walk ~loc ~context:label e) kws
-       | ASet (_, _, e) -> walk ~loc ~context:label e
-       | AAdd (_, _, e) -> walk ~loc ~context:label e
-       | AAdvance _ -> ()) iv.ivaction
-    ) ivs
+  (* A time position is judged by its [Lower] function, whether it is a field
+     of its own ([Time], [Instant_value]) or stands inside an ordinary
+     expression (a comparison with `t`, an offset from `t`, `value_at`'s time),
+     so the walk does not descend into one. A [let] is judged at its
+     declaration as well as where [Time_typing.classify] follows its name. *)
+  let judged : Expr_sites.kind -> bool = function
+    | Transition | Ode | Parameter | Let | Init | Intervention | Event | Forcing | Noise
+    | Compartment | Balance | Quantity -> true
+    | Table | Observation | Reactive | Output | Simulate | Timepoint | Scenario | Contrast
+    | Reparameterization -> false
   in
-  check_actions ctx.interv_decls ~label:"intervention";
-  check_actions ctx.event_decls  ~label:"event";
-
-  (* ── forcing keyword arguments ──────────────────────────────────────── *)
-  (* The keywords whose role is a time are positions, judged by [Lower]. *)
-  List.iter (fun (fd : func_decl) ->
-    List.iter
-      (walk ~loc:(diag_loc_of_ast_ctx ctx fd.fspan)
-         ~context:(Printf.sprintf "forcing '%s'" fd.fname))
-      (Time_census.Forcing_schema.value_exprs fd)
-  ) ctx.func_decls;
-
-  (* ── noise driver arguments ─────────────────────────────────────────── *)
-  List.iter (fun (nd : noise_decl) ->
-    List.iter
-      (fun (_, e) ->
-        walk ~loc:(diag_loc_of_ast_ctx ctx nd.ndloc)
-          ~context:(Printf.sprintf "noise driver '%s'" nd.ndname) e)
-      nd.ndargs
-  ) ctx.noise_decls;
-
-  (* ── derived compartments ───────────────────────────────────────────── *)
-  List.iter (fun (dc : derived_compartment_decl) ->
-    walk ~loc:(diag_loc_of_ast_ctx ctx dc.dcloc)
-      ~context:(Printf.sprintf "derived compartment '%s'" dc.dcname) dc.dcexpr
-  ) ctx.derived_decls;
-
-  (* ── balance ────────────────────────────────────────────────────────── *)
-  (match ctx.balance_decl with
-   | Some bd ->
-     walk ~loc:(diag_loc_of_ast_ctx ctx bd.bspan)
-       ~context:(Printf.sprintf "balance '%s'" bd.bcomp) bd.bexpr
-   | None -> ());
-
-  (* ── quantities ─────────────────────────────────────────────────────── *)
-  List.iter (fun (qd : quantity_decl) ->
-    walk ~loc:(diag_loc_of_ast_ctx ctx qd.qd_loc)
-      ~context:(Printf.sprintf "quantity '%s'" qd.qd_name) qd.qd_body
-  ) ctx.quantity_decls;
+  let children = Time_census.ordinary_children (census_env ctx) in
+  List.iter (fun (s : Expr_sites.site) ->
+    match s.content with
+    | (Value e | Word e) when judged s.kind ->
+      check_instant_arithmetic ~children ctx ~loc:(diag_loc_of_ast_ctx ctx s.loc)
+        ~context:s.what e
+    | _ -> ()) sites;
 
   (* ── timepoints: judged as instants, then dropped (the block is not
        emitted) ── *)
@@ -20390,13 +20253,32 @@ let lower_lets_on_own ctx (lbs : let_binding list) : Ir.let_entry list =
     lbs
 
 
-(** A [--define] lowered in the model's scope: its entry, or the error
-    diagnostics its resolution recorded. [lb] is a scalar [let] parsed from
-    the define's text. A define reads the model's names and not other
-    defines. Its body is resolved directly, with hoisting suppressed and every
-    effect of the resolution undone, so it adds nothing to the model but its
-    entry; its declared kind, and its expression, are recorded for the
-    dimension checker. *)
+(** The model's declarations as [ctx] holds them, after the lowering of
+    [stage(...)] and [via]. *)
+let current_declarations ctx : declaration list =
+  let one f = function None -> [] | Some d -> [f d] in
+  [ DCompartments (List.map (fun dc -> CompDerived dc) ctx.derived_decls);
+    DParameters ctx.param_decls;
+    DTables ctx.table_decls;
+    DForcing ctx.func_decls;
+    DNoise ctx.noise_decls;
+    DTransitions ctx.transitions;
+    DObservations ctx.obs_decls;
+    DInterventions ctx.interv_decls;
+    DEvents ctx.event_decls;
+    DReactiveInterventions ctx.reactive_decls;
+    DODE ctx.ode_decls;
+    DInit ctx.init_entries;
+    DTimepoints ctx.timepoint_decls;
+    DScenarios ctx.scenario_decls;
+    DQuantities ctx.quantity_decls;
+    DContrasts ctx.contrast_decls;
+    DReparameterizations ctx.reparam_decls ]
+  @ List.map (fun lb -> DLet lb) ctx.let_bindings
+  @ one (fun d -> DOutput d) ctx.output_decl
+  @ one (fun d -> DSimulate d) ctx.simulate
+  @ one (fun d -> DBalance d) ctx.balance_decl
+
 (* ── Pre-expansion nominal index checking ────────────────────────────────── *)
 
 (* Every indexed reference, [init] binder and [where] guard is checked against
@@ -20829,6 +20711,13 @@ let check_nominal_indices ctx : unit =
     ) out.out_trajectories
   ) ctx.output_decl
 
+(** A [--define] lowered in the model's scope: its entry, or the error
+    diagnostics its resolution recorded. [lb] is a scalar [let] parsed from
+    the define's text. A define reads the model's names and not other
+    defines. Its body is resolved directly, with hoisting suppressed and every
+    effect of the resolution undone, so it adds nothing to the model but its
+    entry; its declared kind, and its expression, are recorded for the
+    dimension checker. *)
 let lower_define ctx (lb : let_binding) : (Ir.let_entry, Diagnostics.diagnostic list) result =
   let loc = diag_loc_of_ast_ctx ctx lb.lloc in
   let taken =
@@ -21368,7 +21257,8 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
   (* W103: let bindings named like stratum values *)
   check_shadowing ctx;
   (* E283: a sum/binder var must not shadow an enclosing index/bound var *)
-  check_no_shadowing ctx;
+  let sites = Expr_sites.sites (current_declarations ctx) in
+  check_no_shadowing ctx sites;
   (* W105: the per-(p,q) coupling pattern *)
   check_quadratic_coupling ctx;
   (* E236: hierarchical-prior cycle / self-reference detection *)
@@ -21384,7 +21274,7 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
   (* Surface time-typing (E320, E321, E360) and the time positions inside
      ordinary expressions. Runs before resolve_expr drops unit-literal
      provenance from the AST. *)
-  check_surface_time_typing ctx;
+  check_surface_time_typing ctx sites;
   check_expression_positions ctx decls;
   (* Resolve tables before transition expansion: tables are compile-time
      constants (they depend only on dimensions, not transitions), and a

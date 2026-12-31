@@ -7,21 +7,9 @@
    expressions (the operand compared with model time `t`, and an offset added
    to or subtracted from `t`).
 
-   How the census stays complete. The census destructures every
-   [Ast.declaration] constructor and every record it reads with no wildcard and
-   no `; _` in a record pattern, and the census section of this file turns
-   warnings 4 (fragile match) and 9 (missing record fields) into errors, beside
-   warning 8 (non-exhaustive match), which the library's dune flags already
-   make one. Adding a constructor to [Ast.declaration], or a field to a record
-   read here, therefore fails the OCaml build until the census says whether the
-   new thing holds a time and of which kind.
-
-   To repeat the check by hand (it cannot be a test that runs): add a scratch
-   constructor `| DScratch of expr` to [Ast.declaration] and run `dune build`
-   in `ocaml/`; the build must fail with warning 8, as an error, in
-   `decl_found` here. Add a scratch field to [Ast.simulate_decl] instead and it
-   must fail with warning 9, as an error, in `simulate_found` (and in the
-   parser, which constructs the record).
+   The census folds over [Expr_sites.sites], which lists every expression a
+   model declares and fails the build when a declaration gains a field it does
+   not account for.
 
    The tests `test_time_census_coverage_*` in ocaml/test/test_compiler.ml
    compile models and check that every position listed here was lowered by
@@ -88,103 +76,6 @@ let reduction_time_args ~loc (fn : string) (args : (string * expr) list)
       | [], _ | _, [] -> []
     in
     zip (reduction_args r) positional
-
-(* ── Forcing keyword roles ─────────────────────────────────────────────────── *)
-
-module Forcing_schema = struct
-  type kwarg_role =
-    | Instants       (* a list of instants, one position per entry: `breakpoints`, `times` *)
-    | Instant_pair   (* an interval of instants: bspline `window = [a, b]` *)
-    | Phase_ranges   (* a list of phase ranges: periodic `on = [lo : hi, ...]` *)
-    | Phase_value    (* one phase: sinusoidal `phase` *)
-    | Length_value   (* one length: `period`, `step`, `lag` *)
-    | Value          (* a model value: `amplitude`, `values`, `coefs`, ... *)
-    | Count          (* a compile-time count: `n_basis`, `degree`, `harmonics` *)
-    | Enum           (* a closed enum: `method`, `link` *)
-    | File           (* a data-file path or column: `data`, `time_col`, ... *)
-    | Name           (* a model name: `table`, `time_dim` *)
-
-  (* The keywords each kind accepts, with their roles. `lag` applies to every
-     known kind and is not listed here. *)
-  let keys : forcing_kind -> (string * kwarg_role) list option = function
-    | FSinusoidal ->
-      Some [ "amplitude", Value; "period", Length_value; "phase", Phase_value;
-             "baseline", Value ]
-    | FPiecewise -> Some [ "breakpoints", Instants; "values", Value ]
-    | FInterpolated ->
-      Some [ "method", Enum; "data", File; "time_col", File; "value_col", File;
-             "key_col", File; "table", Name; "time_dim", Name;
-             "times", Instants; "values", Value ]
-    | FPeriodic ->
-      Some [ "period", Length_value; "on", Phase_ranges; "step", Length_value;
-             "values", Value ]
-    | FFourier -> Some [ "period", Length_value; "harmonics", Count ]
-    | FPeriodicSpline ->
-      Some [ "period", Length_value; "n_basis", Count; "degree", Count;
-             "coefs", Value; "link", Enum ]
-    | FBspline ->
-      Some [ "window", Instant_pair; "breakpoints", Instants; "n_basis", Count;
-             "degree", Count; "link", Enum; "coefs", Value ]
-    | FUnknown _ -> None
-
-  let role (k : forcing_kind) (key : string) : kwarg_role option =
-    match keys k with
-    | None -> None
-    | Some ks -> if key = "lag" then Some Length_value else List.assoc_opt key ks
-
-  let is_time_role = function
-    | Instants | Instant_pair | Phase_ranges | Phase_value | Length_value -> true
-    | Value | Count | Enum | File | Name -> false
-
-  (* The entries of a list-valued keyword: `[a, b]` is two, a bare `a` is one. *)
-  let entries (e : expr) : expr list =
-    match e with EList es -> es | _ -> [e]
-
-  let instant_entries ~loc (e : expr) : Time_pos.instant Time_pos.t list =
-    List.map (fun x -> Time_pos.make Time_pos.Instant x loc) (entries e)
-
-  (* One-position constructors for the expander's forcing sites, so that a
-     site builds exactly the position (kind, location, expression) the census
-     lists. *)
-  let phase ~loc e = Time_pos.make Time_pos.Phase e loc
-  let length ~loc e = Time_pos.make Time_pos.Length e loc
-
-  (* The endpoints of the `on` ranges: `lo : hi` gives two, a lone entry one. *)
-  let phase_endpoints ~loc (e : expr) : Time_pos.phase Time_pos.t list =
-    List.concat_map (fun x ->
-      match x with
-      | ERange (lo, hi) -> [Time_pos.make Time_pos.Phase lo loc; Time_pos.make Time_pos.Phase hi loc]
-      | EConst _ | EUnit _ | EIdent _ | EIndex _ | EBinOp _ | EUnOp _ | ESum _ | ESumStages _
-      | ECond _ | EFuncCall _ | EList _ | EObsAccess _ | ERunMember _ ->
-        [Time_pos.make Time_pos.Phase x loc]) (entries e)
-
-  (* Every time position among one forcing's keyword arguments. *)
-  let positions (fd : func_decl) : Time_pos.any list =
-    let { fname = _; findices = _; fkind; funit = _; fargs; fspan } = fd in
-    List.concat_map (fun (key, fv) ->
-      match fv, role fkind key with
-      | FStr _, _ | FExpr _, None -> []
-      | FExpr e, Some r ->
-        (match r with
-         | Instants | Instant_pair ->
-           List.map (fun p -> Time_pos.Any p) (instant_entries ~loc:fspan e)
-         | Phase_ranges ->
-           List.map (fun p -> Time_pos.Any p) (phase_endpoints ~loc:fspan e)
-         | Phase_value -> [Time_pos.Any (Time_pos.make Time_pos.Phase e fspan)]
-         | Length_value -> [Time_pos.Any (Time_pos.make Time_pos.Length e fspan)]
-         | Value | Count | Enum | File | Name -> [])) fargs
-
-  (* The keyword expressions that are not time positions, for the walks over
-     ordinary expressions. *)
-  let value_exprs (fd : func_decl) : expr list =
-    List.filter_map (fun (key, fv) ->
-      match fv with
-      | FStr _ -> None
-      | FExpr e ->
-        (match role fd.fkind key with
-         | Some r when is_time_role r -> None
-         | Some _ | None -> Some e)) fd.fargs
-end
 
 (* ── Positions inside ordinary expressions ─────────────────────────────────── *)
 
@@ -336,11 +227,6 @@ let rec reduction_positions ~loc (e : expr) : Time_pos.any list =
   in
   here @ List.concat_map (reduction_positions ~loc) (Time_typing.subexprs e)
 
-(* A prior's location arguments: for an `instant` parameter these are dates
-   (`normal(mu = …)`, `uniform(lower = …, upper = …)`); its scale arguments
-   (`sigma`, `sd`, `rate`, …) are lengths and keep the average month. *)
-let prior_location_args = ["mu"; "mean"; "lower"; "upper"]
-
 (* `window = w` of every `sum_observed(...)` in a trigger predicate: a span. *)
 let trigger_windows ~loc (p : trig_pred) : Time_pos.span Time_pos.t list =
   let rec in_expr (e : expr) =
@@ -360,20 +246,9 @@ let trigger_windows ~loc (p : trig_pred) : Time_pos.span Time_pos.t list =
   in
   go p
 
-(* The names of the `instant`-kind parameters, for the values given to them. *)
-let instant_param_names (decls : declaration list) : string list =
-  List.concat_map (fun d ->
-    match d with
-    | DParameters ps ->
-      List.filter_map (fun pd ->
-        match pd with
-        | PScalar { pname; pkind; _ } | PIndexed { pname; pkind; _ } ->
-          if pkind = PInstant then Some pname else None) ps
-    | _ -> []) decls
-
 (* Which names hold an instant, from the declarations. *)
 let instant_env_of (decls : declaration list) : instant_env =
-  let instant_params = instant_param_names decls in
+  let instant_params = Expr_sites.instant_param_names decls in
   let lets = List.filter_map (fun d ->
       match d with DLet lb -> Some (lb.lname, lb.lbody) | _ -> None) decls in
   { instant_name = (fun n -> List.mem n instant_params);
@@ -381,202 +256,41 @@ let instant_env_of (decls : declaration list) : instant_env =
 
 (* ── The census ────────────────────────────────────────────────────────────── *)
 
-(* From here on, a fragile match (4) or a record pattern that omits a field (9)
-   is an error: this is what makes a new declaration, or a new field, fail the
-   build until the census accounts for it. The expression helpers above are
-   not under it: [Ast.expr] and its operators are not where positions are
-   declared. *)
-[@@@warning "@4@9"]
-
-(* What a declaration holds: [lowered], the positions an expansion site lowers
+(* What the model holds: [lowered], the positions an expansion site lowers
    through its kind's [Lower] function (declaration fields, forcing keywords,
    reduction arguments, trigger windows); and [in_expr], the ordinary
    expressions whose `t`-comparisons and `t`-offsets are positions. No site
    folds those on its own (the enclosing expression is lowered whole), so the
    expander judges them from the census; which they are depends on which names
-   hold an instant ([instant_env]), so they are found once the whole model has
-   been read. *)
+   hold an instant ([instant_env]). [values] are the values given to `instant`
+   parameters, with the names diagnostics give them: resolved as ordinary
+   expressions where they are used, so, like [in_expr], judged from here. *)
 type found = {
   lowered : Time_pos.any list;
   in_expr : expr list;
-  (* A value given to an `instant` parameter (a scenario's `set`, a prior's
-     location argument), with the name diagnostics give it. Resolved as an
-     ordinary expression where it is used, so, like [in_expr], judged from
-     here. *)
   values  : (string * Time_pos.instant Time_pos.t) list;
 }
 
-let none = { lowered = []; in_expr = []; values = [] }
-let ( ++ ) a b =
-  { lowered = a.lowered @ b.lowered; in_expr = a.in_expr @ b.in_expr;
-    values = a.values @ b.values }
-let cat fs = List.fold_left ( ++ ) none fs
-let any p = Time_pos.Any p
-let field p = { lowered = [any p]; in_expr = []; values = [] }
-let fields ps = { lowered = List.map any ps; in_expr = []; values = [] }
-let opt f = function None -> none | Some x -> f x
-let in_exprs es = { lowered = []; in_expr = es; values = [] }
-
-let action_exprs (a : action_decl) : expr list =
-  match a with
-  | ATransfer kws -> List.map snd kws
-  | ASet (_, items, e) | AAdd (_, items, e) ->
-    e :: List.map (function IPosn x | INamed (_, x) | IStage x -> x) items
-  | AAdvance _ -> []
-
-let schedule_core_found (s : schedule_core) : found =
-  match s with
-  | SchedEvery p -> field p
-  | SchedAt ps -> fields ps
-
-let schedule_found (s : schedule_decl) : found =
-  match s with
-  | SAtTimes ps -> fields ps
-  | SAtList p -> field p
-  | SRecurring { every; from; until } -> field every ++ opt field from ++ opt field until
-  | SEveryAtDay { every; at_day } -> field every ++ field at_day
-
-let bounds_found (b : bounds) : found =
-  match b with
-  | Instant_bounds (lo, hi) -> field lo ++ field hi
-  | Length_bounds (lo, hi) -> field lo ++ field hi
-  | Value_bounds (lo, hi) -> in_exprs [lo; hi]
-
-let prior_found ~pname ~pkind ~ploc (ps : prior_spec) : found =
-  let { ps_name = _; ps_args; ps_pool_over = _ } = ps in
-  cat (List.map (fun (k, e) ->
-    match pkind with
-    | PInstant when List.mem k prior_location_args ->
-      { none with values = [ (Printf.sprintf "the prior on '%s' (`%s`)" pname k,
-                              Time_pos.make Time_pos.Instant e ploc) ] }
-    | PInstant | PRate | PProbability | PPositive | PCount | PReal | PDuration ->
-      in_exprs [e]) ps_args)
-
-let param_found (pd : param_decl) : found =
-  match pd with
-  | PScalar { pname; pkind; pdim = _; pbounds; pprior; pdoc = _; ploc; pspan = _ } ->
-    opt bounds_found pbounds ++ opt (prior_found ~pname ~pkind ~ploc) pprior
-  | PIndexed { pname; pdims = _; pkind; pdim = _; pbounds; pprior; pdoc = _; ploc; pspan = _ } ->
-    opt bounds_found pbounds ++ opt (prior_found ~pname ~pkind ~ploc) pprior
-
-let transition_found (tr : transition_decl) : found =
-  let { trname = _; trindices = _; trsrc = _; trdst; trdyn; trguard = _;
-        trlineage = _; trdoc = _; trloc = _; trspan = _ } = tr in
-  let dst_exprs = match trdst with
-    | DstSum _ -> []
-    | DstBranch brs -> List.map snd brs
-  in
-  in_exprs (trans_dynamics_exprs trdyn @ dst_exprs)
-
-let obs_found (od : obs_decl) : found =
-  let { oname = _; oindices = _; osource = _; ocolumns = _; oflow_lets; omeasurement;
-        oprojection; oschedule; ocovers; odoc = _; oloc = _; ospan = _ } = od in
-  let flow_lets = in_exprs (List.map (fun (fl : obs_flow_let) -> fl.ofl_body) oflow_lets) in
-  let covers = match ocovers with
-    | None -> none
-    | Some { ocv_form = _; ocv_col = _; ocv_span; ocv_loc = _ } -> opt field ocv_span
-  in
-  let measurement = match omeasurement with
-    | None -> none
-    | Some { om_scored = _; om_lik; om_accuracy = _; om_loc = _ } -> in_exprs (List.map snd (likelihood_kwargs om_lik))
-  in
-  let projection = match oprojection with
-    | None | Some (ProjIncidence _) -> none
-    | Some (ProjDerived e) -> in_exprs [e]
-  in
-  opt schedule_core_found oschedule ++ covers ++ flow_lets ++ measurement ++ projection
-
-let intervention_found (iv : intervention_decl) : found =
-  let { ivname = _; ivindices = _; ivaction; ivschedule; ivguard = _; ivloc = _; ivspan = _ } = iv in
-  schedule_found ivschedule ++ in_exprs (List.concat_map action_exprs ivaction)
-
-let reactive_found (rx : reactive_decl) : found =
-  let { rxname = _; rxindices = _; rxwhen; rxafter; rxonce; rxcooldown; rxaction;
-        rxguard = _; rxloc; rxspan = _ } = rx in
-  fields (trigger_windows ~loc:rxloc rxwhen)
-  ++ opt field rxafter ++ opt field rxcooldown
-  ++ opt (fun e -> in_exprs [e]) rxonce
-  ++ in_exprs (action_exprs rxaction)
-
-let simulate_found (sd : simulate_decl) : found =
-  let { sim_from; sim_to; sim_to_loc = _; sim_dt; sim_integrator = _; sim_atol;
-        sim_rtol; sim_span = _ } = sd in
-  field sim_from ++ field sim_to ++ opt field sim_dt
-  ++ opt (fun (e, _) -> in_exprs [e]) sim_atol
-  ++ opt (fun (e, _) -> in_exprs [e]) sim_rtol
-
-let output_found (od : output_decl) : found =
-  let { out_trajectories; out_span = _ } = od in
-  match out_trajectories with
-  | None -> none
-  | Some { otschedule; otformat = _ } -> schedule_core_found otschedule
-
-let scenario_found ~instant_params (sc : scenario_decl) : found =
-  let { scname; scfields; scspan } = sc in
-  cat (List.map (fun f ->
-    match f with
-    | ScTEnd p -> field p
-    | ScSet kvs ->
-      cat (List.map (fun (k, e) ->
-        if List.mem k instant_params then
-          { none with values = [ (Printf.sprintf "scenario '%s' `set` of '%s'" scname k,
-                                  Time_pos.make Time_pos.Instant e scspan) ] }
-        else in_exprs [e]) kvs)
-    | ScScale kvs -> in_exprs (List.map snd kvs)
-    | ScLabel _ | ScEnable _ | ScDisable _ | ScCompose _ | ScExtends _ -> none) scfields)
-
-let forcing_found (fd : func_decl) : found =
-  { lowered = Forcing_schema.positions fd; in_expr = []; values = [] }
-  ++ in_exprs (Forcing_schema.value_exprs fd)
-
-let decl_found ~instant_params (d : declaration) : found =
-  match d with
-  | DTimeUnit _ | DDescription _ | DModelDoc _ | DOrigin _ | DDimensions _
-  | DStratify _ -> none
-  | DCompartments items ->
-    cat (List.filter_map (function
-      | CompSimulated _ -> None
-      | CompDerived { dcexpr; _ } -> Some (in_exprs [dcexpr])) items)
-  | DParameters ps -> cat (List.map param_found ps)
-  | DTables tds ->
-    cat (List.map (fun { tname = _; taxes = _; tkind = _; tlevel_dim = _; tunit = _; tcell = _; tvalue; tloc = _; tspan = _ } ->
-      in_exprs [tvalue]) tds)
-  | DForcing fs -> cat (List.map forcing_found fs)
-  | DNoise ns ->
-    cat (List.map (fun { ndname = _; ndindexing = _; ndkind = _; ndargs; nddoc = _; ndloc = _; ndspan = _ } ->
-      in_exprs (List.map snd ndargs)) ns)
-  | DTransitions trs -> cat (List.map transition_found trs)
-  | DObservations obs -> cat (List.map obs_found obs)
-  | DInterventions ivs | DEvents ivs -> cat (List.map intervention_found ivs)
-  | DReactiveInterventions rxs -> cat (List.map reactive_found rxs)
-  | DODE odes ->
-    cat (List.map (fun { ocomp = _; oderiv; odspan = _ } -> in_exprs [oderiv]) odes)
-  | DOutput od -> output_found od
-  | DSimulate sd -> simulate_found sd
-  | DInit ies ->
-    cat (List.map (fun { icomp = _; iindices = _; ibindings = _; ivalue; iloc = _; ispan = _ } ->
-      in_exprs (init_value_exprs ivalue)) ies)
-  | DTimepoints tps ->
-    cat (List.map (fun { tpname = _; tptime; tpspan = _ } -> field tptime) tps)
-  | DLet { lname = _; lindices = _; lshape = _; lkind = _; ldim = _; lloc = _; lspan = _;
-           lbody; ldoc = _ } -> in_exprs [lbody]
-  | DScenarios ss -> cat (List.map (scenario_found ~instant_params) ss)
-  | DBalance { bcomp = _; bexpr; bspan = _ } -> in_exprs [bexpr]
-  | DQuantities qs ->
-    cat (List.map (fun { qd_name = _; qd_indices = _; qd_body; qd_doc = _; qd_loc; qd_span = _ } ->
-      { lowered = reduction_positions ~loc:qd_loc qd_body; in_expr = []; values = [] }
-      ++ in_exprs [qd_body]) qs)
-  | DContrasts cs ->
-    cat (List.map (fun { cd_name = _; cd_body; cd_doc = _; cd_loc = _; cd_span = _ } ->
-      in_exprs [cd_body]) cs)
-  | DReparameterizations rps ->
-    cat (List.map (fun (rp : reparam_decl) ->
-      in_exprs (List.map (fun a -> a.ma_rhs) rp.rp_to_model
-                @ List.map (fun a -> a.ma_rhs) rp.rp_from_model)) rps)
+let found_at (s : Expr_sites.site) : found =
+  let none = { lowered = []; in_expr = []; values = [] } in
+  match s.content with
+  | Time p -> { none with lowered = [p] }
+  | Instant_value (name, p) -> { none with values = [(name, p)] }
+  | Trigger p ->
+    { none with lowered = List.map (fun p -> Time_pos.Any p) (trigger_windows ~loc:s.loc p) }
+  | Value e ->
+    { none with in_expr = [e];
+                lowered = (if s.kind = Quantity then reduction_positions ~loc:s.loc e else []) }
+  | Word e | Level_cells e -> { none with in_expr = [e] }
+  | Cell (_, items) | Flow (_, items) ->
+    { none with in_expr = List.map (function IPosn e | INamed (_, e) | IStage e -> e) items }
+  | Where _ | Cell_family _ -> none
 
 let found_of (decls : declaration list) : found =
-  let instant_params = instant_param_names decls in
-  cat (List.map (decl_found ~instant_params) decls)
+  let all = List.map found_at (Expr_sites.sites decls) in
+  { lowered = List.concat_map (fun f -> f.lowered) all;
+    in_expr = List.concat_map (fun f -> f.in_expr) all;
+    values = List.concat_map (fun f -> f.values) all }
 
 let in_expr_positions decls (f : found) =
   List.concat_map (expression_positions (instant_env_of decls)) f.in_expr
@@ -584,7 +298,7 @@ let in_expr_positions decls (f : found) =
 (* Every time position in the model. *)
 let census (decls : declaration list) : Time_pos.any list =
   let f = found_of decls in
-  f.lowered @ in_expr_positions decls f @ List.map (fun (_, p) -> any p) f.values
+  f.lowered @ in_expr_positions decls f @ List.map (fun (_, p) -> Time_pos.Any p) f.values
 
 (* The `t`-comparison and `t`-offset positions alone. *)
 let in_expression_positions (decls : declaration list) : Time_pos.any list =
