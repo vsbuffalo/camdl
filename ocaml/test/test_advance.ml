@@ -187,17 +187,19 @@ simulate { from = 0 'days  to = 30 'days }
   Alcotest.(check bool) "E[a1]->E[a2] preserves stages" true
     (List.mem "grouped(1:[E_a1_s1->E_a2_s1,E_a1_s2->E_a2_s2])" descs);
   Alcotest.(check bool) "I[a0]->I[a1]" true (List.mem "frac(1:I_a0->I_a1)" descs);
-  (* Inspection report lists enrolled, excluded derived, unaffected, and count *)
-  Alcotest.(check int) "1 advance_report recorded" 1 (List.length d.ctx.advance_reports);
-  let (ev_name, dim_name, enrolled, excluded_derived, unaffected, count) =
-    List.hd d.ctx.advance_reports
-  in
-  Alcotest.(check string) "report event" "promote" ev_name;
-  Alcotest.(check string) "report dim" "age" dim_name;
-  Alcotest.(check (list string)) "enrolled" [ "S"; "E (staged)"; "I" ] enrolled;
-  Alcotest.(check (list string)) "excluded derived" [ "R" ] excluded_derived;
-  Alcotest.(check (list string)) "unaffected" [ "W" ] unaffected;
-  Alcotest.(check int) "generated count" 8 count
+  let families = Expander.advance_families d.ctx "age" in
+  let names = Alcotest.(list string) in
+  Alcotest.check names "enrolled" [ "S"; "E"; "I" ] families.af_enrolled;
+  Alcotest.check names "real" [] families.af_real;
+  Alcotest.check names "derived" [ "R" ] families.af_derived;
+  Alcotest.check names "unaffected" [ "W" ] families.af_unaffected;
+  let summary =
+    Format.asprintf "%a" (fun ppf () -> Inspect.run_summary ppf d.model d.ctx d.summary) () in
+  List.iter (fun line ->
+    if not (List.mem line (List.map String.trim (String.split_on_char '\n' summary))) then
+      Alcotest.failf "inspect summary: no line %S in:\n%s" line summary)
+    [ "advancement     promote: advance(age) -> 8 generated transfers";
+      "enrolled: [S, E (staged), I]; excluded derived: [R]; unaffected: [W]" ]
 
 let test_contextual_non_reserved_and_schedule_sharing () =
   (* `advance` is NOT globally reserved: a parameter named `advance` still compiles *)

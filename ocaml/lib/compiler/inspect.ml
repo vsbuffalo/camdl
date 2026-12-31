@@ -387,19 +387,27 @@ let run_summary ppf (model : Ir.model) ctx (sum : Expander.model_summary) =
   lbl "  interventions   ";
   num sum.interv_count;
   Fmt.pf ppf " (0 active by default)@\n";
-  (* Scheduled advancement reports, when any advance(D) events are declared *)
-  List.iter
-    (fun (ev_name, dim_name, enrolled, excluded_derived, unaffected, n_actions) ->
-       lbl "  advancement     ";
-       Fmt.pf ppf "%s: advance(%s) -> %d generated transfers@\n"
-         ev_name dim_name n_actions;
-       Fmt.pf ppf "                  enrolled: [%s]" (String.concat ", " enrolled);
-       if excluded_derived <> [] then
-         Fmt.pf ppf "; excluded derived: [%s]" (String.concat ", " excluded_derived);
-       if unaffected <> [] then
-         Fmt.pf ppf "; unaffected: [%s]" (String.concat ", " unaffected);
-       Fmt.pf ppf "@\n")
-    ctx.Expander.advance_reports
+  (* What each `advance(D)` event moves *)
+  List.iter (fun (ev : intervention_decl) ->
+    match ev.ivbody with
+    | Explicit _ -> ()
+    | Advance { dim; loc = _ } ->
+      let transfers =
+        List.concat_map (fun (iv : Ir.intervention) ->
+          if iv.name = ev.ivname && iv.base_name = None then iv.actions else []) model.interventions in
+      let families = Expander.advance_families ctx dim in
+      let enrolled = List.map (fun c ->
+        if Expander.residence_of ctx c = None then c else c ^ " (staged)")
+        families.af_enrolled in
+      lbl "  advancement     ";
+      Fmt.pf ppf "%s: advance(%s) -> %d generated transfers@\n"
+        ev.ivname dim (List.length transfers);
+      Fmt.pf ppf "                  enrolled: [%s]" (String.concat ", " enrolled);
+      if families.af_derived <> [] then
+        Fmt.pf ppf "; excluded derived: [%s]" (String.concat ", " families.af_derived);
+      if families.af_unaffected <> [] then
+        Fmt.pf ppf "; unaffected: [%s]" (String.concat ", " families.af_unaffected);
+      Fmt.pf ppf "@\n") ctx.event_decls
 
 (* ── --cost-report ───────────────────────────────────────────────────────────
    A read-only cost analysis of the compiled IR: where the per-step

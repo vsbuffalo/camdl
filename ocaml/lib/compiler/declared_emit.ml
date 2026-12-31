@@ -595,13 +595,13 @@ let action env pos : action_decl -> D.action = function
   | AAdd (c, idx, e) ->
     AcAdd { aa_compartment = c; aa_indices = items env pos idx;
             aa_count = dexpr env pos e }
-  | AAdvance (dim, _) ->
-    AcAdvance { av_dim = dim }
 
 let intervention env (iv : Ast.intervention_decl) : D.intervention_decl =
   let pos = with_binders top iv.ivindices in
   { iv_name = iv.ivname; iv_indices = bindings iv.ivindices;
-    iv_actions = List.map (action env pos) iv.ivaction;
+    iv_actions = (match iv.ivbody with
+      | Explicit actions -> List.map (action env pos) actions
+      | Advance { dim; loc = _ } -> [ AcAdvance { av_dim = dim } ]);
     iv_schedule = (match iv.ivschedule with
       | SAtTimes ps -> ShAtTimes (List.map (fun p -> dexpr env pos (Time_pos.expr p)) ps)
       | SAtList p   -> ShAtList (dexpr env pos (Time_pos.expr p))
@@ -638,7 +638,9 @@ let reactive env (r : Ast.reactive_decl) : D.reactive_decl =
     rc_after = Option.map (fun p -> dexpr env pos (Time_pos.expr p)) r.rxafter;
     rc_once = Option.map (once env pos) r.rxonce;
     rc_cooldown = Option.map (fun p -> dexpr env pos (Time_pos.expr p)) r.rxcooldown;
-    rc_action = action env pos r.rxaction;
+    rc_action = (match r.rxbody with
+      | Explicit a -> action env pos a
+      | Advance { dim; loc = _ } -> AcAdvance { av_dim = dim });
     rc_guard = Option.map (guard env pos) r.rxguard;
     rc_text = text env r.rxspan }
 

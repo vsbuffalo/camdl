@@ -1119,10 +1119,23 @@ type action_decl =
   | AAdd      of string * index_item list * expr
       (** [add(I, 5)]: adds the rounded value to a compartment, by name and
           optional indices; a negative value removes individuals. *)
-  | AAdvance  of string * loc
-      (** [advance(D)]: scheduled cohort advancement along ordered dimension
-          [D]. Valid only in [events {}], unindexed, with no [where] guard or
-          [at_day] schedule. *)
+
+(** What an entry of an [interventions], [events] or [reactive_interventions]
+    block does when it fires. ['a] holds the written actions: a list for a
+    scheduled entry, one for a reactive one. *)
+type 'a effect_body =
+  | Explicit of 'a
+  | Advance of { dim : string; loc : loc }
+      (** [advance(D)]: everyone in a compartment stratified by the ordered
+          dimension [D] moves to the next level. It is the whole body of its
+          entry. The grammar accepts it in all three blocks; the expander
+          refuses it (E429) outside [events], with a binder or guard, and
+          with an [at_day] schedule. *)
+
+(** Applies [f] to the written actions of a body. *)
+let map_explicit (f : 'a -> 'b) : 'a effect_body -> 'b effect_body = function
+  | Explicit actions -> Explicit (f actions)
+  | Advance { dim; loc } -> Advance { dim; loc }
 
 (** When an intervention or event fires. *)
 type schedule_decl =
@@ -1159,7 +1172,7 @@ type intervention_decl = {
   ivindices : index_binding list;
       (** Binders for a family, one member per level; empty for a single
           intervention. *)
-  ivaction  : action_decl list;
+  ivbody    : action_decl list effect_body;
       (** The actions in source order. Only the block form holds more than
           one, and then all are [ASet]; an empty list is an error. *)
   ivschedule: schedule_decl;
@@ -1210,8 +1223,8 @@ type reactive_decl = {
       (** [cooldown]: the least time between firings of a repeating policy,
           measured from each trigger, a run-time offset; not allowed with
           [once = true]. *)
-  rxaction   : action_decl;
-      (** The [action]; [ATransfer []] after a parse error for a missing
+  rxbody     : action_decl effect_body;
+      (** The [action]; [Explicit (ATransfer [])] after a parse error for a missing
           one. *)
   rxguard    : guard option;
       (** A [where] predicate that drops members of the family. *)

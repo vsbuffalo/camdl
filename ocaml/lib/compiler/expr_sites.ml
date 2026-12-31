@@ -124,7 +124,10 @@ let schedule = function
 let action = function
   | ATransfer kws -> List.map (fun (_, e) -> Value e) kws
   | ASet (comp, items, e) | AAdd (comp, items, e) -> [Cell (comp, items); Value e]
-  | AAdvance (_, _) -> []
+
+let effect_body of_actions = function
+  | Explicit actions -> of_actions actions
+  | Advance { dim = _; loc = _ } -> []
 
 let of_param (pd : param_decl) : site list =
   match pd with
@@ -222,18 +225,19 @@ let of_observation { oname; oindices; osource = _; ocolumns = _; oflow_lets; ome
       (site Observation what oloc ~indices:oindices
          (schedule @ covers @ projection @ measurement))
 
-let of_intervention kind noun { ivname; ivindices; ivaction; ivschedule; ivguard; ivloc;
+let of_intervention kind noun { ivname; ivindices; ivbody; ivschedule; ivguard; ivloc;
                                 ivspan = _ } =
   site kind (Printf.sprintf "%s '%s'" noun ivname) ivloc ~indices:ivindices
     (opt (fun g -> Where g) ivguard @ schedule ivschedule
-     @ List.concat_map action ivaction)
+     @ effect_body (List.concat_map action) ivbody)
 
-let of_reactive { rxname; rxindices; rxwhen; rxafter; rxonce; rxcooldown; rxaction;
+let of_reactive { rxname; rxindices; rxwhen; rxafter; rxonce; rxcooldown; rxbody;
                   rxguard; rxloc; rxspan = _ } =
   site Reactive (Printf.sprintf "reactive intervention '%s'" rxname) rxloc
     ~indices:rxindices
     (opt (fun g -> Where g) rxguard @ [Trigger rxwhen]
-     @ opt time rxafter @ opt time rxcooldown @ opt (fun e -> Word e) rxonce @ action rxaction)
+     @ opt time rxafter @ opt time rxcooldown @ opt (fun e -> Word e) rxonce
+     @ effect_body action rxbody)
 
 let of_simulate { sim_from; sim_to; sim_to_loc = _; sim_dt; sim_integrator = _; sim_atol;
                   sim_rtol; sim_span } =
