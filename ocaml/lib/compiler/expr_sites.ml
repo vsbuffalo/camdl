@@ -127,7 +127,7 @@ let action = function
 
 let effect_body of_actions = function
   | Explicit actions -> of_actions actions
-  | Advance { dim = _; loc = _ } -> []
+  | Advance { dim = _; loc = _ } | Unreadable -> []
 
 let of_param (pd : param_decl) : site list =
   match pd with

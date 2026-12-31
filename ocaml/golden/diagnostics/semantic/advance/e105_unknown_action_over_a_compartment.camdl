@@ -1,0 +1,11 @@
+# invariant: an unknown action is reported once, not also as an `advance` of its argument
+# spec: §13.1
+# expect: E105 Error
+time_unit = 'days
+dimensions { age = [a0, a1] }
+compartments { S, V }
+stratify(by = age)
+init { S[a in age] = 10  V[a in age] = 0 }
+interventions { campaign[a in age] : vaccinate(S) at [1] }
+scenarios { with_campaign { enable = [campaign] } }
+simulate { from = 0 'days  to = 2 'days }

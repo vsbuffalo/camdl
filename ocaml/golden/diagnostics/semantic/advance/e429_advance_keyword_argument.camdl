@@ -1,0 +1,10 @@
+# invariant: `advance` takes a bare dimension name, not `by = D`
+# spec: §13.5
+# expect: E429 Error
+time_unit = 'days
+dimensions { age = [a0, a1] }
+compartments { S }
+stratify(by = age)
+init { S[a in age] = 10 }
+events { promote : advance(by = age) { every = 1 'days } }
+simulate { from = 0 'days  to = 2 'days }

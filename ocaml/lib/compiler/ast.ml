@@ -1131,11 +1131,16 @@ type 'a effect_body =
           entry. The grammar accepts it in all three blocks; the expander
           refuses it (E429) outside [events], with a binder or guard, and
           with an [at_day] schedule. *)
+  | Unreadable
+      (** The parser reported the action (an unknown name, or [advance] with
+          anything but one dimension name). Nothing is lowered from the
+          entry, and its name still counts as declared. *)
 
 (** Applies [f] to the written actions of a body. *)
 let map_explicit (f : 'a -> 'b) : 'a effect_body -> 'b effect_body = function
   | Explicit actions -> Explicit (f actions)
   | Advance { dim; loc } -> Advance { dim; loc }
+  | Unreadable -> Unreadable
 
 (** When an intervention or event fires. *)
 type schedule_decl =
@@ -1224,8 +1229,8 @@ type reactive_decl = {
           measured from each trigger, a run-time offset; not allowed with
           [once = true]. *)
   rxbody     : action_decl effect_body;
-      (** The [action]; [Explicit (ATransfer [])] after a parse error for a missing
-          one. *)
+      (** The [action]; [Unreadable] when it is missing, which the parser
+          reports. *)
   rxguard    : guard option;
       (** A [where] predicate that drops members of the family. *)
   rxloc      : loc;

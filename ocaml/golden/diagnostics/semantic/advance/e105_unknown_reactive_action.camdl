@@ -1,0 +1,23 @@
+# invariant: an unknown reactive action in an indexed policy is reported once
+# spec: §13.9
+# expect: E105 Error
+time_unit = 'days
+dimensions { age = [a0, a1] }
+compartments { S, I }
+stratify(by = age)
+parameters { beta : rate in [0.01, 1.0] }
+transitions { inf[a in age] : S[a] --> I[a] @ beta * S[a] }
+init { S[a in age] = 10  I[a in age] = 1 }
+observations {
+  cases {
+    columns { time : time, n_cases : count }
+    projected = sum(a in age, incidence(inf[a]))
+    n_cases ~ poisson(rate = projected)
+    covers = closing_at(time, 1 'days)
+    emit_schedule = every 1 'days
+  }
+}
+reactive_interventions {
+  r[a in age] : when observed(cases) >= 1 { action = vaccinate(S) }
+}
+simulate { from = 0 'days  to = 5 'days }

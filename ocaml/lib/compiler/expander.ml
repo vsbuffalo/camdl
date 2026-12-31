@@ -13905,29 +13905,33 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
   let t_end = sim_t_end_baked ctx in
   List.concat_map (fun iv ->
     let iv_loc = diag_loc_of_ast_ctx ctx iv.ivloc in
-    match iv.ivbody with
-    | Explicit [] ->
-      (* A scheduled intervention or event must carry at least one action. *)
-      let noun = match kind with Ir.Scenario -> "intervention" | Ir.Event -> "event" in
-      Diagnostics.error ctx.diags ~code:"E296" ~loc:iv_loc
-        ~message:(Printf.sprintf "%s '%s' has no action" noun iv.ivname)
-        ~hint:"add at least one action — a set (`S = S - 100`), an `add`, or a `transfer(...)`"
-        ();
-      []
-    | (Explicit _ | Advance _) as body ->
-    let base_name = if iv.ivindices = [] then None else Some iv.ivname in
     let errors_before = count_errors ctx in
-    let lower_body = match body with
-      | Explicit actions -> fun env ~name ->
-        List.concat_map
-          (resolve_intervention_action ctx env ~name ~family:iv.ivname ~loc:iv_loc
-             ~binders:(loop_vars_of_indices iv.ivindices)) actions
+    (* How to lower the actions of one member, given its binder values and
+       name; [None] when the entry has no action to lower. *)
+    let lower_body = match iv.ivbody with
+      | Unreadable -> None
+      | Explicit [] ->
+        let noun = match kind with Ir.Scenario -> "intervention" | Ir.Event -> "event" in
+        Diagnostics.error ctx.diags ~code:"E296" ~loc:iv_loc
+          ~message:(Printf.sprintf "%s '%s' has no action" noun iv.ivname)
+          ~hint:"add at least one action — a set (`S = S - 100`), an `add`, or a `transfer(...)`"
+          ();
+        None
+      | Explicit actions ->
+        Some (fun env ~name ->
+          List.concat_map
+            (resolve_intervention_action ctx env ~name ~family:iv.ivname ~loc:iv_loc
+               ~binders:(loop_vars_of_indices iv.ivindices)) actions)
       | Advance { dim; loc } ->
         (* Validated here, once, whatever the guard below decides. *)
         let adv = validate_advance ctx ~iv ~kind ~dim ~aloc:loc in
-        fun _env ~name ->
-          Option.fold adv ~none:[] ~some:(lower_advance ctx ~name)
+        Some (fun _env ~name ->
+          Option.fold adv ~none:[] ~some:(lower_advance ctx ~name))
     in
+    match lower_body with
+    | None -> []
+    | Some lower_body ->
+    let base_name = if iv.ivindices = [] then None else Some iv.ivname in
     let combos =
       cartesian_product ~loc:(diag_loc_of_ast_ctx ctx iv.ivloc) iv.ivindices ctx in
     let instances = List.filter_map (fun env ->
@@ -14373,6 +14377,7 @@ let expand_reactive ctx decls =
     let errors_before = count_errors ctx in
     let action = match rx.rxbody with
      | Explicit action -> Some action
+     | Unreadable -> None
      | Advance { dim; loc = aloc } ->
        Diagnostics.error ctx.diags ~code:"E429"
          ~loc:(diag_loc_of_ast_ctx ctx aloc)
@@ -14449,9 +14454,10 @@ let expand_reactive ctx decls =
                    Ir.fire = Ir.Reactive trigger; Ir.actions;
                    Ir.kind = Ir.Scenario; Ir.schedule_sources = [] })
     ) combos in
-    check_family_instances_distinct ctx ~noun:"reactive policy"
-      ~family:rx.rxname ~loc:rx_loc ~indices:rx.rxindices ~errors_before
-      instances;
+    if Option.is_some action then
+      check_family_instances_distinct ctx ~noun:"reactive policy"
+        ~family:rx.rxname ~loc:rx_loc ~indices:rx.rxindices ~errors_before
+        instances;
     List.map snd instances
   ) decls
 

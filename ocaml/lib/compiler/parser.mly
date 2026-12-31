@@ -16,6 +16,25 @@
          put each member on its own line. See `camdl docs language-changes`."
         block)
 
+  (* [advance_body]: the body of an entry written `fn(args)`, a call the
+     grammar has no keyword for, located at the call. The only one is
+     `advance(D)`; anything else is reported, with [unknown_action] giving the
+     message for another name. *)
+  let advance_body ~unknown_action (fn, args, (sp, fn_ep, ep)) : 'a Ast.effect_body =
+    if fn <> "advance" then begin
+      Parser_errors.push_error ~sp ~ep:fn_ep ~code:"E105" ~msg:(unknown_action fn);
+      Ast.Unreadable
+    end else
+      match args with
+      | [ ("", Ast.EIdent (dim, _)) ] ->
+        Ast.Advance { dim; loc = Parser_errors.ast_loc_of ~sp ~ep }
+      | _ ->
+        Parser_errors.push_error_hint ~sp ~ep ~code:"E429"
+          ~msg:"`advance(...)` takes one dimension name"
+          ~hint:"write `advance(D)` for a dimension `D` of `dimensions {}`; \
+                 each dimension needs an event of its own";
+        Ast.Unreadable
+
   (* [compartment_missing_comma_error]: two adjacent compartment names with no
      comma between them. `compartments` is the sole comma-separated block. *)
   let compartment_missing_comma_error ~sp ~ep =
@@ -1538,61 +1557,51 @@ intervention_decl:
         { ivname = name; ivindices = ibs; ivbody = Explicit actions; ivschedule = sched; ivguard = guard;
           ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
           ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
-  | name = IDENT ibs = index_bindings_opt COLON TRANSFER LPAREN kwargs = separated_list(COMMA, transfer_kwarg) RPAREN AT_KW sched = schedule_at guard = where_clause_opt
-      { { ivname = name; ivindices = ibs; ivbody = Explicit [ATransfer kwargs]; ivschedule = sched; ivguard = guard;
+  | name = IDENT ibs = index_bindings_opt COLON act = transfer_action sched = window_schedule guard = where_clause_opt
+      { { ivname = name; ivindices = ibs; ivbody = Explicit [act]; ivschedule = sched; ivguard = guard;
           ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
           ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
-  (* transfer(...) { every = T, from = T0, to = T1 } — recurring schedule *)
-  | name = IDENT ibs = index_bindings_opt COLON TRANSFER LPAREN kwargs = separated_list(COMMA, transfer_kwarg) RPAREN LBRACE sched = recurring_body RBRACE guard = where_clause_opt
-      { { ivname = name; ivindices = ibs; ivbody = Explicit [ATransfer kwargs]; ivschedule = sched; ivguard = guard;
+  | name = IDENT ibs = index_bindings_opt COLON act = add_action sched = phased_schedule guard = where_clause_opt
+      { { ivname = name; ivindices = ibs; ivbody = Explicit [act]; ivschedule = sched; ivguard = guard;
           ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
           ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
-  (* add(COMP, EXPR) at ... *)
-  | name = IDENT ibs = index_bindings_opt COLON ADD LPAREN tgt = stoich_ref_item COMMA count = expr RPAREN AT_KW sched = schedule_at guard = where_clause_opt
-      { { ivname = name; ivindices = ibs; ivbody = Explicit [AAdd (fst tgt, snd tgt, count)]; ivschedule = sched; ivguard = guard;
+  (* `advance` is contextual, not reserved. Its `at_day` schedule parses so
+     that the expander can refuse it by name (E429). *)
+  | name = IDENT ibs = index_bindings_opt COLON call = named_call sched = phased_schedule guard = where_clause_opt
+      { let body = advance_body call ~unknown_action:(Printf.sprintf
+          "unknown action '%s(...)' — expected `transfer(...)`, `add(...)`, or `advance(<dimension>)`") in
+        { ivname = name; ivindices = ibs; ivbody = body; ivschedule = sched; ivguard = guard;
           ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
           ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
-  (* add(COMP, EXPR) { every = T, from = T0, to = T1 } — recurring schedule *)
-  | name = IDENT ibs = index_bindings_opt COLON ADD LPAREN tgt = stoich_ref_item COMMA count = expr RPAREN LBRACE sched = recurring_body RBRACE guard = where_clause_opt
-      { { ivname = name; ivindices = ibs; ivbody = Explicit [AAdd (fst tgt, snd tgt, count)]; ivschedule = sched; ivguard = guard;
-          ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
-          ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
-  (* add(COMP, EXPR) every PERIOD at_day DAY *)
-  | name = IDENT ibs = index_bindings_opt COLON ADD LPAREN tgt = stoich_ref_item COMMA count = expr RPAREN EVERY period = expr AT_DAY day = expr guard = where_clause_opt
-      { { ivname = name; ivindices = ibs; ivbody = Explicit [AAdd (fst tgt, snd tgt, count)];
-          ivschedule = SEveryAtDay { every = tpos Time_pos.Cadence period ~sp:$startpos(period) ~ep:$endpos(period);
-                                     at_day = tpos Time_pos.Phase day ~sp:$startpos(day) ~ep:$endpos(day) };
-          ivguard = guard;
-          ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
-          ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
-  (* advance(DIM) at ... / { every = ... } / every ... at_day ... (contextual, not reserved) *)
-  | name = IDENT ibs = index_bindings_opt COLON fn = IDENT LPAREN dim = IDENT RPAREN AT_KW sched = schedule_at guard = where_clause_opt
-      { let aloc = Parser_errors.ast_loc_of ~sp:$startpos(fn) ~ep:$endpos(dim) in
-        if fn <> "advance" then
-          Parser_errors.push_error ~sp:$startpos(fn) ~ep:$endpos(fn) ~code:"E105"
-            ~msg:(Printf.sprintf "unknown action '%s(...)' — expected `transfer(...)`, `add(...)`, or `advance(<dimension>)`" fn);
-        { ivname = name; ivindices = ibs; ivbody = Advance { dim; loc = aloc }; ivschedule = sched; ivguard = guard;
-          ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
-          ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
-  | name = IDENT ibs = index_bindings_opt COLON fn = IDENT LPAREN dim = IDENT RPAREN LBRACE sched = recurring_body RBRACE guard = where_clause_opt
-      { let aloc = Parser_errors.ast_loc_of ~sp:$startpos(fn) ~ep:$endpos(dim) in
-        if fn <> "advance" then
-          Parser_errors.push_error ~sp:$startpos(fn) ~ep:$endpos(fn) ~code:"E105"
-            ~msg:(Printf.sprintf "unknown action '%s(...)' — expected `transfer(...)`, `add(...)`, or `advance(<dimension>)`" fn);
-        { ivname = name; ivindices = ibs; ivbody = Advance { dim; loc = aloc }; ivschedule = sched; ivguard = guard;
-          ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
-          ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
-  | name = IDENT ibs = index_bindings_opt COLON fn = IDENT LPAREN dim = IDENT RPAREN EVERY period = expr AT_DAY day = expr guard = where_clause_opt
-      { let aloc = Parser_errors.ast_loc_of ~sp:$startpos(fn) ~ep:$endpos(dim) in
-        if fn <> "advance" then
-          Parser_errors.push_error ~sp:$startpos(fn) ~ep:$endpos(fn) ~code:"E105"
-            ~msg:(Printf.sprintf "unknown action '%s(...)' — expected `transfer(...)`, `add(...)`, or `advance(<dimension>)`" fn);
-        { ivname = name; ivindices = ibs; ivbody = Advance { dim; loc = aloc };
-          ivschedule = SEveryAtDay { every = tpos Time_pos.Cadence period ~sp:$startpos(period) ~ep:$endpos(period);
-                                     at_day = tpos Time_pos.Phase day ~sp:$startpos(day) ~ep:$endpos(day) };
-          ivguard = guard;
-          ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
-          ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
+
+transfer_action:
+  | TRANSFER LPAREN kwargs = separated_list(COMMA, transfer_kwarg) RPAREN
+      { ATransfer kwargs }
+
+add_action:
+  | ADD LPAREN tgt = stoich_ref_item COMMA count = expr RPAREN
+      { AAdd (fst tgt, snd tgt, count) }
+
+(* A call whose name is an ordinary identifier, with the positions of its start,
+   the end of its name, and its end. *)
+named_call:
+  | fn = IDENT LPAREN args = separated_list(COMMA, action_arg) RPAREN
+      { (fn, args, ($startpos, $endpos(fn), $endpos)) }
+
+action_arg:
+  | a = kw_expr       { a }
+  | BY EQ e = expr    { ("by", e) }
+
+(* When an action written as a call fires. *)
+window_schedule:
+  | AT_KW sched = schedule_at              { sched }
+  | LBRACE sched = recurring_body RBRACE   { sched }
+
+phased_schedule:
+  | sched = window_schedule                { sched }
+  | EVERY period = expr AT_DAY day = expr
+      { SEveryAtDay { every = tpos Time_pos.Cadence period ~sp:$startpos(period) ~ep:$endpos(period);
+                      at_day = tpos Time_pos.Phase day ~sp:$startpos(day) ~ep:$endpos(day) } }
 
 (* ── Reactive interventions (gh#204) ─────────────────────────────────────────
    `name[idx]? : when <predicate> { action = .., after = .., once = .., ... }`.
@@ -1621,7 +1630,7 @@ reactive_decl:
             Parser_errors.push_error ~sp:$startpos ~ep:$endpos
               ~code:"E105"
               ~msg:"reactive intervention missing required 'action = ...'";
-            Explicit (ATransfer [])
+            Unreadable
         in
         { rxname = name; rxindices = ibs; rxwhen = pred;
           rxafter = !after; rxonce = !once; rxcooldown = !cooldown;
@@ -1666,16 +1675,11 @@ reactive_kv:
 (* Reactive action RHS: the same action forms as scheduled interventions, minus
    the schedule (which the trigger replaces). *)
 reactive_action:
-  | TRANSFER LPAREN kwargs = separated_list(COMMA, transfer_kwarg) RPAREN
-      { Explicit (ATransfer kwargs) }
-  | ADD LPAREN tgt = stoich_ref_item COMMA count = expr RPAREN
-      { Explicit (AAdd (fst tgt, snd tgt, count)) }
-  | fn = IDENT LPAREN dim = IDENT RPAREN
-      { let aloc = Parser_errors.ast_loc_of ~sp:$startpos(fn) ~ep:$endpos(dim) in
-        if fn <> "advance" then
-          Parser_errors.push_error ~sp:$startpos(fn) ~ep:$endpos(fn) ~code:"E105"
-            ~msg:(Printf.sprintf "unknown reactive action '%s(...)' — expected `transfer(...)` or `add(...)`" fn);
-        Advance { dim; loc = aloc } }
+  | act = transfer_action   { Explicit act }
+  | act = add_action        { Explicit act }
+  | call = named_call
+      { advance_body call ~unknown_action:(Printf.sprintf
+          "unknown reactive action '%s(...)' — expected `transfer(...)` or `add(...)`") }
 
 (* Recurring schedule body: kwargs in any order, newline-separated
    (matches the rest of camdl's block style — no commas required). *)

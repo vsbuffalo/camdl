@@ -5400,7 +5400,8 @@ events {
 (refused in `interventions {}` and `reactive_interventions {}` with **E429**;
 `advance` is contextual and not globally reserved). It takes one declared,
 explicitly ordered population dimension `DIM` (§5, §6.3; an unordered
-file-read dimension is **E399**) with at least two levels (**E429**). The
+file-read dimension is **E399**) with at least two levels (**E429**), written as
+a bare name: `advance(age, risk)` and `advance(by = age)` are **E429**. The
 declaration must be unindexed, have no `where` guard, and use an ordinary
 `transfer` schedule (`at [...]`, `at <list_table>`, `at date_range(...)`, or
 `{ every = ... }`; `every ... at_day ...` is **E429**). These rules are checked
@@ -8426,7 +8427,7 @@ information.
 | E426 | Error   | A derived compartment used in a prohibited state-mutating or unsupported position: transition source, `via` dwell source, `transfer` `from`, `init` LHS, `ode` LHS, `balance` target, `set`/`add` target, or explicit `stratify(..., only = [...])` (§3.1) |
 | E427 | Error   | A transition or `transfer(..., to = R)` names a derived compartment `R` as a destination, but `R`'s defining expression is not statically affine in simulated state or its algebraic change under the event's simulated stoichiometry disagrees with the declared multiplicity (§3.1) |
 | E428 | Error   | Invalid symbolic range (`[a0..a9]`) or `order_by` file ordering on a dimension declaration: mismatched prefix/padding, descending endpoints, duplicate level, a blank level in a `read(...)` column, missing/non-finite/inconsistent/tied `order_by` key, or `order_by` on an inline list (§5, §6.3) |
-| E429 | Error   | Invalid `advance(dim)` action: used outside `events {}`, indexed, guarded, `at_day` schedule, undeclared dimension, dimension with fewer than two levels, no eligible integer compartment family, or real compartment carrying `dim` (§13.5) |
+| E429 | Error   | Invalid `advance(dim)` action: arguments other than one dimension name, used outside `events {}`, indexed, guarded, `at_day` schedule, undeclared dimension, dimension with fewer than two levels, no eligible integer compartment family, or real compartment carrying `dim` (§13.5) |
 | E430 | Error   | Invalid compile-time `level(dim)` table declaration: zero axes, physical unit, list cells, undeclared output dimension, `external(...)`, `default = ...`, or a cell that is blank, not a literal level or no level of the output dimension (§6.1). Faults shared with numeric tables have the codes of §6.2 |
 | E431 | Error   | Symbolic `level(dim)` consumer boundary violation: symbolic level used as a numeric value, `init` RHS, `forcing` table, `noise` allocation `fractions`, schedule instant, ordering comparison (`<`, `<=`, `>`, `>=`), comparison with a number, untyped bare-literal guard, or non-level table used inside an index slot (§6.1, §8.2.1, §9.3) |
 | W103 | Warning | Let binding name shadows a stratum value in some dimension                                |

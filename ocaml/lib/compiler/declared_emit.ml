@@ -601,7 +601,8 @@ let intervention env (iv : Ast.intervention_decl) : D.intervention_decl =
   { iv_name = iv.ivname; iv_indices = bindings iv.ivindices;
     iv_actions = (match iv.ivbody with
       | Explicit actions -> List.map (action env pos) actions
-      | Advance { dim; loc = _ } -> [ AcAdvance { av_dim = dim } ]);
+      | Advance { dim; loc = _ } -> [ AcAdvance { av_dim = dim } ]
+      | Unreadable -> []);
     iv_schedule = (match iv.ivschedule with
       | SAtTimes ps -> ShAtTimes (List.map (fun p -> dexpr env pos (Time_pos.expr p)) ps)
       | SAtList p   -> ShAtList (dexpr env pos (Time_pos.expr p))
@@ -630,19 +631,24 @@ let once env pos (e : expr) : D.declared_expr =
     de_katex_loss = Latex.tex_loss e; de_reads = reads_of t }
   | _ -> dexpr env pos e
 
-let reactive env (r : Ast.reactive_decl) : D.reactive_decl =
+(* [None] for a policy whose action the parser reported, which only a model
+   that does not compile holds. *)
+let reactive env (r : Ast.reactive_decl) : D.reactive_decl option =
   (* A trigger reads streams by name: `observed(weekly_afp)`. *)
   let pos = { (with_binders top r.rxindices) with reporting = true } in
-  { rc_name = r.rxname; rc_indices = bindings r.rxindices;
+  let action = match r.rxbody with
+    | Explicit a -> Some (action env pos a)
+    | Advance { dim; loc = _ } -> Some (D.AcAdvance { av_dim = dim })
+    | Unreadable -> None in
+  Option.map (fun rc_action ->
+  { D.rc_name = r.rxname; rc_indices = bindings r.rxindices;
     rc_when = trigger env pos r.rxwhen;
     rc_after = Option.map (fun p -> dexpr env pos (Time_pos.expr p)) r.rxafter;
     rc_once = Option.map (once env pos) r.rxonce;
     rc_cooldown = Option.map (fun p -> dexpr env pos (Time_pos.expr p)) r.rxcooldown;
-    rc_action = (match r.rxbody with
-      | Explicit a -> action env pos a
-      | Advance { dim; loc = _ } -> AcAdvance { av_dim = dim });
+    rc_action;
     rc_guard = Option.map (guard env pos) r.rxguard;
-    rc_text = text env r.rxspan }
+    rc_text = text env r.rxspan }) action
 
 let scenario env (s : Ast.scenario_decl) : D.scenario_decl =
   let assigns = List.map (fun (n, e) ->
@@ -874,7 +880,7 @@ let build_detail ~(source : Source_cache.t) (ctx : Expander.context)
       | _ -> []);
     dm_reactive_interventions = each (function
       | DReactiveInterventions rs ->
-        List.map (fun (r : Ast.reactive_decl) ->
+        List.filter_map (fun (r : Ast.reactive_decl) ->
           at "reactive intervention" r.rxname reactive r) rs
       | _ -> []);
     dm_scenarios = each (function

@@ -390,7 +390,7 @@ let run_summary ppf (model : Ir.model) ctx (sum : Expander.model_summary) =
   (* What each `advance(D)` event moves *)
   List.iter (fun (ev : intervention_decl) ->
     match ev.ivbody with
-    | Explicit _ -> ()
+    | Explicit _ | Unreadable -> ()
     | Advance { dim; loc = _ } ->
       let transfers =
         List.concat_map (fun (iv : Ir.intervention) ->
