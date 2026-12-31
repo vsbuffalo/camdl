@@ -1142,10 +1142,10 @@ camdl simulate model.ir.json --param-vec R0=/tmp/r0_posterior.tsv
 ```
 
 **Refused.** An unknown index dimension is **E330**, and a repeated one
-(`mu[village, village]`) is **E331**. A reference whose index is a level of
-another dimension names no parameter and is **E504** (`gamma[female]` on
-`gamma[age]`); one whose index is no level at all is **E100**. A `let` binding whose name is a level of
-any dimension raises the warning **W103**:
+(`mu[village, village]`) is **E331**. An index that is not a level of its dimension
+is **E263** (`gamma[female]` on `gamma[age]`), and a wrong number of indices is
+**E299** (§5.1). A `let` binding whose name is a level of any dimension raises
+the warning **W103**:
 
 ```camdl
 let urban = 1.0   # W103: let binding 'urban' shadows stratum value 'urban'
@@ -1222,25 +1222,29 @@ stratify(by = sex)
 stratify(by = patch)
 ```
 
-`dimensions {}` declares each dimension once, by an inline list of levels (with
-optional symbolic ranges) or by `read(...)` from a data file (§6.3); a second
-declaration of the same name is **E212**, and duplicate levels within one
-declaration are **E428**. A dimension has at least one level: an empty inline
-list, or a file column with no rows, is **E428** at the declaration.
+`dimensions {}` declares each dimension once, by an inline list of levels or by
+`read(...)` from a data file (§6.3). A second declaration of the same name is
+**E212**. The levels of a dimension are distinct, and there is at least one: a
+repeated level, an empty list, and a file column with no rows are each
+**E428**.
 
-A **symbolic range** `lo..hi` inside `[...]` expands in place into an ascending
-inclusive sequence of level names. Each endpoint is split at its maximal
-trailing run of decimal digits; both endpoints must share the same nonempty
-symbolic prefix, have ascending inclusive bounds (`lo <= hi`, with equal
-endpoints yielding one level), and stay within the compiler's range-size bound
-(**E428**). Without leading zeros, `a8..a12` expands to `a8, a9, a10, a11, a12`.
-When either endpoint has a leading zero (two or more digits starting with `0`),
-both endpoints must have the same digit width and that width is preserved
-(`k00..k44` yields `k00, k01, ..., k44`; `a01..a9` is **E428**, suggesting
-`a01..a09`). Numeric suffixes remain part of symbolic level names and confer no
-units or arithmetic. Inline lists and symbolic ranges are explicitly ordered by
-declaration order. `order_by` is not allowed on an inline dimension list
-(**E428**).
+**Symbolic ranges.** Inside an inline list, `lo..hi` stands for the level names
+from `lo` to `hi`, both included. The endpoints share a prefix and end in
+decimal digits, and the range counts up by one: `a8..a12` is
+`a8, a9, a10, a11, a12`, and `a3..a3` is the one level `a3`. When an endpoint
+is written with a leading zero, both endpoints have the same number of digits
+and so does every level between them: `k00..k44` is `k00, k01, …, k44`. Ranges
+and single levels may be mixed, as in `cohort` above. The range writes a list
+of names; the digits give a level no numeric value and no unit. A range is
+**E428** when an endpoint has no digits, the prefixes differ (`b1..a2`), it
+descends (`a3..a1`), padded and unpadded widths are mixed (`a01..a9`, where the
+hint writes `a01..a09`), or it has more than 10,000 levels.
+
+**Order.** An inline list is ordered as it is written, ranges included. A
+dimension read from a file is ordered only when `order_by` names a key column
+(§6.3); `order_by` on an inline list is **E428**. Two constructs step from one
+level to the next and need an ordered dimension: `consecutive(D)` (§9.4) and
+`advance(D)` (§13.5). Every other construct uses a level by its name.
 
 `stratify(by = D)` applies `D` to every compartment, and
 `stratify(by = D, only = [C, …])` to the listed compartments only. A
@@ -1334,15 +1338,12 @@ S[child]                # ERROR (E287) — a partial index has no defined cell;
                         #   nor picks a cell
 ```
 
-A level given in a slot whose dimension does not have it names a cell that
-does not exist, which is refused (**E100** in a rate, **E503** in
-stoichiometry). A literal level is resolved in the dimension of its slot, so
-two dimensions that share level names accept those shared literals in their own
-slots; a swapped pair of literal levels from two dimensions that share names
-still names an existing cell unless named indices distinguish the axes. A
-**binder** always carries the nominal identity of the dimension it ranges over,
-so passing a binder of one dimension to an axis of another dimension is refused
-with **E398** even when the two dimensions share level names (§5.2).
+Each index names a level of the dimension of its slot, and a name that is not
+one is **E263** wherever the reference is written. When two dimensions share
+level names, `S[low, high]` and `S[high, low]` are both cells of `S`, so a
+swapped pair of levels is not detected; a named index states which dimension
+each belongs to. An index variable carries its dimension, and one of another
+dimension is refused even when the level names agree (§5.2).
 
 **Named.** Each level is labelled with its dimension, in any order:
 
@@ -1352,12 +1353,11 @@ S[sex = female, age = child]      # order doesn't matter
 S[age = child]                    # ERROR (E287) — still a partial index
 ```
 
-A label that is not a dimension of the compartment is **E332**, a level
-that is not a level of its labelled dimension names no cell (**E100**), and a
-binder of another dimension passed to the labelled axis is **E398**. A named
-index keeps its meaning when the `stratify` declarations are reordered and
-distinguishes repeated axes of the same dimension. One reference uses one
-style: `S[child, sex = female]` is **E326**.
+A label that is not a dimension of the compartment is **E332**, and a label
+given twice is **E333**. The level is checked against the labelled dimension
+(**E263**, or **E398** for an index variable of another dimension). A named index
+keeps its meaning when the `stratify` declarations are reordered. One reference
+uses one style: `S[child, sex = female]` is **E326**.
 
 **Arity.** Every index gives every dimension of the compartment, or none:
 
@@ -1369,13 +1369,11 @@ style: `S[child, sex = female]` is **E326**.
   intended reading (one of the two cells, or their sum) is written out:
   `sum(m in immunity, R[a, m])`.
 
-An index with more levels than the compartment has dimensions names no cell
-(**E100**).
+An index with more levels than the compartment has dimensions is **E299**.
 
 **Stoichiometry.** The source and destination of `-->` are single cells, so
-they take a full index. An index missing a dimension names a cell that does not
-exist and is refused with **E503** (`unknown compartment referenced:
-'R_child'`):
+they take a full index. A partial index is **E287** there too (`compartment 'R'
+has dimensions [age, immunity] but only 1 of 2 were indexed`):
 
 ```camdl
 # ERROR: R has [age, immunity] but only [age] specified in destination
@@ -1392,43 +1390,69 @@ transition is indexed instead (§9.2).
 
 ### 5.2 Index Variables
 
-Each declaration in `dimensions {}` introduces a distinct nominal type
-`level(D)`. An index variable is bound by a declaration's index list, by
-`consecutive(D)`, by `init`, or by `sum`, and carries the nominal type
-`level(D)` of the dimension named after `in`:
+An index variable stands for each level of a dimension in turn. It is bound by a
+declaration's index list, by `consecutive(D)` (§9.4) or by `sum`. Each dimension
+declared in `dimensions {}` is a type of its own, written `level(D)`, and the
+variable has the type of the dimension named after `in`:
 
 ```
-[i in age]                     # binds i : level(age)
-[(a, a_next) in consecutive(age)]  # binds a, a_next : level(age)
-sum(j in age, expr)            # binds j : level(age), sums expr over age
-sum(j in age, k in patch, e)   # binds several axes in one sum (§8.2)
+[a in age]                           # a : level(age)
+[(a, a_next) in consecutive(age)]    # a, a_next : level(age)
+sum(b in age, expr)                  # b : level(age); adds expr over age
+sum(b in age, k in patch, expr)      # several variables in one sum (§8.2)
 ```
 
-Every indexed reference — positional or named, across tables, parameters,
-compartments, `let` bindings, forcings, noise, transitions, initial conditions,
-guards, sums, schedules, events, interventions, observations, and quantities —
-is checked against the expected axis's nominal dimension before binder
-substitution or `where` guard pruning. Passing a binder of dimension `D` to an
-axis of another dimension `E` is refused with **E398**, even when `D` and `E`
-share level spellings and even when the member is unused or pruned by a `where`
-guard. An active binder takes precedence over a literal level name: a binder of
-the wrong dimension is never reinterpreted as a matching literal. Literal level
-names not bound in scope remain contextual and resolve in the expected
-dimension; a name that is not one of its levels is **E263**.
+A variable fills only the slots of its own dimension. The level names play no
+part in that rule. Below, `age` and `risk` have the same two level names, and
+`mu[a]` is refused with **E398** because `a` ranges over `age`. A table of
+levels (§6.1) states which risk level each age has:
 
-A variable that ranges over a dimension is written in an index slot or a `where`
-guard. Reading it as a number (`beta * a`) or as the name before the brackets
-(`a[low]`, on either side of an arrow or in an action) is **E431**, also when a
-level of the dimension is spelled like a parameter or a compartment. A variable
-that stands for each compartment in turn is bound by `c in compartments`.
+```camdl-doctest-preamble risk-of-age
+compartments { S, D }
+dimensions {
+  age  = [low, high]
+  risk = [low, high]
+}
+stratify(by = age)
+```
 
-Two axes of the same dimension share the same nominal type `level(D)`, so a
-swap between repeated axes (such as origin and destination patches) is not a
-nominal mismatch; use named indices (`C[src = a, dst = b]`) to distinguish
-their roles. Compartment binders (`c in compartments`) and Erlang stage binders
-(`st in stages(E)`) keep their distinct roles and cannot be passed to a
-population-dimension slot (**E398** for compartment binders, **E372** for stage
-binders).
+```camdl preamble=risk-of-age
+tables {
+  mu[risk]     : rate 'per_day = [0.1, 0.2]
+  risk_of[age] : level(risk)   = [low, high]
+}
+transitions {
+  # death[a in age] : S[a] --> D[a] @ mu[a] * S[a]     # ERROR (E398)
+  death[a in age] : S[a] --> D[a] @ mu[risk_of[a]] * S[a]
+}
+```
+
+**What is checked.** Every reference with indices is checked against the
+declaration it names, by position and by label: compartments, tables,
+parameters, `let`s, forcings, noise drivers, transitions, observation streams
+and quantities. The check covers references in `let`s that nothing reads and in
+table cells, and it is made before a `where` guard removes members, so a
+mistake in a member the guard would remove is reported.
+
+**Variables and levels of the same name.** A name bound by an index list or a
+`sum` is the variable, also where the slot's dimension has a level spelled the
+same way. Any other name in a slot is read as a level of the slot's dimension
+(**E263** when it is not one), so a variable that nothing binds is reported as an
+unknown level.
+
+**Refused.** A variable is written in an index slot or in a `where` guard
+(§9.3). Reading it as a number (`beta * a`), or as the name before the brackets
+(`a[low]`, in an expression, on a side of an arrow or in an action), is
+**E431**. An index that is itself a number or a numeric table cell
+(`w[1]`, `mu[w[a]]`) is **E431** too. A variable that stands for each compartment
+in turn is bound by `c in compartments` (§9.5); it does not fill a dimension's
+slot, and a dimension's variable does not fill the slot of a family indexed by
+compartments (both **E398**). A stage variable, bound by `st in stages(E)`
+(§9.4.1), does not fill a dimension's slot (**E372**).
+
+Two axes over one dimension, such as origin and destination patch, have the same
+type, so exchanging them is not detected. Named indices keep them apart:
+`C[src = a, dst = b]`.
 
 ### 5.3 Partial Stratification in Expressions
 
@@ -1442,7 +1466,7 @@ S[a] + sum(s in latent_stage, E[a, s])
                                # S in age=a + E in age=a (summed over latent_stage). Valid.
 S[a] + E[a, e1]                # S in age=a + E in age=a and stage=e1. Valid.
 S[a] + E[a]                    # ERROR (E287): E has [age, latent_stage] — `E[a]` is a partial index.
-S[a, e1]                       # ERROR (E100): S has no latent_stage dimension.
+S[a, e1]                       # ERROR (E299): S has no latent_stage dimension.
 ```
 
 `S[a]` is a full index, since `S` has only `[age]`; `E[a]` drops
@@ -1530,8 +1554,10 @@ lookups prevent accidental transposition of symmetric-dimension tables. A wrong
 index count is **E202**, and a level not in the axis's dimension is **E263**.
 
 **Inline scalar shape.** An inline one-value table lists one entry per cell in
-row-major order (the last axis varies fastest), nested one bracket layer per
-axis; a cell count or nesting mismatch is **E202**.
+row-major order (the last axis varies fastest), written with one bracket layer
+per axis. A wrong number of cells is **E202**. The brackets themselves are not
+checked, so a list with the right number of entries and other nesting is read in
+the order written.
 
 **Cell kinds and range checks.** Every numeric table states one of the seven
 parameter kinds (§4.1): `count`, `rate`, `probability`, `duration`, `instant`,
@@ -1550,40 +1576,66 @@ written before unit scaling. Compound parameter expressions in inline cells
 (§6.6) are not range-checked at evaluation time: only their constituent
 parameters are checked against their own kinds and bounds.
 
-**Compile-time level-valued tables (`level(DIM)`).** A table may alternatively
-declare cell kind `level(DIM)` (`level` is contextual and not globally reserved)
-to map one or more input axes to symbolic levels of a declared population
-dimension `DIM`:
+**Level tables (`level(D)`).** A table of kind `level(D)` maps each cell of its
+axes to a level of the dimension `D`: the district of a place, or the setting in
+which a cohort mixes. Its lookups are used as indices, so that a parameter or a
+noise driver with one value per district can be read at a place.
 
-```camdl
+```camdl-doctest-preamble level-table
+compartments { S, I }
+dimensions {
+  place    = [v1, v2, v3]
+  district = [d1, d2]
+  province = [north, south]
+}
+stratify(by = place)
+```
+
+<!-- camdl-doctest-data: data/provinces.csv
+district,province_of
+d1,north
+d2,south
+-->
+
+```camdl preamble=level-table
+parameters {
+  beta[district]  : rate
+  gamma[province] : rate
+}
 tables {
   district_of[place]    : level(district) = [d1, d1, d2]
-  province_of[district] : level(province) = read("places.csv")
+  province_of[district] : level(province) = read("data/provinces.csv")
+}
+let N = S + I
+transitions {
+  infection[v in place] : S[v] --> I[v]
+    @ beta[district_of[v]] * S[v]
+      * sum(w in place where district_of[w] == district_of[v], I[w]) / N
+  recovery[v in place] : I[v] --> S[v]
+    @ gamma[province_of[district_of[v]]] * I[v]
 }
 ```
 
-A `level(DIM)` table is a compile-time classification map and is never emitted
-into the runtime IR's numeric table store. It must have at least one input axis,
-cannot carry a physical unit or `[]` list cells, and accepts only an inline
-nested list of literal symbolic levels or `read(...)` (with optional
-`ignore = [...]`; `external(...)`, `default = ...`, computed cells, and
-parameter entries are refused with **E430**). An inline value whose nesting does
-not match the table's axes is **E202**. A file-backed `level(DIM)` table follows
-the rules of §§6.2 and 6.4 for a one-value table without `default`, with the
-same codes: a column fault is **E383**, a row of the wrong width **E206**, an
-unknown key **E207**, a repeated key **E208** and a key with no row **E211**. A
-value that is blank or names no level of `DIM` is **E430**.
+A lookup is evaluated when the model is compiled: the rate of `infection_v3`
+reads the parameter `beta_d2`, and the compiled model holds no table
+`district_of`. A lookup may be written in any slot of dimension `D`, nested in
+another lookup or not, by position or by label (`C[src = mixing[a], dst = g]`),
+and in a `where` guard (§9.3). In a slot of another dimension it is **E398**.
+`level` is not a keyword, and a parameter may have that name.
 
-A `level(DIM)` lookup may appear in any compatible index slot (nested
-arbitrarily, e.g. `mu[death_band[a]]`, `province_of[district_of[v]]`,
-`env[mixing[a]]`, `campaigns[group_of[a]]`, or named axes
-`C[src = mixing[a], dst = g]`) and in static `where` equality guards (§8.2.1,
-§9.3). Its nominal output dimension is checked against the target axis
-(**E398**). Symbolic levels are never coerced to numbers: using a `level(DIM)`
-table or lookup in a numeric expression, initial value, forcing `table =`,
-noise `fractions =`, a numeric table's cell, or directly as a schedule
-(`at mixing`, `at [mixing[a]]`) is refused with **E431**, while indexing a numeric or schedule table via a
-`level(DIM)` lookup remains valid.
+The cells are an inline nested list of level names, or `read(...)` of a file in
+the format of §6.2 whose value column holds level names. A level table is
+**E430** when it has no axes, a unit or `[]`; when `D` is not declared; when it is
+given by `external(...)` or `read(..., default = …)`; and when a cell is blank,
+not a level of `D`, or an expression. An inline list of the wrong length is
+**E202**. The columns, rows and keys of the file are checked as for a numeric
+table with one value per cell, with the codes of §6.2.
+
+A level has no numeric value. A level table, or a lookup in one, where a number
+or a time is expected is **E431**: in a rate, an `init` value, a numeric table's
+cell, a forcing's `table =`, a noise driver's `fractions =`, or a schedule
+(`at mixing`, `at [mixing[a]]`). As the index of a table of times it is accepted
+(`at campaigns[group_of[a]]`).
 
 **Units.** A unit literal follows the kind (and precedes `[]` on a list table).
 It states the scale of every value in the table, inline or read from a file,
@@ -1739,10 +1791,8 @@ correspond by position.
 ### 6.3 Data-Derived Dimension Levels: `dimensions { dim = read(...) }`
 
 `dim = read(file, column = "col")` in `dimensions {}` takes a dimension's levels
-from a column of a data file. Without `order_by`, the dimension is **unordered**:
-ordinary binders and keyed lookups enumerate the distinct values in first-occurrence
-order, while order-dependent constructs (`consecutive(dim)` in §9.4 and
-`advance(dim)` in §13.5) are refused with **E399**.
+from a column of a data file: its distinct values, in the order in which they
+first occur.
 
 ```camdl
 dimensions {
@@ -1761,28 +1811,49 @@ byte-order mark, a header without blank or repeated names (**E383**), and rows
 as wide as the header (**E206**). A named column the file does not have is
 **E218**. A row with a blank cell in the level column is **E428**.
 
-To give a file-read dimension an explicit adjacency order, supply a finite
-numeric key column with `order_by = "key_col"`:
+**Ordering the levels.** The rows of a file are often in no meaningful order, so a
+dimension read this way is not ordered, and `consecutive(dim)` (§9.4) and
+`advance(dim)` (§13.5) refuse it with **E399**. `order_by` names a numeric column
+of the same file, and the levels are then ordered by ascending key:
 
-```camdl
+```camdl-doctest-preamble ages-from-file
+compartments { S, I }
+stratify(by = age_group)
+```
+
+<!-- camdl-doctest-data: data/age_groups.tsv
+age_group	youngest	years
+a15p	15	50
+a00_04	0	5
+a05_14	5	10
+-->
+
+```camdl preamble=ages-from-file
 dimensions {
-  cohort = read("data/cohorts.tsv", column = "cohort", order_by = "ordinal")
+  age_group = read("data/age_groups.tsv", column = "age_group", order_by = "youngest")
+}
+tables {
+  years[age_group] : duration 'years = read("data/age_groups.tsv")
+}
+transitions {
+  age_S[(a, older) in consecutive(age_group)] : S[a] --> S[older] @ S[a] / years[a]
 }
 ```
 
-Fractional and negative finite numbers are accepted as keys, and gaps between
-keys are allowed. Levels are ordered by ascending key value. The compiler
-refuses (**E428**, naming the file, column, and affected levels):
+```
+# data/age_groups.tsv
+age_group  youngest  years
+a15p       15        50
+a00_04     0         5
+a05_14     5         10
+```
 
-- a missing `order_by` column, or a row with a missing, blank, non-numeric, or
-  non-finite (`NaN`, `Inf`) key;
-- two distinct levels with the same key (ties are never broken by level name);
-- repeated rows for one level that disagree on its key (consistent duplicate
-  rows still collapse with **W311**);
-- `order_by` on an inline dimension list.
-
-The `order_by` key orders only the dimension itself; it never reorders list
-schedules or the rows of other tables.
+The levels are `a00_04`, `a05_14`, `a15p`. Keys may be fractional or negative,
+and need not be evenly spaced. Rows that repeat a level with the same key count
+as one, with **W311**. The dimension is refused with **E428** when the file has no
+column of that name, when a key is blank or not a finite number, when two levels
+have the same key, and when two rows give one level different keys. `order_by`
+orders the dimension; the rows of a list table (§6.1) stay in file order.
 
 Every table indexed by a file-read dimension is checked against its levels
 (§6.2). A dimension is declared once, inline or by `read(...)` (**E212**). A
@@ -1875,7 +1946,7 @@ The model's identity covers the declaration (`external("contact")`, its axes,
 kind and cardinality), and the bound file's bytes are an input of each run: the
 same model run under two files is one model and two runs (§19.1). An external
 table has no values when the model is compiled, so it cannot appear in a
-`where` predicate (**E284**, §8.2.1).
+`where` guard (**E284**, §9.3).
 
 ### 6.6 Parameterized Table Entries
 
@@ -1907,8 +1978,8 @@ tables {
 
 `beta_mf` and `beta_fm` are parameters. The entries are evaluated when
 parameter values are supplied, so the table's entries can be estimated like any
-other parameter. A table with a parameter entry is not a compile-time constant
-and cannot appear in a `where` predicate (**E284**, §8.2.1). Unlike constant
+other parameter. A cell that holds a parameter has no value when the model is
+compiled, and a `where` guard that reads it is **E284** (§9.3). Unlike constant
 cells (§6.1), a cell written as a compound parameter expression is not
 range-checked against the table's kind at evaluation time; only its constituent
 parameters are checked against their own kinds and bounds. A table with a
@@ -2677,34 +2748,13 @@ term only for the levels that pass. For a sparse spatial coupling the
 force-of-infection sum therefore has about P·k terms, k neighbours for each of
 P patches, in place of P².
 
-A predicate may reference:
-
-- **level expressions** (index variables, literal levels, and nested `level(D)`
-  table lookups with positional or named axes) of the same nominal dimension,
-  compared with `==` or `!=`: `q != p`, `q == kano`, `mixing[a] == g`,
-  `mixing[a] != mixing[b]`, `province_of[district_of[v]] == north`. At least one
-  side must establish a dimension via a binder or `level(D)` lookup (ambiguous
-  bare-literal comparisons, ordering operators `<`/`<=`/`>`/`>=` on symbolic
-  levels, and comparing a symbolic level with a number are **E431**; mismatched
-  dimensions are **E398**);
-- **cells of a compile-time-constant numeric table** (inline literal or
-  `read(...)`, positional or named axes, including nested `level(D)` index
-  arguments), compared with a numeric literal by `<`, `<=`, `>`, `>=`, `==` or
-  `!=`: `dist[p,q] < 50`, `distance[src = p, dst = q] < 50`, `mask[p,q] != 0`.
-  The comparison is numeric and not dimension-checked. A cell compared with
-  another cell or with an indexed parameter is **E284**, and with a level is
-  **E431**.
-
-Every comparison is checked before the predicate is evaluated, including one
-that `and` or `or` would not need.
-
-A parameter, compartment state, or a table that is external or has a
-parameter entry is **E284**: each is known only when the model runs, and a
-predicate over it would change which terms exist. A threshold to be fitted
-(`where dist[p,q] < sparse_thresh`) is therefore refused. The support is fixed
-with a literal radius or a constant 0/1 mask table, and a fitted weight goes in
-the body of the sum. A predicate that passes no level for some instantiation
-draws **W202**.
+The predicate is a guard, with the forms and refusals of §9.3: it compares
+levels (`q != p`, `district_of[q] == district_of[p]`), or a cell of a constant
+numeric table with a number (`dist[p,q] < 50`, `mask[p,q] != 0`). A threshold to
+be fitted (`where dist[p,q] < sparse_thresh`) is refused, because the terms of
+the sum would change with the parameter. The support is fixed with a literal
+radius or a constant 0/1 table, and a fitted weight goes in the body of the
+sum. A predicate that passes no level for some instantiation draws **W202**.
 
 The predicate fixes the support and the body holds the kernel, which may carry
 parameters to be estimated:
@@ -3122,35 +3172,54 @@ relop      := '<' | '<=' | '>' | '>=' | '==' | '!='
 
 `and` binds more tightly than `or`. A guard is evaluated when the model is
 compiled, once per index combination, and only the combinations for which it
-holds are emitted; the IR has no guards. The same typed static guard checker
-applies across transitions, events, interventions, reactive interventions,
-restricted `sum(...)`, and observation flow projections (§8.2.1):
+holds are emitted; the IR has no guards. The same grammar and rules apply
+wherever `where` is written: on a transition, an event, an intervention or a
+reactive intervention, on a `sum` (§8.2.1), and in an observation's sum of
+flows (§12.1).
 
-- **Level class:** `==` and `!=` between level expressions of the same nominal
-  dimension, with a binder or `level(D)` lookup establishing context.
-- **Numeric class:** a constant numeric table cell on the left (supporting
-  positional or named axes and nested `level(D)` indices) and a numeric literal
-  on the right, with any `relop`.
+A comparison has one of two forms:
 
-**Refused.** A guard that compares a numeric table cell with a parameter is
-**E284**, since the set of emitted transitions cannot depend on a fitted value,
-and so is one that compares a cell with another cell. Both operands of `and` and
-`or` are checked, whatever the other operand decides. Ordering operators (`<`, `<=`, `>`, `>=`) on symbolic levels, comparing a
-symbolic level with a number, indexing a non-table in a guard, or an ambiguous
-bare-literal comparison with no dimension context are **E431**; cross-dimension
-mismatches are **E398**. A guard that names a compartment, such as `where c != S`
-on a `c in compartments` binder, is **E217**. `not` is a syntax error (E001). A guard that
-removes every combination is warning **W200**.
+| Left side | Operators | Right side | Examples |
+| --- | --- | --- | --- |
+| a level | `==`, `!=` | a level of the same dimension | `p != q`, `a == adult`, `mixing[a] == mixing[b]` |
+| a cell of a constant numeric table | all six | a number | `dist[p, q] < 50`, `dist[src = p, dst = q] < 50`, `mask[p, q] != 0` |
+
+A level is written as an index variable, as a lookup in a `level(D)` table
+(§6.1), or by its name. At least one side is a variable or a lookup, which says
+which dimension is meant. Two `c in compartments` variables (§9.5) are compared
+in the same way. A constant numeric table has its values in the model or in a
+file it names with `read(...)`. A cell is compared by its value in the
+model's `time_unit`, so under `time_unit = 'days` a `duration 'years` cell of 1
+is compared as 365.2425.
+
+**Refused.** Every comparison is checked before the guard is evaluated,
+including one whose value `and` or `or` would not need.
+
+| Comparison | Code |
+| --- | --- |
+| a level with a level of another dimension, or with a `c in compartments` variable | **E398** |
+| a level with `<`, `<=`, `>` or `>=` | **E431** |
+| a level with a number, or with a numeric table cell | **E431** |
+| two level names (`low == low`), which leave the dimension open | **E431** |
+| an indexed parameter, compartment or `let` (`k[a] < 1`) | **E431** |
+| a table cell with another cell, a parameter or a `let` (`w[a] < beta`) | **E284** |
+| a cell of an `external(...)` table, or one that holds a parameter (§6.6) | **E284** |
+| a name that is neither a variable nor a level, such as a parameter or a compartment (`c != S`) | **E217** |
+| a cell of a list table | **E385** |
+| `not`, a number on the left, or a number with a unit literal | **E001** |
+
+The indices of a lookup or a cell are checked like those of any reference
+(§5.1, §5.2). A value that is estimated belongs in the rate, because the set of
+transitions is fixed when the model is compiled. A guard that removes every
+combination is warning **W200**.
 
 ### 9.4 Consecutive Pair Iterator
 
 The binder `(a, a_next) in consecutive(dim)` binds each pair of adjacent levels
-of `dim` in its explicit level order. `dim` must be an **ordered** dimension —
-declared inline, by a symbolic range (§5), or by `read(..., order_by = "...")`
-(§6.3). Using `consecutive(dim)` on a file-read dimension without `order_by` is
-refused with **E399**. A dimension with one level has no adjacent pair, so the
-family has no members and the model compiles without them; the same source
-therefore serves one age class or many:
+of `dim`, in the dimension's order (§5). A dimension read from a file without
+`order_by` has no order and is **E399** (§6.3). A dimension with one level has no
+adjacent pair, so the family has no members and the model compiles; one source
+serves a model with a single age class and one with many.
 
 ```camdl-doctest-preamble consecutive-aging
 compartments { S, I, R }
@@ -3668,8 +3737,7 @@ Each member is indexed exactly as written, so `c[a, p]` names a cell only of a
 compartment stratified by exactly those dimensions. A compartment with a
 further dimension (`R` stratified by `[age, patch, immunity]` beside `S` by
 `[age, patch]`) is not expanded over it: `c[a,p]` for `R` is a partial index,
-refused in the rate as **E287** and at an endpoint as **E503**, an unknown
-compartment (there is no `R_child_north`). A family over compartments of
+refused as **E287** in the rate and at an endpoint. A family over compartments of
 different strata is written as one family per shape of stratification. A
 staged compartment is a member like any other, and its member is a competing
 exit (§9.4.1).
@@ -3741,7 +3809,7 @@ relop  := '==' | '!=' | '<' | '>' | '<=' | '>='
 `sum` is a keyword, not a function a model can define. A `sum` with several
 binders nests them, first outermost: `sum(a in age, p in patch, N[a, p])`. A
 `sum` whose binders are not all before its body is **E114**. The comparison
-operators inside a `where` guard follow §9.3 and §8.2.1.
+operators inside a `where` guard follow §9.3.
 
 **Built-in functions.** These names are function calls that compile to IR
 expression nodes:
@@ -3781,8 +3849,7 @@ an IR conditional node: `@ if I > 0 then beta * S * I / N else 0.0` compiles to
 `Cond(Pop("I"), <rate>, Const(0.0))`. Index variables are not values in an
 expression, so a choice between index levels is written with a `where` guard
 (§9.3) or a restricted sum (§8.2.1). `if i == j then … else …` inside a binder
-over `i` and `j` substitutes each level for its variable and is refused with
-**E100**, naming the level as an undeclared name.
+over `i` and `j` reads the variables as numbers and is refused with **E431**.
 
 **Rate wrappers.** Two wrappers change how a transition's events are drawn.
 Each wraps the whole rate after `@` and is not a function elsewhere; inside
@@ -5062,16 +5129,16 @@ lower to the IR), §26 (the error table).
 
 ### 13.1 Actions
 
-There are four action forms. `transfer`, `add`, and (in `events {}` only)
-`advance` are written as calls; a `set` is written inside the block form as
-`COMP = EXPR`, and there is no `set(...)` call.
+There are four actions. `transfer`, `add` and `advance` are written as calls;
+a `set` is written inside the block form as `COMP = EXPR`, and there is no
+`set(...)` call. `advance` is accepted in `events {}` only (§13.5).
 
 ```camdl
 # transfer, add, and advance — function-call action forms
 NAME : transfer(fraction = EXPR, from = COMP, to = COMP) at [...]   # move fraction
 NAME : transfer(count = EXPR, from = COMP, to = COMP) at [...]       # move count
 NAME : add(COMP, EXPR) at [...]                                       # add a count
-NAME : advance(DIM) at [...]                                          # events {} only (§13.5)
+NAME : advance(DIM) at [...]                                          # move every level up one (§13.5)
 
 # set — block form, one or more `COMP = EXPR` assignments plus a schedule
 NAME : { COMP = EXPR  at = [...] }                                    # override value
@@ -5158,7 +5225,7 @@ NAME : ACTION {
 }
 ```
 
-A `transfer` or `add` takes either form. A `set` takes only a list, written
+A `transfer`, `add` or `advance` takes either form. A `set` takes only a list, written
 inside its block as `at = LIST`. `every … at_day …` is a third form, for `add`
 only (§13.7).
 
@@ -5401,19 +5468,11 @@ events {
 }
 ```
 
-#### Scheduled Cohort Advancement: `advance(DIM)`
+#### Cohort advancement: `advance(D)`
 
-`advance(DIM)` is a compiler-provided action available in `events {}` only
-(refused in `interventions {}` and `reactive_interventions {}` with **E429**;
-`advance` is contextual and not globally reserved). It takes one declared,
-explicitly ordered population dimension `DIM` (§5, §6.3; an unordered
-file-read dimension is **E399**) with at least two levels (**E429**), written as
-a bare name: `advance(age, risk)` and `advance(by = age)` are **E429**. The
-declaration must be unindexed, have no `where` guard, and use an ordinary
-`transfer` schedule (`at [...]`, `at <list_table>`, `at date_range(...)`, or
-`{ every = ... }`; `every ... at_day ...` is **E429**). These rules are checked
-once per declaration, before a guard is evaluated, so a false guard does not
-hide a violation.
+`advance(D)` moves every person one level up an ordered dimension at each
+scheduled time, as when each school cohort moves up a year at the start of term.
+People already in the last level stay there.
 
 ```camdl
 events {
@@ -5421,37 +5480,72 @@ events {
 }
 ```
 
-At compile time, `advance(DIM)` lowers to one simultaneous
+`D` is written as a bare name. The schedule is one of the forms of §13.2:
+`at [...]`, `at` with a list table or `date_range(...)`, or `{ every = … }`.
+`advance` is not a keyword, and a parameter may have that name.
+
+```camdl-doctest-preamble advance-demo
+dimensions {
+  cohort = [k00..k03]
+  sex    = [female, male]
+}
+stratify(by = cohort, only = [S, E, I])
+stratify(by = sex, only = [S])
+```
+
+```camdl preamble=advance-demo
+compartments { S, E, I, Left }
+parameters {
+  beta  : rate
+  sigma : rate
+}
+let N = S + E + I
+transitions {
+  infection[k in cohort, s in sex] : S[k, s] --> E[k] @ beta * S[k, s] * I / N
+  onset[k in cohort]               : E[k] --> I[k] via erlang(stages = 2, rate = sigma)
+}
+events {
+  promote : advance(cohort) { every = 365 'days  from = 250 'days  to = 1400 'days }
+  leave[s in sex] : transfer(fraction = 1, from = S[k03, s], to = Left)
+    { every = 365 'days  from = 250 'days  to = 1400 'days }
+}
+```
+
+**Meaning.** The event stands for one
 `transfer(fraction = 1, from = F[..., a, ...], to = F[..., a_next, ...])` for
-every stored integer compartment family `F` carrying `DIM`, every combination
-of `F`'s other population dimensions, and every adjacent pair `(a, a_next)` in
-`DIM`'s level order, sharing the event's schedule. For an isolated vector
-$(x_0, x_1, \dots, x_{n-1})$ ($n \ge 2$), one firing yields
-$(0, x_0, \dots, x_{n-2} + x_{n-1})$: the first slot clears and the terminal
-slot retains its occupants (explicit terminal exit transfers may drain the
-terminal slot on the same date).
+each compartment `F` that has the dimension `D`, each pair `(a, a_next)` of
+adjacent levels, and each combination of `F`'s other dimensions. They all read
+the state from before the move, so nobody moves twice: with $x_0, …, x_{n-1}$
+people in the $n$ levels, one firing leaves
+$0, x_0, …, x_{n-3}, x_{n-2} + x_{n-1}$. In the model above, `S` moves within
+each sex, `E` moves with each person's dwell stage kept, and `leave` empties the
+last cohort at the instant the next one enters it.
 
-Eligibility and timing rules:
+**Which compartments move.** Every integer compartment that has the dimension
+moves, including one added to the model later. A derived compartment (§3.1) holds
+nobody of its own and is recomputed. `camdlc inspect` lists for each `advance`
+the compartments it moves (`enrolled`), the derived compartments computed from
+them, the compartments without the dimension, and the number of transfers.
 
-- **Stored integer families carrying `DIM`** are enrolled automatically,
-  preserving all other population axes and same-family Erlang stages (`via
-  erlang`, lowered as `GroupedTransfer`). Adding a new integer family carrying
-  `DIM` automatically enrolls it; `camdlc inspect` reports the enrolled
-  families, the derived compartments computed from them, the unaffected
-  families, and the generated transfer count.
-- **Derived compartments** hold no independent state and are excluded.
-- **Real compartments carrying `DIM`** are refused (**E429**), as are models with
-  no eligible integer family carrying `DIM` (**E429**). A `hyper_erlang`
-  compartment never carries `DIM`, because that dwell is refused on a stratified
-  compartment (**E248**, §9.4.1).
-- **Simultaneous semantics (§13.10).** All generated transfers read the same
-  snapshot after inflows (`add`) and (on discrete steps) after transitions.
-  `advance(DIM)` drains 100% of every nonterminal source cell, so another
-  positive event drain from one of those cells at the same instant overdraws
-  it, and the run stops with an error when it reaches that instant (§13.10).
-  The compiler does not check for such conflicts. Optional destination policies
-  (such as school-entry vaccination) belong in `interventions {}`, which run
-  after `events {}`.
+**Other events at the same instant.** The transfers take part in the order and
+the overdraw rules of §13.10. Two consequences follow. An `add` into a level at
+the same instant comes first, so its people are moved with the rest: newborns
+added to `k00` on the day of `promote` are in `k01` that evening, and are given a
+date after it to stay. A `transfer` of a positive share out of any level but the
+last at the same instant asks for more than the level holds, and the run stops
+with an error at that instant, as it does for a `set` on any of the levels; the
+compiler does not check for either. A choice made at promotion,
+such as vaccination at school entry, is an intervention, since interventions
+apply after events.
+
+**Refused.** `advance(D)` is **E429** in `interventions {}` or
+`reactive_interventions {}`; with anything but one dimension name
+(`advance(age, risk)`, `advance(by = age)`); with an index list, a `where` guard
+or an `at_day` schedule; when `D` is not declared or has one level; and when `D`
+stratifies a real compartment, or no integer one. A dimension without an order
+is **E399** (§6.3). The declaration is checked whatever its guard decides.
+Movement that depends on the level or on a condition is written as indexed
+`transfer` events.
 
 ### 13.6 The `add` Action
 
@@ -8362,7 +8456,7 @@ information.
 | Code | Kind    | Description                                                                                |
 | ---- | ------- | ----------------------------------------------------------------------------------------- |
 | E001 | Error   | Parse / lexer syntax error (including using a keyword as a name)                           |
-| E100 | Error   | Reserved name used as a declaration; unknown index value; undeclared name/function         |
+| E100 | Error   | Reserved name used as a declaration; undeclared name/function                              |
 | E101 | Error   | `origin` is not `date("YYYY-MM-DD")`                                                       |
 | E104 | Error   | Unknown likelihood family in an observation                                                |
 | E118 | Error   | The removed `likelihood = <value>` form, with a value that is not a distribution call      |
@@ -8375,11 +8469,20 @@ information.
 | E129 | Error   | Fixed-size table cell cardinality (`real[6]`) is reserved and not yet supported (§6.1) |
 | E140 | Error   | A singleton declaration (`time_unit`, `description`, `origin`, `simulate`, `output`, `balance`) written twice |
 | E200 | Error   | A `read()` data file is not found, or `read()` has no positional path argument             |
-| E202 | Error   | Table arity / shape mismatch (e.g. `table '%s' expects %d indices`)                        |
+| E202 | Error   | A table read with the wrong number of indices, or an inline table with the wrong number of cells (§6.1) |
+| E206 | Error   | A row of a data file has more or fewer columns than the header (§6.2)                      |
+| E207 | Error   | A key in a table's file is not a level of its axis (§6.2)                                  |
+| E208 | Error   | Two rows of a file give one cell of a table with one value per cell (§6.2)                 |
+| E211 | Error   | A table's file has no row for one or more cells, and the table no `default` (§6.2)         |
+| E217 | Error   | A `where` guard names something that is neither an index variable nor a level (§9.3); a table with a parameter entry has a unit that needs conversion (§6.6) |
 | E228 | Error   | `time_unit` is not a duration unit (`'per_day` / `'count` / `'ratio`) — see §2               |
 | E265 | Error   | Intervention `set`/`add` targets a name that is not one expanded compartment               |
+| E263 | Error   | An index is not a level of its slot's dimension, or a dimension is not declared (§5.1, §6.1) |
 | E272 | Error   | Removed observation cadence form — use `emit_schedule = …` (§12.4)                         |
 | E278 | Error   | Duplicate declaration (a name declared more than once / in multiple namespaces)            |
+| E284 | Error   | A `where` guard compares a table cell with something other than a number, or reads a cell that is not known when the model is compiled (§9.3) |
+| E287 | Error   | A partial index: a stratified compartment indexed on some of its dimensions (§5.1)         |
+| E299 | Error   | A compartment, parameter, `let`, forcing or noise driver with the wrong number of indices (§5.1, §8.1) |
 | E300 | Error   | Transition rate has the wrong dimension                                                    |
 | E302 | Error   | Addition/subtraction of mismatched dimensions                                             |
 | E304 | Error   | A likelihood argument has the wrong dimension, or a square root has odd exponents          |
@@ -8394,6 +8497,9 @@ information.
 | E318 | Error   | A typed `let`'s body does not have its declared kind or `dim` clause (§8.4)                 |
 | E319 | Error   | A dimension exponent too large to represent (a power of a power of a power …)              |
 | I316 | Info    | A log-normal `mu` or `sigma` is directly a dimensioned parameter (§2.2.3)                  |
+| E326 | Error   | One reference mixes positional and named indices (§5.1)                                    |
+| E332 | Error   | A named index whose label is not an axis of the object (§5.1)                              |
+| E333 | Error   | A named index gives one label twice (§5.1)                                                 |
 | E347 | Error   | Observation stream declares its temporal columns twice or by half — `: time` plus window columns, half a pair, or `covers` with window columns (§12.1.1) |
 | E348 | Error   | `covers` or window columns on a stream whose `projected` reads state at an instant (§12.1.1) |
 | E350 | Error   | Incidence stream states no period — add `covers = …` or `window_start`/`window_stop` columns (§12.1.1) |
@@ -8410,7 +8516,7 @@ information.
 | E380 | Error   | Table kind/unit mismatch: `rate` requires a per-time unit, `duration` requires a duration unit, `count`/`probability`/`instant` take no unit (§6.1) |
 | E381 | Error   | Table axis label error: repeated dimension without distinct labels, duplicate axis label, axis label colliding with the table name, or explicit label shadowing another declared dimension (§6.1) |
 | E382 | Error   | A constant table cell or `default` value is non-finite (before or after unit conversion) or outside its declared kind's range (§6.1) |
-| E383 | Error   | Data file header or `ignore = [...]` error: blank or duplicate header (any `read(...)` or forcing file), missing expected axis or value column, unread dimension-named column without `ignore`, or invalid/stale `ignore` entry (§6.2) |
+| E383 | Error   | The header of a data file has a blank or repeated name, or lacks a column the table reads; a column named after a declared dimension is neither read nor in `ignore`; or an `ignore` entry is invalid (§6.2) |
 | E384 | Error   | Invalid `default = ...` argument on a `read(...)` or `external(...)` table for its cell cardinality or kind (§6.2) |
 | E385 | Error   | List table (`kind[]`) used where a scalar or dimension is expected, or a non-`instant[]` list passed to an `at` schedule (§6.1, §13.2) |
 | E386 | Error   | Unknown process constructor in a `noise {}` declaration — only `gamma_white_noise(intensity = ...)` is supported (§9.8.1) |
@@ -8424,8 +8530,8 @@ information.
 | E394 | Error   | Disallowed dependency (`t`, `dt`, forcing, or compartment state) or non-scalar `intensity` on a correlated `noise {}` process (§9.8.1) |
 | E395 | Error   | Non-uniform shock column in a correlated `noise {}` allocation table: two non-zero entries in the same trailing component column are not identical (§9.8.1) |
 | E396 | Error   | Constant allocation or intensity constraint violation on a correlated `noise {}` process: cell outside `[0, 1]`, row sum outside `1 ± 1e-9`, or negative/non-finite constant intensity (§9.8.1) |
-| E398 | Error   | Nominal dimension mismatch: an index binder or `level(D)` lookup of one dimension is used in a slot, `init` binder, or `where` guard expecting another dimension, even when the two dimensions share level names (§5.1–§5.2) |
-| E399 | Error   | Ordered dimension required: `consecutive(dim)` or `advance(dim)` is applied to an unordered dimension (such as `read(...)` without `order_by`) (§6.3, §9.4, §13.5) |
+| E398 | Error   | An index variable, a `level(D)` lookup or a compared level is of another dimension than its slot or the other side, also when the two dimensions share level names (§5.2, §9.3) |
+| E399 | Error   | `consecutive(D)` or `advance(D)` over a dimension without an order, read from a file without `order_by` (§6.3) |
 | E524 | Error   | IR backstop: duplicate output driver name across `noise_processes` after expansion (§9.8.1) |
 | E525 | Error   | IR backstop: `shared_overdispersed` draw method names an unknown driver absent from `noise_processes` (§9.8.1) |
 | E526 | Error   | IR backstop: malformed `joint_gamma` process in `noise_processes` (axis/output mismatch, invalid consumer indices, disallowed dependency, or external/source table mismatch) (§9.8.1) |
@@ -8435,10 +8541,10 @@ information.
 | E425 | Error   | A forcing's `lag` that the compiler cannot establish is zero or more: it reads a parameter whose declared range admits a negative value or an `instant` parameter, or is an expression such as a difference (§7, "Lagged forcing") |
 | E426 | Error   | A derived compartment used in a prohibited state-mutating or unsupported position: transition source, `via` dwell source, `transfer` `from`, `init` LHS, `ode` LHS, `balance` target, `set`/`add` target, or explicit `stratify(..., only = [...])` (§3.1) |
 | E427 | Error   | A transition or `transfer(..., to = R)` names a derived compartment `R` as a destination, but `R`'s defining expression is not statically affine in simulated state or its algebraic change under the event's simulated stoichiometry disagrees with the declared multiplicity (§3.1) |
-| E428 | Error   | Invalid symbolic range (`[a0..a9]`) or `order_by` file ordering on a dimension declaration: mismatched prefix/padding, descending endpoints, duplicate level, a blank level in a `read(...)` column, missing/non-finite/inconsistent/tied `order_by` key, or `order_by` on an inline list (§5, §6.3) |
-| E429 | Error   | Invalid `advance(dim)` action: arguments other than one dimension name, used outside `events {}`, indexed, guarded, `at_day` schedule, undeclared dimension, dimension with fewer than two levels, no eligible integer compartment family, or real compartment carrying `dim` (§13.5) |
-| E430 | Error   | Invalid compile-time `level(dim)` table declaration: zero axes, physical unit, list cells, undeclared output dimension, `external(...)`, `default = ...`, or a cell that is blank, not a literal level or no level of the output dimension (§6.1). Faults shared with numeric tables have the codes of §6.2 |
-| E431 | Error   | Symbolic `level(dim)` consumer boundary violation: symbolic level used as a numeric value, `init` RHS, `forcing` table, `noise` allocation `fractions`, schedule instant, ordering comparison (`<`, `<=`, `>`, `>=`), comparison with a number, untyped bare-literal guard, or non-level table used inside an index slot (§6.1, §8.2.1, §9.3) |
+| E428 | Error   | Invalid levels of a dimension: a symbolic range that cannot be expanded, a repeated or blank level, no levels, a source other than an inline list or `read(...)`, `order_by` on an inline list, or an `order_by` key that is missing, not a finite number, tied or contradictory (§5, §6.3) |
+| E429 | Error   | Invalid `advance(D)`: outside `events {}`, not one dimension name, with an index list, guard or `at_day` schedule, or over a dimension that is undeclared, has one level, or stratifies a real compartment or no integer one (§13.5) |
+| E430 | Error   | Invalid `level(D)` table: no axes, a unit, list cells, an undeclared `D`, `external(...)`, `default`, or a cell that is not a level of `D` (§6.1) |
+| E431 | Error   | A level where a number or a time is expected, a number where a level is expected, or a `where` comparison that levels do not have (§5.2, §6.1, §9.3) |
 | W103 | Warning | Let binding name shadows a stratum value in some dimension                                |
 
 `camdlc FILE.camdl --json-errors` writes the diagnostics to standard error as a
@@ -8452,52 +8558,45 @@ camdlc model.camdl --json-errors 2>errors.json
 
 ### 26.1 Dimension Errors
 
-An index on a compartment, table, parameter, `let`, or `noise` family names a
-level, a binder, or a nested `level(D)` table lookup, one per dimension. An
-index variable that no binder binds is read as a contextual level literal of the
-slot's dimension; if it is not a level of that dimension, it is **E100** (or
-**E263** for an unknown literal level on a table). A binder or `level(D)` lookup
-of a different dimension in any indexed slot, `init` binder, or `where` guard is
-refused with **E398** before substitution or guard pruning, even when the two
-dimensions share level names (§5.1–§5.2).
+An index names a level of the dimension of its slot, by its name, by an index
+variable or by a lookup in a `level(D)` table (§5.1, §5.2). A variable of another
+dimension is **E398**, also when the two dimensions share level names.
 
 ```camdl
-# An index variable that is not bound (I : [age])
-recovery[a in age] : I[a, s] --> R[a]  @ gamma * I[a, s]
-# error[E100]: undeclared name 'I_child_s'
-
-# A binder of the wrong dimension (C_age[a: age, b: age], j bound to sex)
+# A variable of the wrong dimension (C_age[a: age, b: age], j bound to sex)
 infection[a in age] : S[a] --> E[a]
   @ beta * S[a] * sum(j in sex, C_age[a, j] * I[j] / N[j])
-# error[E263]: 'f' is not a level of dimension 'age'
-#   = hint: valid levels: child, adult
+# error[E398]: C_age[a, j] expects level(age) on axis b, but 'j' has type level(sex)
+#   = note: 'j' was bound by "j in sex".
 ```
 
 ### 26.2 Unbound Variables
 
-Every index variable in a rate is bound by the transition's index or by a
-`sum`. An unbound one is **E100**, as in §26.1.
+Every index variable in a rate is bound by the transition's index list or by a
+`sum`. A name that nothing binds is read as a level, and is **E263** when the
+dimension has no such level.
 
 ```camdl
 infection[a in age] : S[a] --> E[a]
   @ beta * S[a] * I[a, s] / N
 # with I : [age, sex] and s unbound:
-# error[E100]: undeclared name 'I_child_s'
+# error[E263]: 's' is not a level of dimension 'sex'
+#   = hint: valid levels: female, male
 ```
 
 ### 26.3 Partial Stratification Stoichiometry
 
 Every source and destination of a transition names a full cell of its
 compartment (§5.1). A destination that leaves out one of its compartment's
-dimensions names no cell and is **E503**.
+dimensions is **E287**.
 
 ```camdl
 dimensions { immunity = [natural, vaccine] }
 stratify(by = immunity, only = [R])
 
 recovery[a in age] : I[a] --> R[a]  @ gamma * I[a]
-# R : [age, immunity], so R[a] names no cell:
-# error[E503]: unknown compartment referenced: 'R_child'
+# error[E287]: compartment 'R' has dimensions [age, immunity] but only 1 of 2
+#   were indexed; a partial index has no defined cell
 # Write R[a, natural] or R[a, vaccine].
 ```
 
@@ -8514,16 +8613,16 @@ recovery[a in age, r in habitat] : I[a, r] --> R[a, r]  @ gamma * I[a, r]
 
 ### 26.5 Compartment Doesn't Have Dimension
 
-An index of a dimension that the compartment is not stratified by names no cell
-and is **E100**.
+An index of a dimension that the compartment is not stratified by gives it too
+many indices and is **E299**.
 
 ```camdl
 dimensions { immunity = [natural, vaccine] }
 stratify(by = immunity, only = [R])
 
 waning[a in age] : I[a, natural] --> S[a]  @ wane * I[a, natural]
-# I : [age], so I[a, natural] names no cell:
-# error[E100]: undeclared name 'I_child_natural'
+# I : [age], so I takes one index:
+# error[E299]: compartment 'I' expects 1 index but was given 2
 ```
 
 ### 26.6 Unit Errors
@@ -8649,7 +8748,9 @@ compartments { NAME : real }         continuous-valued state
 
 # Dimensions
 dimensions { DIM = [...] }           declare dimension levels (inline)
-dimensions { DIM = read(FILE, column = "COL") }  dimension levels from file
+dimensions { DIM = [k00..k44] }      a range of level names
+dimensions { DIM = read(FILE, column = "COL") }  dimension levels from file, unordered
+dimensions { DIM = read(FILE, column = "COL", order_by = "KEY") }  ordered by a numeric column
 stratify(by = DIM)                   apply dimension to all compartments
 stratify(by = DIM, only = [COMP, ...])  partial stratification
 
@@ -8663,13 +8764,19 @@ sum(var in dim where PRED, expr)     sum over the levels the guard keeps
 
 # Iteration
 [c in compartments]                  iterate over integer compartment names
-(a, a_next) in consecutive(dim)      iterate over adjacent pairs
+(a, a_next) in consecutive(dim)      iterate over adjacent pairs of an ordered dimension
 
 # Transitions
 NAME[indices] : SRC --> DST @ RATE   transfer with indexed stoichiometry
 NAME[indices] : --> DST @ RATE       inflow (birth, importation)
 NAME[indices] : SRC --> @ RATE       outflow (death)
 ... where PRED                       guard clause (compile-time filtering)
+
+# Events (§13.5); every action but advance is also an intervention
+NAME : transfer(...) at [...]        move people between compartments
+NAME : add(COMP, EXPR) at [...]      add people
+NAME : { COMP = EXPR  at = [...] }   set a compartment
+NAME : advance(DIM) at [...]         move everyone one level up an ordered dimension
 
 # Rate wrappers and shared environmental noise
 noise { NAME[g in dim] : gamma_white_noise(intensity = σ²) }  shared environmental noise driver (§9.8.1)
@@ -8680,6 +8787,7 @@ noise { NAME[g in dim] : gamma_white_noise(intensity = σ²) }  shared environme
 # Data
 NAME[axis, ...] : KIND ['UNIT] = [...]   typed, shape-checked, unit-annotated table
 NAME[axis, ...] : KIND ['UNIT][] = ...   list table (unindexed or per-level)
+NAME[axis, ...] : level(DIM) = ...       table of levels, used as an index
 let name[indices] = expr                 computed quantity (family of values)
 let name : TYPE = expr                   typed let (§8.4)
 
