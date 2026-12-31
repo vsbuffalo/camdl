@@ -16,12 +16,27 @@ ocaml/test/errors/e001_lex_error.camdl
 ocaml/test/errors/e001_parse_error.camdl
 "
 
+# `git ls-files` lists only paths below its working directory, so it runs from
+# the repository root.
+files=$(git -C "$root" ls-files '*.camdl') || exit 2
+
 status=0
-for f in $(git ls-files '*.camdl'); do
+parsed=0
+for f in $files; do
   case "$expected_invalid" in *"$f"*) continue ;; esac
-  if tree-sitter parse "../$f" 2>/dev/null | grep -q 'ERROR\|MISSING'; then
+  # `tree-sitter parse` exits non-zero on an error or missing node, and also
+  # when it cannot load the grammar.
+  if tree-sitter parse --quiet "../$f" >/dev/null 2>&1; then
+    parsed=$((parsed + 1))
+  else
     echo "does not parse: $f"
     status=1
   fi
 done
+
+if [ "$parsed" -eq 0 ]; then
+  echo "no file parsed: check that tree-sitter is on PATH and loads the grammar" >&2
+  exit 2
+fi
+echo "parsed $parsed files"
 exit $status
