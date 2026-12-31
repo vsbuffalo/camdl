@@ -1,0 +1,17 @@
+# invariant: a numeric table may be written inline over a dimension without an order
+# spec: §6.1
+# expect: (none)
+time_unit = 'days
+dimensions {
+  place    = read("data/places.tsv", column = "place")
+  district = [d1, d2]
+}
+compartments { S, I }
+stratify(by = place)
+parameters {
+  b[district] : rate in [0.01, 1.0]
+}
+tables { m[place] : level(district) = read("data/level_file.tsv")  w[place] : real = [1, 2] }
+transitions { inf[v in place] : S[v] --> I[v] @ b[m[v]] * w[v] * S[v] }
+init { S[v in place] = 100  I[v in place] = 1 }
+simulate { from = 0 'days  to = 5 'days }

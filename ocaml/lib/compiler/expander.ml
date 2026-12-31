@@ -10886,12 +10886,40 @@ let parse_inline_level_table ctx ~loc ~(td : table_decl) ~axes ~(out : Domain_re
       if List.mem None levels then None
       else Some (Array.of_list (List.filter_map Fun.id levels)))
 
+(** Whether every one of [axes] has an order, which gives the positions of an
+    inline [level(D)] table their meaning. Reports each axis that has none
+    (E430): the levels of a dimension read without [order_by] are in the order of
+    the file's rows, so sorting the file would classify them differently. *)
+let inline_level_axes_ordered ctx ~loc ~(td : table_decl) ~(out : Domain_registry.domain_info)
+    (axes : Domain_registry.axis list) : bool =
+  List.fold_left (fun ok (axis : Domain_registry.axis) ->
+    match Domain_registry.as_ordered ctx.domains axis.domain ~use:loc
+            ~use_construct:"an inline level table" with
+    | Ok _ -> ok
+    (* A dimension with no levels is refused where it is declared. *)
+    | Error _ when Domain_registry.level_count ctx.domains axis.domain = 0 -> ok
+    | Error unordered ->
+      let dim = (Domain_registry.find_by_id ctx.domains axis.domain).name in
+      Diagnostics.error ctx.diags ~code:"E430" ~loc
+        ~message:(Printf.sprintf
+          "level(%s) table '%s' is written inline over axis '%s', whose dimension%s has no \
+           order" out.name td.tname axis.label
+          (if axis.label = dim then "" else Printf.sprintf " '%s'" dim))
+        ?detail:unordered.detail
+        ~hint:(Printf.sprintf
+          "give '%s' an order, with `order_by = \"<column>\"` in its `read(...)` or an \
+           inline list of levels, or read '%s' from a file with a row for each level"
+          dim td.tname)
+        ();
+      false) true axes
+
 (** Resolves every [level(D)] table into [ctx.level_tables]. A declaration that
     is no level table is E430: one with a unit, list cells or no axes, an output
-    dimension that is undeclared or internal, [external()], [default = ...], or
-    a cell that is no level of [D]. The faults it can share with a numeric table
-    have the codes they have there: the file's shape, columns and keys, and the
-    shape of an inline value. No [level(D)] table reaches [Ir.model.tables]. *)
+    dimension that is undeclared or internal, [external()], [default = ...], an
+    inline value over an axis without an order, or a cell that is no level of
+    [D]. The faults it can share with a numeric table have the codes they have
+    there: the file's shape, columns and keys, and the shape of an inline value.
+    No [level(D)] table reaches [Ir.model.tables]. *)
 let resolve_level_tables ctx : unit =
   Hashtbl.reset ctx.level_tables;
   List.iter (fun (td : table_decl) ->
@@ -10972,7 +11000,9 @@ let resolve_level_tables ctx : unit =
               ();
             None
           | EList _ as nested ->
-            parse_inline_level_table ctx ~loc ~td ~axes ~out:out_info nested
+            if inline_level_axes_ordered ctx ~loc ~td ~out:out_info axes then
+              parse_inline_level_table ctx ~loc ~td ~axes ~out:out_info nested
+            else None
           | _ ->
             Diagnostics.error ctx.diags ~code:"E430" ~loc
               ~message:(Printf.sprintf

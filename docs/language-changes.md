@@ -195,9 +195,12 @@ From R, write the file with `row.names = FALSE`; from pandas, with
    symbolic level maps (`mixing[cohort] : level(contact) = [...]` or
    `= read("map.csv")`; `level` is contextual and not globally reserved). Maps
    require at least one input axis, accept no units, `[]` lists, `external()`,
-   `default =`, or computed cells (**E430**). A file needs exactly one row per
-   input tuple and is checked with the codes of a numeric table's file. They are
-   resolved at compile time and never emitted to `Ir.model.tables`.
+   `default =`, or computed cells (**E430**). An inline map assigns its cells by
+   position, so each of its input dimensions needs an order: inline levels, or
+   `read(..., order_by = "<column>")` (**E430**). A map in a file is keyed by
+   level and needs none. A file needs exactly one row per input tuple and is
+   checked with the codes of a numeric table's file. They are resolved at
+   compile time and never emitted to `Ir.model.tables`.
 2. **Nested typed index lookups and generalized `where` guards.** Index slots
    and `where` guards across transitions, events, interventions, reactive
    interventions, restricted sums, and observation flow projections now accept

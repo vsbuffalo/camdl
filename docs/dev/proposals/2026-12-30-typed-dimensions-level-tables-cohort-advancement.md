@@ -43,12 +43,12 @@ A bare §N is a section of this proposal. A section of
 
 ### 1.1 Scope and ownership
 
-| Document                                                          | Responsibility                                                                                                                                                                                                                            |
-| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| This proposal                                                     | The surface syntax and semantics of nominal indices, symbolic ranges, `order_by`, level-valued tables, static lookups and `advance(D)`; the shared domain layer of §8.1; the acceptance tests.                                            |
-| [Typed algebra, 3 December](2026-12-03-typed-algebra-compiler.md) | The long-term `Typed_model` architecture, its differential cutover, and the surface it still proposes (static subsets, kind annotations on `let`, scalar inputs). It consumes the domain layer and the surface defined here.              |
-| [Ordered dimensions, 17 July](2026-07-17-ordered-dimensions.md)   | Canonical enumeration of unordered file-read dimensions, the guard on inline tables indexed by them, and the run-identity consequences. Its requirement of explicit order for `consecutive(D)` is delivered here, by milestone B of §8.1. |
-| [Vital dynamics, 21 April](2026-04-21-vital-dynamics.md)          | Superseded by this proposal. Its goals of safe turnover and automatic coverage of new compartments are kept; births, mortality and replacement stay explicit (§7).                                                                        |
+| Document                                                          | Responsibility                                                                                                                                                                                                                                                                                |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| This proposal                                                     | The surface syntax and semantics of nominal indices, symbolic ranges, `order_by`, level-valued tables, static lookups and `advance(D)`; the shared domain layer of §8.1; the acceptance tests.                                                                                                |
+| [Typed algebra, 3 December](2026-12-03-typed-algebra-compiler.md) | The long-term `Typed_model` architecture, its differential cutover, and the surface it still proposes (static subsets, kind annotations on `let`, scalar inputs). It consumes the domain layer and the surface defined here.                                                                  |
+| [Ordered dimensions, 17 July](2026-07-17-ordered-dimensions.md)   | Canonical enumeration of unordered file-read dimensions, the guard on inline numeric tables indexed by them (§4.1 has the rule for inline level tables), and the run-identity consequences. Its requirement of explicit order for `consecutive(D)` is delivered here, by milestone B of §8.1. |
+| [Vital dynamics, 21 April](2026-04-21-vital-dynamics.md)          | Superseded by this proposal. Its goals of safe turnover and automatic coverage of new compartments are kept; births, mortality and replacement stay explicit (§7).                                                                                                                            |
 
 Each concept has one surface spelling. A cohort dimension is written
 `cohort = [k00..k44, adult]` in `dimensions {}`, and a classification is written
@@ -288,6 +288,16 @@ choice of cell must be static.
 For a table `f[A, B] : level(G)`, `f[a, b]` has type `level(G)` if the arguments
 have types `level(A)` and `level(B)`. Axis labels and row-major nesting follow
 specification §6.1. Repeated dimensions still require distinct labels.
+
+An inline level table requires an ordered dimension on every input axis: an
+inline list, a symbolic range, or `read(..., order_by = ...)`. Its cells are
+assigned by position, and the levels of a dimension read without `order_by` are
+in the order of the file's rows, so sorting the file would reassign the
+classifications and leave a valid model. Over a table with several axes one
+unordered axis is enough to refuse it. A file-backed level table is keyed by
+level and is accepted over any dimension. Inline numeric tables over an
+unordered dimension, and a canonical order for such dimensions, stay with the
+July proposal.
 
 ### 4.2 File contract
 

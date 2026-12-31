@@ -1635,12 +1635,17 @@ and in a `where` guard (§9.3). In a slot of another dimension it is **E398**.
 `level` is not a keyword, and a parameter may have that name.
 
 The cells are an inline nested list of level names, or `read(...)` of a file in
-the format of §6.2 whose value column holds level names. A level table is
-**E430** when it has no axes, a unit or `[]`; when `D` is not declared; when it is
-given by `external(...)` or `read(..., default = …)`; and when a cell is blank,
-not a level of `D`, or an expression. An inline list of the wrong length is
-**E202**. The columns, rows and keys of the file are checked as for a numeric
-table with one value per cell, with the codes of §6.2.
+the format of §6.2 whose value column holds level names. An inline list assigns
+its cells by position, so the dimension of every axis must have an order: levels
+written inline, or `read(..., order_by = …)` (§6.3). The levels of a dimension
+read without `order_by` follow the rows of its file, and sorting that file would
+change which level each cell describes. A file names the level of each row and
+may be read over any dimension. A level table is **E430** when it has no axes, a
+unit or `[]`; when `D` is not declared; when it is given by `external(...)` or
+`read(..., default = …)`; when it is inline over a dimension without an order;
+and when a cell is blank, not a level of `D`, or an expression. An inline list
+of the wrong length is **E202**. The columns, rows and keys of the file are
+checked as for a numeric table with one value per cell, with the codes of §6.2.
 
 A level has no numeric value. A level table, or a lookup in one, where a number
 or a time is expected is **E431**: in a rate, an `init` value, a numeric table's
@@ -8561,7 +8566,7 @@ information.
 | E427 | Error   | A transition or `transfer(..., to = R)` names a derived compartment `R` as a destination, but `R`'s defining expression is not statically affine in simulated state or its algebraic change under the event's simulated stoichiometry disagrees with the declared multiplicity (§3.1) |
 | E428 | Error   | Invalid levels of a dimension: a symbolic range that cannot be expanded, a repeated or blank level, no levels, a source other than an inline list or `read(...)`, `order_by` on an inline list, or an `order_by` key that is missing, not a finite number, tied or contradictory (§5, §6.3) |
 | E429 | Error   | Invalid `advance(D)`: outside `events {}`, not one dimension name, with an index list, guard or `at_day` schedule, or over a dimension that is undeclared, has one level, or stratifies a real compartment or no integer one (§13.5) |
-| E430 | Error   | Invalid `level(D)` table: no axes, a unit, list cells, an undeclared `D`, `external(...)`, `default`, or a cell that is not a level of `D` (§6.1) |
+| E430 | Error   | Invalid `level(D)` table: no axes, a unit, list cells, an undeclared `D`, `external(...)`, `default`, inline cells over an axis without an order, or a cell that is not a level of `D` (§6.1) |
 | E431 | Error   | A level where a number or a time is expected, a number where a level is expected, or a `where` comparison that levels do not have (§5.2, §6.1, §9.3) |
 | E432 | Error   | A compartment stratified twice by one dimension (§5) |
 | W103 | Warning | Let binding name shadows a stratum value in some dimension                                |
