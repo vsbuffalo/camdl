@@ -109,12 +109,12 @@ let test_refusals () =
       of_json (replace [ "time_unit" ] (fun _ -> `String "fortnights") (minimal_json ())));
   refused "a number where a string is expected" (fun () ->
       of_json (replace [ "description" ] (fun _ -> `Int 3) (minimal_json ())));
-  refused "a schema version this code does not write" (fun () ->
+  refused "a later schema version" (fun () ->
       of_json
         (replace [ "schema_version" ] (fun _ -> `Int (schema_version + 1)) (minimal_json ())));
-  refused "v2 constructs mislabeled as schema_version 1" (fun () ->
+  refused "an earlier schema version" (fun () ->
       of_json
-        (replace [ "schema_version" ] (fun _ -> `Int 1) (to_json Declared_fixture.model)));
+        (replace [ "schema_version" ] (fun _ -> `Int (schema_version - 1)) (minimal_json ())));
   refused "an unknown expression variant" (fun () ->
       expr_tree_of_json (`Assoc [ ("paren", `Assoc [ ("arg", `Null) ]) ]));
   refused "a variant with two tags" (fun () ->

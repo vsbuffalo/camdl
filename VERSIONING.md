@@ -14,12 +14,20 @@ The `camdl` / `camdlc` release version governs **user-facing behavior**:
 - **Output and file formats** — trajectory/observation TSV columns,
   fit-directory layout, and other artifacts a user reads or scripts against.
 
-Three surfaces are versioned **separately**, and their changes are surfaced in
+Four surfaces are versioned **separately**, and their changes are surfaced in
 the release notes rather than driving the software version:
 
 - **The IR schema** — the OCaml↔Rust contract, versioned by `ir/VERSION`. A bump
   there means previously serialized `.ir.json` files may not load; it is a
   compatibility event independent of the user-facing version.
+- **The declared-model section** — the `declared` member of a compiled model,
+  the model as its author wrote it. It has its own `schema_version`, independent
+  of `ir/VERSION`: either can change without the other. The compiler writes only
+  the newest version. `camdl` keeps every earlier version readable, because
+  published bundles contain them, and converts one to the newest form where it
+  is read, so no other code handles an old form. A `camdl` older than the
+  section's version still loads and runs the model; `camdl diff` refuses it,
+  naming the version found and the versions it reads.
 - **`fit.toml`** — the inference config format. Treated as part of the CLI
   surface for breaking-change purposes (a removed/renamed key is breaking).
 - **Run identity** — how a fit, simulation, or compiled IR is keyed in the

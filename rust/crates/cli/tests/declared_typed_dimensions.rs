@@ -1,16 +1,9 @@
-//! Permanent regression tests for conditional declared schema v1/v2:
-//! 1. Lossless representation & `camdl diff` resolution for all four v2
-//!    constructs: `order_by` on `read(...)` dimensions, `advance(D)`,
-//!    `level(D)` tables (with `KLevel` inline cells and zero W203), and
-//!    generalized `where` guards (`Guard::Cmp` with nested `TIndex`, `INamed`,
-//!    and `NameRef` dependency edges).
-//! 2. Cross-version v1 vs v2 `camdl diff` ensures `schema_version` alone never
-//!    creates a spurious scientific difference.
-//! 3. Metadata-only differences (`order_by = "k1"` vs `order_by = "k2"` with
-//!    identical resulting level order) keep identical `model_ir_hash` while
-//!    `camdl diff` accurately reports the declared `order_by` change.
-//! 4. Strict decoding rejects each of the four v2-only constructs individually
-//!    when mislabeled as `schema_version = 1`.
+//! `camdl diff` over compiled models that use typed dimensions, level tables,
+//! `advance(D)` and `where` guards on them:
+//! 1. Each construct is recorded as written, with no unresolved name (W203),
+//!    and a change to it is reported at its own field.
+//! 2. Adding or changing an `order_by` that leaves the level order as it was
+//!    keeps the model hash and is still reported.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -37,7 +30,7 @@ fn tempdir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let p = std::env::temp_dir().join(format!("camdl_decl_v2_{}_{}_{}", tag, std::process::id(), ns));
+    let p = std::env::temp_dir().join(format!("camdl_declared_{}_{}_{}", tag, std::process::id(), ns));
     std::fs::create_dir_all(&p).unwrap();
     p
 }
@@ -87,12 +80,12 @@ fn model_hash(ir_path: &Path) -> String {
 }
 
 #[test]
-fn all_four_v2_constructs_are_lossless_in_declared_and_camdl_diff() {
-    let dir = tempdir("four_v2");
+fn each_construct_is_recorded_and_its_change_reported() {
+    let dir = tempdir("typed_dimensions");
     std::fs::write(dir.join("coh.tsv"), "coh\tk1\tk2\nc0\t1\t10\nc1\t2\t20\n").unwrap();
 
     // 1. order_by: different order_by columns yielding identical level order
-    //    -> identical model_ir_hash, schema_version 2, camdl diff detects order_by!
+    //    -> identical model_ir_hash, and camdl diff reports the order_by.
     let ob_a = r#"
 time_unit = 'days
 dimensions { coh = read("coh.tsv", column = "coh", order_by = "k1") }
@@ -105,7 +98,6 @@ simulate { from = 0 'days  to = 1 'days }
     let (ir_ob_a, err_ob_a) = compile_ir_checked(&dir, "ob_a", ob_a);
     let (ir_ob_b, _) = compile_ir_checked(&dir, "ob_b", &ob_b);
     assert!(!err_ob_a.contains("W203"), "unexpected W203: {err_ob_a}");
-    assert_eq!(declared_json(&ir_ob_a)["schema_version"], 2);
     assert_eq!(
         declared_json(&ir_ob_a)["dimensions"][0]["source"]["read"]["order_by"],
         "k1"
@@ -138,7 +130,6 @@ simulate { from = 0 'days  to = 2 'days }
     let (ir_adv_b, _) = compile_ir_checked(&dir, "adv_b", &adv_b);
     assert!(!err_adv_a.contains("W203"), "unexpected W203: {err_adv_a}");
     let decl_adv_a = declared_json(&ir_adv_a);
-    assert_eq!(decl_adv_a["schema_version"], 2);
     assert_eq!(
         decl_adv_a["events"][0]["actions"][0],
         serde_json::json!({"advance": {"dim": "age"}})
@@ -151,7 +142,7 @@ simulate { from = 0 'days  to = 2 'days }
     );
 
     // 3. level(D) tables: TableKind::Level { dim } (no "real" placeholder),
-    //    inline cells tagged KLevel (ZERO W203), diff distinguishes level(contact) vs level(risk)!
+    //    inline cells tagged KLevel (no W203), and the diff tells level(contact) from level(risk).
     let lv_a = r#"
 time_unit = 'days
 dimensions {
@@ -175,7 +166,6 @@ simulate { from = 0 'days  to = 2 'days }
     assert!(!err_lv_a.contains("W203"), "level(D) cells must not fire W203: {err_lv_a}");
     assert!(!err_lv_b.contains("W203"), "level(D) cells must not fire W203: {err_lv_b}");
     let decl_lv_a = declared_json(&ir_lv_a);
-    assert_eq!(decl_lv_a["schema_version"], 2);
     assert_eq!(
         decl_lv_a["tables"][0]["kind"],
         serde_json::json!({"level": {"dim": "contact"}})
@@ -196,7 +186,7 @@ simulate { from = 0 'days  to = 2 'days }
         "diff must report kind.level.dim without unresolved warnings:\n{out_lv}"
     );
 
-    // 4. Generalized guards (GCmp): nested level-table lookup + named axes + NameRef dependency tracking!
+    // 4. Generalized guards (GCmp): nested level-table lookup + named axes + name references.
     let grd_a = r#"
 time_unit = 'days
 dimensions {
@@ -222,7 +212,6 @@ simulate { from = 0 'days  to = 2 'days }
     let (ir_grd_b, _) = compile_ir_checked(&dir, "grd_b", &grd_b);
     assert!(!err_grd_a.contains("W203"), "nested GCmp must not fire W203: {err_grd_a}");
     let decl_grd_a = declared_json(&ir_grd_a);
-    assert_eq!(decl_grd_a["schema_version"], 2);
     let g_cmp = &decl_grd_a["transitions"][0]["guard"]["cmp"];
     assert_eq!(g_cmp["lhs"]["index"]["name"], serde_json::json!({"name": "to_grp", "kind": "table"}));
     assert_eq!(g_cmp["lhs"]["index"]["indices"][0]["named"]["dim"], "m");
@@ -235,27 +224,9 @@ simulate { from = 0 'days  to = 2 'days }
     assert_eq!(rc_grd, 1);
     assert!(out_grd.contains("guard.cmp.rhs"), "diff must report guard.cmp.rhs:\n{out_grd}");
 
-    // 5. Verify strict decoding refuses EACH of the 4 v2 constructs individually when mislabeled as v1!
-    for (label, ir_path) in [
-        ("order_by", &ir_ob_a),
-        ("advance", &ir_adv_a),
-        ("level_table", &ir_lv_a),
-        ("gcmp", &ir_grd_a),
-    ] {
-        let mut d = declared_json(ir_path);
-        d["schema_version"] = serde_json::json!(1);
-        let err = declared::DeclaredModel::from_json_str(&d.to_string())
-            .expect_err(&format!("{label}: v2 construct mislabeled as v1 must be refused"));
-        assert!(
-            matches!(err, declared::DeclaredError::Malformed(_)),
-            "{label}: expected Malformed, got {err:?}"
-        );
-    }
-
-    // 6. Cross-version v1 vs v2 diff: v1 model (read without order_by) vs v2 model
-    //    (read with order_by = "k1"): schema_version differs (1 vs 2), numerical IR is
-    //    identical, and camdl diff reports ONLY the order_by difference (no schema_version noise)!
-    let v1_src = r#"
+    // 5. A dimension read without `order_by` against one read with it: the
+    //    compiled model is the same and the dimension is the one row reported.
+    let plain_src = r#"
 time_unit = 'days
 dimensions { coh = read("coh.tsv", column = "coh") }
 compartments { S }
@@ -263,14 +234,13 @@ stratify(by = coh)
 init { S[c in coh] = 10 }
 simulate { from = 0 'days  to = 1 'days }
 "#;
-    let (ir_v1, _) = compile_ir_checked(&dir, "v1_plain", v1_src);
-    assert_eq!(declared_json(&ir_v1)["schema_version"], 1);
-    assert_eq!(model_hash(&ir_v1), model_hash(&ir_ob_a));
-    let (rc_cross, out_cross, _) = run_diff(&ir_v1, &ir_ob_a);
+    let (ir_plain, _) = compile_ir_checked(&dir, "plain", plain_src);
+    assert_eq!(model_hash(&ir_plain), model_hash(&ir_ob_a));
+    let (rc_cross, out_cross, _) = run_diff(&ir_plain, &ir_ob_a);
     assert_eq!(rc_cross, 1);
     assert!(
         out_cross.contains("dimension coh") && !out_cross.contains("schema_version"),
-        "v1 vs v2 diff must report only the declared change, not schema_version:\n{out_cross}"
+        "the diff must report the dimension and nothing of the format:\n{out_cross}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

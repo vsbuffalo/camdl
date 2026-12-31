@@ -48,14 +48,16 @@ fn the_text_report_of_each_variant_is_the_committed_one() {
             stale.push(variant);
         }
     }
-    // The stratified pair has its own reference model.
-    let report = compare(&pair_file("age_base"), &pair_file("age_level_added")).expect("a report");
-    let text = diff::render::table(&report);
-    let path = dir.join("age_level_added.txt");
-    if update {
-        std::fs::write(&path, &text).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-    } else if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-        stale.push("age_level_added");
+    // These two pairs have their own reference models.
+    for (reference, variant) in [("age_base", "age_level_added"), ("guard_base", "guard_table_changed")] {
+        let report = compare(&pair_file(reference), &pair_file(variant)).expect("a report");
+        let text = diff::render::table(&report);
+        let path = dir.join(format!("{variant}.txt"));
+        if update {
+            std::fs::write(&path, &text).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+        } else if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+            stale.push(variant);
+        }
     }
     assert!(
         stale.is_empty(),

@@ -1,0 +1,19 @@
+left   guard_base.ir.json  model 29bab2c2d26c22e0
+right  guard_table_changed.ir.json  model d5340bf4b962d9fa
+
+Model: different.
+
+Model
+  definition foi: unchanged as written; reads changed: table dist
+      both   let foi[p in patch] = beta * sum(q in patch where dist[p, q] < 50, I[q] / N[q])
+  table dist: changed: value
+      left   dist[src: patch, dst: patch] : real = [[0, 30, 70], [30, 0, 40], [70, 40, 0]]
+      right  dist[src: patch, dst: patch] : real = [[0, 60, 70], [60, 0, 60], [70, 60, 0]]
+      note   the two render to the same formula; compare the text as written
+  transition infection: unchanged as written; reads changed: table dist
+      both   infection[p in patch] : S[p] --> I[p] @ foi[p] * S[p]
+  transition travel_a: unchanged as written; reads changed: table dist
+      both   travel_a[p in patch]  : S[p] --> I[p] @ iota * S[p] where dist[p, a] < 50
+  transition travel_b: unchanged as written; reads changed: table dist
+      both   travel_b[p in patch]  : S[p] --> I[p] @ iota * S[p] where dist[src = p, dst = b] < 50
+  the same on both sides: 1 description, 1 dimension, 2 compartments, 1 stratification, 2 parameters, 2 definitions, 3 transitions, 2 initial conditions, 1 simulation, 1 output

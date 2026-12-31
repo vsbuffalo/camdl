@@ -36,21 +36,35 @@ fn rust_reads_and_rewrites_what_ocaml_wrote() {
 
 #[test]
 fn the_fixture_is_at_the_schema_version_this_crate_writes() {
-    let all = read("all_variants");
-    let min = read("minimal");
-    assert_eq!(all.schema_version.get(), SCHEMA_VERSION);
-    assert_eq!(all.schema_version.get(), all.required_schema_version());
-    assert_eq!(min.schema_version.get(), SCHEMA_VERSION_V1);
-    assert_eq!(min.schema_version.get(), min.required_schema_version());
+    for key in ["all_variants", "minimal"] {
+        assert_eq!(document(key)["schema_version"], SCHEMA_VERSION, "{key}");
+    }
 }
 
+/// A table's kind is one string for a cell value and an object for a
+/// `level(DIM)` table, and nothing else.
 #[test]
-fn v2_constructs_mislabeled_as_v1_are_rejected() {
-    let mut doc = document("all_variants");
-    doc["schema_version"] = serde_json::json!(SCHEMA_VERSION_V1);
-    let err = DeclaredModel::from_json_str(&doc.to_string())
-        .expect_err("v2 constructs under schema_version 1 must be refused");
-    assert!(matches!(err, DeclaredError::Malformed(_)), "expected Malformed, got {err:?}");
+fn a_table_kind_is_a_word_or_a_level_object() {
+    for (kind, wire) in [
+        (TableKind::Value(ParamKind::Rate), r#""rate""#),
+        (TableKind::Value(ParamKind::Instant), r#""instant""#),
+        (TableKind::Level { dim: "age".into() }, r#"{"level":{"dim":"age"}}"#),
+    ] {
+        assert_eq!(serde_json::to_string(&kind).expect("serializes"), wire);
+        assert_eq!(serde_json::from_str::<TableKind>(wire).expect("reads"), kind);
+    }
+    for wire in [
+        r#""rates""#,
+        r#""level""#,
+        r#"{"level":{}}"#,
+        r#"{"level":{"dim":"age","extra":1}}"#,
+        r#"{"level":{"dim":"age"},"rate":null}"#,
+        "3",
+        "null",
+    ] {
+        let err = serde_json::from_str::<TableKind>(wire).expect_err(wire);
+        assert!(err.to_string().contains("table kind"), "{wire}: {err}");
+    }
 }
 
 /// `minimal` is the absent case of every optional and the empty case of every
@@ -117,7 +131,7 @@ fn all_variants_uses_every_expression_level_variant() {
         patterns.push(format!("\"{loss}\""));
     }
     for op in ["lt", "le", "gt", "ge", "eq", "ne"] {
-        patterns.push(format!("\"op\":\"{op}\",\"operand\""));
+        patterns.push(format!("\"op\":\"{op}\",\"rhs\""));
     }
     for literal in [
         "\"namespace\":\"quantities\"",
@@ -127,14 +141,9 @@ fn all_variants_uses_every_expression_level_variant() {
         "{\"in\":{\"var\"",
         "{\"consecutive\":{\"var\"",
         "{\"compartments\":{\"var\"",
-        "{\"eq\":{\"lhs\":\"",
-        "{\"neq\":{\"lhs\":\"",
-        "{\"table\":{\"table\"",
         "{\"cmp\":{\"lhs\":",
-        "{\"and\":{\"lhs\":{\"eq\"",
+        "{\"and\":{\"lhs\":{\"cmp\"",
         "\"guard\":{\"or\":{",
-        "{\"num\":{\"value\"",
-        "{\"name\":{\"name\"",
     ] {
         patterns.push(literal.to_string());
     }

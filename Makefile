@@ -594,7 +594,7 @@ check-hoisted-identity-golden: build-ocaml
 	fi; \
 	echo "  hoisted-identity goldens in sync"
 
-# The `camdl diff` fixture pairs: two reference models and, for each, variants
+# The `camdl diff` fixture pairs: three reference models and, for each, variants
 # that change one thing (each file's header says what). Compile-only. The tests
 # in rust/crates/diff/tests state what the diff of each variant against its
 # reference must report, and tests/rendered.rs pins the text report of each as
@@ -604,7 +604,7 @@ DIFF_PAIRS_DIR := tests/fixtures/diff_pairs
 DIFF_PAIRS := base reformatted let_renamed constant_let_renamed let_body_changed \
   let_inlined rate_changed parameter_added transitions_reordered prior_changed \
   observation_family_changed scenario_added simulation_end_changed \
-  quantity_changed age_base age_level_added
+  quantity_changed age_base age_level_added guard_base guard_table_changed
 update-diff-pairs-golden: build-ocaml
 	@echo "Recompiling the diff fixture pairs..."
 	@mkdir -p $(DIFF_PAIRS_DIR)/ir

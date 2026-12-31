@@ -318,14 +318,6 @@ and guard_index env pos (i : Ast.guard_index) : D.expr_tree =
   index_tree env pos (expr_of_guard_index i)
 
 and guard env pos : Ast.guard -> D.guard = function
-  | GCmp (GiName (a, _), REq, GoIndex (GiName (b, _))) -> D.GEq (a, b)
-  | GCmp (GiName (a, _), RNe, GoIndex (GiName (b, _))) -> D.GNeq (a, b)
-  | GCmp (GiLookup (t, idx, _), op, GoNum f)
-    when List.for_all (function IPosn (EIdent _) -> true | _ -> false) idx ->
-    D.GTable { gt_table = t;
-               gt_indices =
-                 List.filter_map (function IPosn (EIdent (s, _)) -> Some s | _ -> None) idx;
-               gt_op = rel_op op; gt_operand = D.GoNum f }
   | GCmp (lhs, op, rhs) ->
     D.GCmp { gc_lhs = guard_index env pos lhs; gc_op = rel_op op;
              gc_rhs = (match rhs with
@@ -338,8 +330,7 @@ let args env pos (kvs : (string * expr) list) : D.arg list =
   List.map (fun (k, v) -> { D.a_name = k; a_value = tree env pos v }) kvs
 
 (* Every name reference in a tree, in first-occurrence order, without
-   repeats. Walks structured [GCmp] guards inside [TSum] so [reads] stays
-   exact for generalized guarded reductions. *)
+   repeats, those of a [sum]'s guard included. *)
 let reads_of (t : D.expr_tree) : D.name_ref list =
   let seen = Hashtbl.create 8 in
   let out = ref [] in
@@ -350,7 +341,6 @@ let reads_of (t : D.expr_tree) : D.name_ref list =
     end
   in
   let rec go_guard : D.guard -> unit = function
-    | D.GEq _ | D.GNeq _ | D.GTable _ -> ()
     | D.GCmp { gc_lhs; gc_rhs; _ } -> go gc_lhs; go gc_rhs
     | D.GAnd (a, b) | D.GOr (a, b) -> go_guard a; go_guard b
   and go : D.expr_tree -> unit = function
@@ -777,7 +767,6 @@ let build_detail ~(source : Source_cache.t) (ctx : Expander.context)
     env.site := (if name = "" then what else Printf.sprintf "%s '%s'" what name);
     f env x in
   let section : D.declared_model = {
-    dm_schema_version = D.schema_version_v1;
     dm_compile_inputs = { ci_set_values = []; ci_files = files ctx };
     dm_time_unit = first (function DTimeUnit (u, _) -> Some (unit_lit u) | _ -> None);
     dm_description = first (function DDescription (s, _) -> Some s | _ -> None);
@@ -906,7 +895,6 @@ let build_detail ~(source : Source_cache.t) (ctx : Expander.context)
           at "contrast" c.cd_name contrast c) cs
       | _ -> []);
   } in
-  let section = { section with dm_schema_version = D.required_schema_version section } in
   (section, List.rev !(env.unresolved))
 
 (** The declared-model section alone. *)

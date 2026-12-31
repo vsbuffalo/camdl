@@ -19,6 +19,7 @@ let comp = id KCompartment
 let param = id KParameter
 let num v = TConst v
 let bin op l r = TBinOp (op, l, r)
+let cmp lhs op rhs = GCmp { gc_lhs = lhs; gc_op = op; gc_rhs = rhs }
 let arg name value = { a_name = name; a_value = value }
 
 (* A top-level expression; `reads` is given by hand. *)
@@ -72,7 +73,7 @@ let every_expression_node =
          (nr KTable "contact",
           [ INamed ("age", id KIndexVar "a"); IPositional (id KIndexVar "b") ]);
        TSum
-         { ts_var = "a"; ts_dim = "age"; ts_guard = Some (GNeq ("a", "b"));
+         { ts_var = "a"; ts_dim = "age"; ts_guard = Some (cmp (id KIndexVar "a") RNe (id KIndexVar "b"));
            ts_body = TIndex (nr KCompartment "I", [ IPositional (id KIndexVar "a") ]) };
        TSum
          { ts_var = "b"; ts_dim = "age"; ts_guard = None;
@@ -92,35 +93,32 @@ let every_expression_node =
      @ List.map (fun u -> TUnit (7.0, u)) units
      @ List.map (fun r -> TIdent r) all_name_kinds)
 
-(* Every guard form and every relational operator, including a v2 structured
-   GCmp with nested level-table lookup, named axis, and NameRef dependencies. *)
+(* Every guard form and every relational operator: a name against a name, a
+   table cell against a number, and a nested [level(D)] lookup with a named
+   axis against a level. *)
 let every_guard =
-  let table op operand =
-    GTable
-      { gt_table = "adjacent"; gt_indices = [ "p"; "q" ]; gt_op = op;
-        gt_operand = operand }
-  in
-  let nested_cmp =
-    GCmp
-      { gc_lhs =
-          TIndex
-            ( nr KTable "band",
-              [ INamed
-                  ( "src",
-                    TIndex
-                      (nr KTable "mixing", [ IPositional (id KIndexVar "p") ]) ) ] );
-        gc_op = REq;
-        gc_rhs = id KLevel "child" }
-  in
+  let cell =
+    TIndex
+      (nr KTable "adjacent",
+       [ IPositional (id KIndexVar "p"); IPositional (id KIndexVar "q") ]) in
+  let nested =
+    TIndex
+      ( nr KTable "band",
+        [ INamed
+            ( "src",
+              TIndex (nr KTable "mixing", [ IPositional (id KIndexVar "p") ]) ) ] ) in
+  let all = function
+    | [] -> assert false
+    | g :: gs -> List.fold_left (fun acc g -> GAnd (acc, g)) g gs in
   GOr
-    ( GAnd (GEq ("a", "child"), GNeq ("p", "q")),
-      GAnd
-        ( GAnd (table RLt (GoNum 1.0), table RLe (GoName "threshold")),
-          GAnd
-            ( GAnd (table RGt (GoNum 0.0), table RGe (GoNum 0.5)),
-              GAnd
-                ( GAnd (table REq (GoNum 1.0), table RNe (GoNum 2.0)),
-                  nested_cmp ) ) ) )
+    ( GAnd
+        ( cmp (id KIndexVar "a") REq (id KLevel "child"),
+          cmp (id KIndexVar "p") RNe (id KIndexVar "q") ),
+      all
+        [ cmp cell RLt (num 1.0); cmp cell RLe (num 2.0);
+          cmp cell RGt (num 0.0); cmp cell RGe (num 0.5);
+          cmp cell REq (num 1.0); cmp cell RNe (num (-2.0));
+          cmp nested REq (id KLevel "child") ] )
 
 let every_binding =
   [ BIn ("a", "age"); BConsecutive ("a", "a_next", "age"); BCompartments "c" ]
@@ -161,8 +159,7 @@ let parameters =
     every_param_kind
 
 let model : declared_model =
-  { dm_schema_version = schema_version;
-    dm_compile_inputs =
+  { dm_compile_inputs =
       { ci_set_values =
           [ { sv_name = "beta"; sv_value = 0.3 };
             { sv_name = "N0"; sv_value = 1000.0 } ];
@@ -335,7 +332,7 @@ let model : declared_model =
               AcSet
                 { as_compartment = "I"; as_indices = []; as_value = const 0.0 } ];
           iv_schedule = ShAtTimes [ ex (id KObsAnchor "first_obs"); const 60.0 ];
-          iv_guard = Some (GEq ("p", "north")) };
+          iv_guard = Some (cmp (id KIndexVar "p") REq (id KLevel "north")) };
         { iv_text = written; iv_name = "routine"; iv_indices = [];
           iv_actions =
             [ AcAdd
@@ -390,7 +387,7 @@ let model : declared_model =
           rc_cooldown = Some (ex (TUnit (90.0, UDays)));
           rc_action =
             AcTransfer [ arg "count" (num 500.0); arg "from" (comp "S"); arg "to" (comp "R") ];
-          rc_guard = Some (GNeq ("p", "south_west")) };
+          rc_guard = Some (cmp (id KIndexVar "p") RNe (id KLevel "south_west")) };
         { rc_text = written; rc_name = "plain"; rc_indices = [];
           rc_when = TgAtom (ex (bin BGt (comp "I") (num 10.0)));
           rc_after = None; rc_once = None; rc_cooldown = None;
@@ -433,8 +430,7 @@ let model : declared_model =
 (* A second, minimal document: every optional absent and every list empty.
    Uses no v2 constructs, so its minimum declared schema version is 1. *)
 let minimal : declared_model =
-  { dm_schema_version = schema_version_v1;
-    dm_compile_inputs = { ci_set_values = []; ci_files = [] };
+  { dm_compile_inputs = { ci_set_values = []; ci_files = [] };
     dm_time_unit = None; dm_description = None; dm_origin = None;
     dm_dimensions = []; dm_compartments = []; dm_stratify = [];
     dm_parameters = []; dm_definitions = []; dm_tables = [];

@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use declared::{DeclaredError, DeclaredSection, SCHEMA_VERSION_V1, SUPPORTED_SCHEMA_VERSIONS};
+use declared::{DeclaredError, DeclaredSection, SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS};
 
 fn golden_text() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ocaml/golden/sir_basic.ir.json");
@@ -19,7 +19,7 @@ fn golden_text() -> String {
 
 /// How the compiler opens the section: `schema_version` is its first member.
 fn section_opening() -> String {
-    format!(",\"declared\":{{\"schema_version\":{SCHEMA_VERSION_V1}")
+    format!(",\"declared\":{{\"schema_version\":{SCHEMA_VERSION}")
 }
 
 /// The golden with its section's `schema_version` changed to one this build

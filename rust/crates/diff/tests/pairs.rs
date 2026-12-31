@@ -217,3 +217,20 @@ fn a_level_added_to_a_dimension_changes_no_transition_as_written() {
     );
     assert_eq!(report.model_outcome, ModelOutcome::Different);
 }
+
+/// A declaration reads the tables of its guards, whichever way the guard
+/// writes the lookup, and those of a guard inside a `sum`.
+#[test]
+fn a_changed_table_lights_every_declaration_that_guards_on_it() {
+    let report = compare(&pair_file("guard_base"), &pair_file("guard_table_changed")).expect("a report");
+    assert_eq!(
+        notable(&report),
+        [
+            "definition foi: same <- dist",
+            "table dist: changed value",
+            "transition infection: same <- dist",
+            "transition travel_a: same <- dist",
+            "transition travel_b: same <- dist",
+        ]
+    );
+}

@@ -35,8 +35,7 @@ fn the_envelope_reader_keeps_the_declared_section() {
     let text = golden_text();
     let env = ir::envelope_from_str(&text).expect("envelope parses");
     let declared = env.declared.recorded().expect("a compiled golden records the declared model");
-    assert_eq!(declared.schema_version.get(), declared::SCHEMA_VERSION_V1);
-    assert_eq!(declared.required_schema_version(), declared::SCHEMA_VERSION_V1);
+    assert!(!declared.transitions.is_empty(), "the golden declares transitions");
 
     // What the envelope type writes back is what the compiler wrote.
     let written: Value = serde_json::to_value(&env).expect("serialize");

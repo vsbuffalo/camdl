@@ -56,7 +56,7 @@ fn small_model() -> DeclaredModel {
     let lit = |v: f64| expr(ExprTree::Const { value: v }, &v.to_string(), &[]);
     let days = |v: f64| expr(ExprTree::Unit { value: v, unit: UnitLit::Days }, &format!("{v}\\,\\text{{d}}"), &[]);
     DeclaredModel {
-        schema_version: SchemaVersion::CURRENT,
+        schema_version: SchemaVersion,
         compile_inputs: CompileInputs {
             set_values: vec![SetValue { name: "beta".into(), value: 0.3 }],
             files: vec![FileInput { path: "ages.tsv".into(), sha256: Some("ab".repeat(32)) }],
@@ -199,12 +199,21 @@ fn a_model_survives_a_json_round_trip() {
 #[test]
 fn every_expression_node_survives_a_json_round_trip() {
     let g = Guard::And {
-        lhs: Box::new(Guard::Neq { lhs: "a".into(), rhs: "b".into() }),
-        rhs: Box::new(Guard::Table {
-            table: "dist".into(),
-            indices: vec!["a".into(), "b".into()],
+        lhs: Box::new(Guard::Cmp {
+            lhs: Box::new(name("a", NameKind::IndexVar)),
+            op: RelOp::Ne,
+            rhs: Box::new(name("b", NameKind::IndexVar)),
+        }),
+        rhs: Box::new(Guard::Cmp {
+            lhs: Box::new(ExprTree::Index {
+                name: NameRef { name: "dist".into(), kind: NameKind::Table },
+                indices: vec![
+                    IndexItem::Positional { value: name("a", NameKind::IndexVar) },
+                    IndexItem::Positional { value: name("b", NameKind::IndexVar) },
+                ],
+            }),
             op: RelOp::Lt,
-            operand: GuardOperand::Num { value: 50.0 },
+            rhs: Box::new(ExprTree::Const { value: 50.0 }),
         }),
     };
     let nodes = vec![

@@ -333,3 +333,45 @@ fn a_file_without_a_digest_is_never_the_same() {
         assert_ne!(report.model_outcome, ModelOutcome::Identical, "{left:?} {right:?}");
     }
 }
+
+/// A document of schema version 1 and the same source compiled at the current
+/// version are one declared model: the diff has no row to report, and a table
+/// changed under a version 1 guard reaches the transition that guards on it.
+///
+/// Source: `declared/tests/fixtures/v1`, sections as the compiler wrote them at
+/// version 1, put in place of the section of the golden of the same name.
+#[test]
+fn a_version_1_document_diffs_as_its_recompilation_does() {
+    let root = common::repo_root();
+    let section = |name: &str| {
+        let path = root.join(format!("rust/crates/declared/tests/fixtures/v1/{name}.json"));
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    };
+    let published = |golden: &Compiled, text: &str| Compiled {
+        name: "published".to_string(),
+        declared: serde_json::from_str(text).expect("a version 1 section reads"),
+        model_hash: golden.model_hash.clone(),
+        compiler: None,
+    };
+    for name in ["sir_spatial_where", "sir_shared_noise", "seir_defines_adj"] {
+        let golden = Compiled::read(&root.join(format!("ocaml/golden/{name}.ir.json")));
+        let report = compare(&published(&golden, &section(name)), &golden).expect("a report");
+        assert!(!report.rows.is_empty(), "{name}");
+        assert!(report.rows.iter().all(|r| r.status.is_same() && r.affected_by.is_clear()), "{name}: {report:?}");
+        assert_eq!(report.model_outcome, ModelOutcome::Identical, "{name}");
+    }
+
+    // `dist` is read only by the guard of the `sum` in the infection rate.
+    let golden = Compiled::read(&root.join("ocaml/golden/sir_spatial_where.ir.json"));
+    let text = section("sir_spatial_where");
+    let changed = text.replacen("{\"const\":{\"value\":1000000.0}}", "{\"const\":{\"value\":2.0}}", 1);
+    assert_ne!(changed, text, "the default of `dist` was changed");
+    let report = compare(&published(&golden, &changed), &golden).expect("a report");
+    let readers: Vec<&str> = report
+        .rows
+        .iter()
+        .filter(|r| !r.affected_by.is_clear())
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(readers, ["infection"], "{report:?}");
+}

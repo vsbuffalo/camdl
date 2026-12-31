@@ -255,7 +255,21 @@
                   "sum": {
                     "var": "a",
                     "dim": "age",
-                    "guard": { "neq": { "lhs": "a", "rhs": "b" } },
+                    "guard": {
+                      "cmp": {
+                        "lhs": {
+                          "ident": {
+                            "name": { "name": "a", "kind": "index_var" }
+                          }
+                        },
+                        "op": "ne",
+                        "rhs": {
+                          "ident": {
+                            "name": { "name": "b", "kind": "index_var" }
+                          }
+                        }
+                      }
+                    },
                     "body": {
                       "index": {
                         "name": { "name": "I", "kind": "compartment" },
@@ -951,8 +965,36 @@
           "or": {
             "lhs": {
               "and": {
-                "lhs": { "eq": { "lhs": "a", "rhs": "child" } },
-                "rhs": { "neq": { "lhs": "p", "rhs": "q" } }
+                "lhs": {
+                  "cmp": {
+                    "lhs": {
+                      "ident": {
+                        "name": { "name": "a", "kind": "index_var" }
+                      }
+                    },
+                    "op": "eq",
+                    "rhs": {
+                      "ident": {
+                        "name": { "name": "child", "kind": "level" }
+                      }
+                    }
+                  }
+                },
+                "rhs": {
+                  "cmp": {
+                    "lhs": {
+                      "ident": {
+                        "name": { "name": "p", "kind": "index_var" }
+                      }
+                    },
+                    "op": "ne",
+                    "rhs": {
+                      "ident": {
+                        "name": { "name": "q", "kind": "index_var" }
+                      }
+                    }
+                  }
+                }
               }
             },
             "rhs": {
@@ -960,63 +1002,175 @@
                 "lhs": {
                   "and": {
                     "lhs": {
-                      "table": {
-                        "table": "adjacent",
-                        "indices": [ "p", "q" ],
-                        "op": "lt",
-                        "operand": { "num": { "value": 1.0 } }
-                      }
-                    },
-                    "rhs": {
-                      "table": {
-                        "table": "adjacent",
-                        "indices": [ "p", "q" ],
-                        "op": "le",
-                        "operand": { "name": { "name": "threshold" } }
-                      }
-                    }
-                  }
-                },
-                "rhs": {
-                  "and": {
-                    "lhs": {
-                      "and": {
-                        "lhs": {
-                          "table": {
-                            "table": "adjacent",
-                            "indices": [ "p", "q" ],
-                            "op": "gt",
-                            "operand": { "num": { "value": 0.0 } }
-                          }
-                        },
-                        "rhs": {
-                          "table": {
-                            "table": "adjacent",
-                            "indices": [ "p", "q" ],
-                            "op": "ge",
-                            "operand": { "num": { "value": 0.5 } }
-                          }
-                        }
-                      }
-                    },
-                    "rhs": {
                       "and": {
                         "lhs": {
                           "and": {
                             "lhs": {
-                              "table": {
-                                "table": "adjacent",
-                                "indices": [ "p", "q" ],
-                                "op": "eq",
-                                "operand": { "num": { "value": 1.0 } }
+                              "and": {
+                                "lhs": {
+                                  "and": {
+                                    "lhs": {
+                                      "cmp": {
+                                        "lhs": {
+                                          "index": {
+                                            "name": {
+                                              "name": "adjacent",
+                                              "kind": "table"
+                                            },
+                                            "indices": [
+                                              {
+                                                "positional": {
+                                                  "value": {
+                                                    "ident": {
+                                                      "name": {
+                                                        "name": "p",
+                                                        "kind": "index_var"
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                              },
+                                              {
+                                                "positional": {
+                                                  "value": {
+                                                    "ident": {
+                                                      "name": {
+                                                        "name": "q",
+                                                        "kind": "index_var"
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            ]
+                                          }
+                                        },
+                                        "op": "lt",
+                                        "rhs": { "const": { "value": 1.0 } }
+                                      }
+                                    },
+                                    "rhs": {
+                                      "cmp": {
+                                        "lhs": {
+                                          "index": {
+                                            "name": {
+                                              "name": "adjacent",
+                                              "kind": "table"
+                                            },
+                                            "indices": [
+                                              {
+                                                "positional": {
+                                                  "value": {
+                                                    "ident": {
+                                                      "name": {
+                                                        "name": "p",
+                                                        "kind": "index_var"
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                              },
+                                              {
+                                                "positional": {
+                                                  "value": {
+                                                    "ident": {
+                                                      "name": {
+                                                        "name": "q",
+                                                        "kind": "index_var"
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            ]
+                                          }
+                                        },
+                                        "op": "le",
+                                        "rhs": { "const": { "value": 2.0 } }
+                                      }
+                                    }
+                                  }
+                                },
+                                "rhs": {
+                                  "cmp": {
+                                    "lhs": {
+                                      "index": {
+                                        "name": {
+                                          "name": "adjacent",
+                                          "kind": "table"
+                                        },
+                                        "indices": [
+                                          {
+                                            "positional": {
+                                              "value": {
+                                                "ident": {
+                                                  "name": {
+                                                    "name": "p",
+                                                    "kind": "index_var"
+                                                  }
+                                                }
+                                              }
+                                            }
+                                          },
+                                          {
+                                            "positional": {
+                                              "value": {
+                                                "ident": {
+                                                  "name": {
+                                                    "name": "q",
+                                                    "kind": "index_var"
+                                                  }
+                                                }
+                                              }
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "op": "gt",
+                                    "rhs": { "const": { "value": 0.0 } }
+                                  }
+                                }
                               }
                             },
                             "rhs": {
-                              "table": {
-                                "table": "adjacent",
-                                "indices": [ "p", "q" ],
-                                "op": "ne",
-                                "operand": { "num": { "value": 2.0 } }
+                              "cmp": {
+                                "lhs": {
+                                  "index": {
+                                    "name": {
+                                      "name": "adjacent",
+                                      "kind": "table"
+                                    },
+                                    "indices": [
+                                      {
+                                        "positional": {
+                                          "value": {
+                                            "ident": {
+                                              "name": {
+                                                "name": "p",
+                                                "kind": "index_var"
+                                              }
+                                            }
+                                          }
+                                        }
+                                      },
+                                      {
+                                        "positional": {
+                                          "value": {
+                                            "ident": {
+                                              "name": {
+                                                "name": "q",
+                                                "kind": "index_var"
+                                              }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    ]
+                                  }
+                                },
+                                "op": "ge",
+                                "rhs": { "const": { "value": 0.5 } }
                               }
                             }
                           }
@@ -1025,31 +1179,31 @@
                           "cmp": {
                             "lhs": {
                               "index": {
-                                "name": { "name": "band", "kind": "table" },
+                                "name": {
+                                  "name": "adjacent",
+                                  "kind": "table"
+                                },
                                 "indices": [
                                   {
-                                    "named": {
-                                      "dim": "src",
+                                    "positional": {
                                       "value": {
-                                        "index": {
+                                        "ident": {
                                           "name": {
-                                            "name": "mixing",
-                                            "kind": "table"
-                                          },
-                                          "indices": [
-                                            {
-                                              "positional": {
-                                                "value": {
-                                                  "ident": {
-                                                    "name": {
-                                                      "name": "p",
-                                                      "kind": "index_var"
-                                                    }
-                                                  }
-                                                }
-                                              }
-                                            }
-                                          ]
+                                            "name": "p",
+                                            "kind": "index_var"
+                                          }
+                                        }
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "positional": {
+                                      "value": {
+                                        "ident": {
+                                          "name": {
+                                            "name": "q",
+                                            "kind": "index_var"
+                                          }
                                         }
                                       }
                                     }
@@ -1058,13 +1212,90 @@
                               }
                             },
                             "op": "eq",
-                            "rhs": {
-                              "ident": {
-                                "name": { "name": "child", "kind": "level" }
+                            "rhs": { "const": { "value": 1.0 } }
+                          }
+                        }
+                      }
+                    },
+                    "rhs": {
+                      "cmp": {
+                        "lhs": {
+                          "index": {
+                            "name": { "name": "adjacent", "kind": "table" },
+                            "indices": [
+                              {
+                                "positional": {
+                                  "value": {
+                                    "ident": {
+                                      "name": {
+                                        "name": "p",
+                                        "kind": "index_var"
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "positional": {
+                                  "value": {
+                                    "ident": {
+                                      "name": {
+                                        "name": "q",
+                                        "kind": "index_var"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        "op": "ne",
+                        "rhs": { "const": { "value": -2.0 } }
+                      }
+                    }
+                  }
+                },
+                "rhs": {
+                  "cmp": {
+                    "lhs": {
+                      "index": {
+                        "name": { "name": "band", "kind": "table" },
+                        "indices": [
+                          {
+                            "named": {
+                              "dim": "src",
+                              "value": {
+                                "index": {
+                                  "name": {
+                                    "name": "mixing",
+                                    "kind": "table"
+                                  },
+                                  "indices": [
+                                    {
+                                      "positional": {
+                                        "value": {
+                                          "ident": {
+                                            "name": {
+                                              "name": "p",
+                                              "kind": "index_var"
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  ]
+                                }
                               }
                             }
                           }
-                        }
+                        ]
+                      }
+                    },
+                    "op": "eq",
+                    "rhs": {
+                      "ident": {
+                        "name": { "name": "child", "kind": "level" }
                       }
                     }
                   }
@@ -1668,7 +1899,17 @@
             ]
           }
         },
-        "guard": { "eq": { "lhs": "p", "rhs": "north" } },
+        "guard": {
+          "cmp": {
+            "lhs": {
+              "ident": { "name": { "name": "p", "kind": "index_var" } }
+            },
+            "op": "eq",
+            "rhs": {
+              "ident": { "name": { "name": "north", "kind": "level" } }
+            }
+          }
+        },
         "source_text": "as written"
       },
       {
@@ -1985,7 +2226,17 @@
             ]
           }
         },
-        "guard": { "neq": { "lhs": "p", "rhs": "south_west" } },
+        "guard": {
+          "cmp": {
+            "lhs": {
+              "ident": { "name": { "name": "p", "kind": "index_var" } }
+            },
+            "op": "ne",
+            "rhs": {
+              "ident": { "name": { "name": "south_west", "kind": "level" } }
+            }
+          }
+        },
         "source_text": "as written"
       },
       {
@@ -2184,7 +2435,7 @@
     ]
   },
   "minimal": {
-    "schema_version": 1,
+    "schema_version": 2,
     "compile_inputs": { "set_values": [], "files": [] },
     "time_unit": null,
     "description": null,

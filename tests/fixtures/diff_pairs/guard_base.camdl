@@ -1,0 +1,53 @@
+# Base: none — root model
+# Adds: nothing
+# Changes: nothing
+#
+# What this model is. Three patches, each with susceptible (S) and infectious
+# (I) people. People are infected by the infectious people of the patches
+# within 50 km, by travellers arriving at a patch close to `a`, and by
+# travellers arriving at a patch close to `b`. The distances between patches
+# are the table `dist`, read only by `where` guards.
+#
+# What it is fitted to. Nothing: it is compiled only.
+#
+# This is the reference model of the guard pair of the `camdl diff` fixture
+# set. It reads `dist` in a guard by position, by axis name, and inside the
+# `sum` of a `let`; `guard_table_changed.camdl` changes the table alone.
+
+time_unit = 'days
+
+dimensions { patch = [a, b, c] }
+
+compartments { S, I }
+
+stratify(by = patch)
+
+parameters {
+  #' per-capita transmission rate
+  beta : rate in [0.001, 2.0]
+  #' infections per person per day caused by travellers
+  iota : rate in [0.0, 0.1]
+}
+
+tables {
+  dist[src: patch, dst: patch] : real = [[0, 30, 70], [30, 0, 40], [70, 40, 0]]
+}
+
+let N[p in patch] = S[p] + I[p]
+let foi[p in patch] = beta * sum(q in patch where dist[p, q] < 50, I[q] / N[q])
+
+transitions {
+  infection[p in patch] : S[p] --> I[p] @ foi[p] * S[p]
+  travel_a[p in patch]  : S[p] --> I[p] @ iota * S[p] where dist[p, a] < 50
+  travel_b[p in patch]  : S[p] --> I[p] @ iota * S[p] where dist[src = p, dst = b] < 50
+}
+
+init {
+  S[p in patch] = 99
+  I[p in patch] = 1
+}
+
+simulate {
+  from = 0 'days
+  to   = 10 'days
+}

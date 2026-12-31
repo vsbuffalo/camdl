@@ -859,13 +859,17 @@ Every serialized IR file is an **envelope** wrapping the model. The top level is
   means not recorded. A section whose `schema_version` the reader does not know
   is a third state, "unsupported version N": the model still loads and runs, the
   section is not read, and a command that rewrites the envelope writes the
-  section back as the text it read. The compiler chooses `schema_version`
-  centrally from the emitted declarations: `1` whenever the model is losslessly
-  representable under v1 (preserving existing models byte-identically), and `2`
-  when any v2-only declared construct appears (`order_by` on a file-backed
-  dimension, `level(D)` tables, `advance(D)` event actions, or generalized
-  comparison guards); both OCaml and Rust readers accept `1` and `2` and reject
-  v2-only constructs mislabeled as `schema_version: 1`.
+  section back as the text it read. The compiler writes every section at one
+  version, the newest. The reader also accepts each earlier version and converts
+  it to the newest form as it reads, so one representation reaches everything
+  after it, and a section read at an earlier version is written back at the
+  newest. Version 1 differs from version 2 in its `where` guards: it has
+  separate forms for an equality, an inequality and a table-cell comparison,
+  holding their names as plain strings. Each becomes the comparison of version
+  2, and what a name refers to is recovered from the index variables in scope
+  and the document's dimensions; a name that is neither is recorded as
+  `unresolved`. A section in a form its version does not have (a version 1 guard
+  under `schema_version: 2`, or the reverse) is malformed, which is an error.
 
 ```
 model: {
