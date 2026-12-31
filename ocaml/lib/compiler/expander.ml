@@ -19616,9 +19616,8 @@ let lower_lets_on_own ctx (lbs : let_binding list) : Ir.let_entry list =
 (* Every indexed reference, [init] binder and [where] guard the model writes is
    checked here against the dimensions in [ctx.domains]. Resolution checks the
    references it meets by the same rules ([Index_resolver.align_items] and
-   [check_slot]), but it never meets a [let] nothing uses or a family member
-   its guard prunes, and it substitutes each binder's level before it looks at
-   an index, so two dimensions that share a label are told apart only here. *)
+   [check_slot]) on binder values that carry their dimension, but it never meets
+   a [let] nothing uses or a family member its guard prunes. *)
 
 (** Whether every binder an expression can read is known where it is checked.
     The body of an indexed or shaped [let] may read a binder of the declaration
