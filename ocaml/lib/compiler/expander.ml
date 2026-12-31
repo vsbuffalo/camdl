@@ -5232,28 +5232,27 @@ let guard_cell ctx env ~loc tname items : (float, Diagnostics.diagnostic list) r
     [or] are evaluated, so a comparison that cannot be decided is reported
     whatever the other operand gives. *)
 let rec eval_guard ctx env ~loc (g : guard) : guard_outcome =
-  match Index_resolver.guard_view g with
-  | Both (a, b) ->
+  match g with
+  | GAnd (a, b) ->
     (match eval_guard ctx env ~loc a, eval_guard ctx env ~loc b with
      | Refused, _ | _, Refused -> Refused
      | Holds, Holds -> Holds
      | Fails, _ | _, Fails -> Fails)
-  | Either (a, b) ->
+  | GOr (a, b) ->
     (match eval_guard ctx env ~loc a, eval_guard ctx env ~loc b with
      | Refused, _ | _, Refused -> Refused
      | Fails, Fails -> Fails
      | Holds, _ | _, Holds -> Holds)
-  | Compare { lhs; op; rhs } ->
+  | GCmp (lhs, op, rhs) ->
     let written = Index_resolver.comparison_text lhs op rhs in
     let refused ds = refuse ctx ~loc ~written ds; Refused in
     let outcome b = if b then Holds else Fails in
     let value = function
-      | EIdent (n, _) ->
+      | GiName (n, _) ->
         Ok (match List.assoc_opt n env with
             | Some text -> Label { text; bound = true }
             | None -> Label { text = n; bound = false })
-      | EConst f -> Ok (Cell f)
-      | EIndex (name, items, _) ->
+      | GiLookup (name, items, _) ->
         (match Hashtbl.find_opt ctx.level_tables name with
          | Some (Rejected _) -> Error []
          | Some (Loaded { signature; cells }) ->
@@ -5263,19 +5262,17 @@ let rec eval_guard ctx env ~loc (g : guard) : guard_outcome =
              (levels_of_items ctx env ~loc ~subject:(Table name) ~base:name
                 ~axes:signature.lt_axes items)
          | None -> Result.map (fun f -> Cell f) (guard_cell ctx env ~loc name items))
-      | _ -> Error []
     in
     let right = match rhs with
       | GoNum f -> Ok (Cell f)
-      | GoName n -> value (EIdent (n, dummy_loc))
-      | GoExpr e -> value e
+      | GoIndex i -> value i
     in
     let share_dimension a b =
       List.exists (fun (d : Domain_registry.domain_info) ->
         Domain_registry.lookup_level ctx.domains d.id b <> None)
         (Domain_registry.domains_containing_level ctx.domains a)
     in
-    let against_number = match rhs with GoNum _ -> true | GoName _ | GoExpr _ -> false in
+    let against_number = match rhs with GoNum _ -> true | GoIndex _ -> false in
     match value lhs, right with
     | _ when already_refused ctx ~loc written -> refused []
     | Error a, Error b -> refused (a @ b)
@@ -7080,6 +7077,20 @@ let expand_transition_name ctx tname : string list option =
     in
     Some names
 
+(** Applies [f] to every name in an index position of a guard's operand: the
+    operand itself when it is a name, and otherwise the indices of its lookup,
+    nested lookups included. The names of the tables are not visited. An index
+    that is neither a name nor a lookup is refused by
+    [Index_resolver.check_slot] (E431). *)
+let guard_index_names f index =
+  let rec in_index = function
+    | EIdent (s, _) -> f s
+    | EIndex (_, items, _) ->
+      List.iter (function IPosn e | INamed (_, e) | IStage e -> in_index e) items
+    | _ -> ()
+  in
+  in_index (expr_of_guard_index index)
+
 (** Validate that every identifier in a guard is a loop variable or a
     dimension level. A parameter or compartment cannot be compared at compile
     time, and any other name is a misspelling: left alone it is compared as a
@@ -7117,37 +7128,26 @@ let check_guard_compile_time ?(loc = Diagnostics.no_loc)
         ~hint:"a guard compares index variables with each other or with a \
                dimension level; check the spelling of the level name" ()
   in
-  let rec walk_expr = function
-    | EIdent (s, _) -> check_ident s
-    | EIndex (_, items, _) ->
-      List.iter (function IPosn e | INamed (_, e) | IStage e -> walk_expr e) items
-    | _ -> ()
-  in
   let is_numeric_cell = function
-    | EIndex (tname, _, _) ->
+    | GiLookup (tname, _, _) ->
       (match table_class_of ctx tname with
        | Numeric_table _ -> true
        | Not_a_table | List_table _ | Level_table _ | Refused_table -> false)
-    | _ -> false
+    | GiName _ -> false
   in
-  let rec walk g =
-    match Index_resolver.guard_view g with
-    | Both (a, b) | Either (a, b) -> walk a; walk b
-    | Compare { lhs; op; rhs } ->
-      let rhs_e = match rhs with
-        | GoNum _ -> None
-        | GoName n -> Some (EIdent (n, dummy_loc))
-        | GoExpr e -> Some e in
+  let rec walk = function
+    | GAnd (a, b) | GOr (a, b) -> walk a; walk b
+    | GCmp (lhs, op, rhs) ->
       let errors_before = count_errors ctx in
       (* A bare name compared with a numeric cell is a threshold, which
          [Index_resolver.check_guard] refuses as one (E284, E431). *)
-      let against e other =
-        match e with
-        | EIdent _ when is_numeric_cell other -> ()
-        | e -> walk_expr e in
-      (match rhs_e with
-       | None -> walk_expr lhs
-       | Some r -> against lhs r; against r lhs);
+      let against i other =
+        match i with
+        | GiName _ when is_numeric_cell other -> ()
+        | i -> guard_index_names check_ident i in
+      (match rhs with
+       | GoNum _ -> guard_index_names check_ident lhs
+       | GoIndex r -> against lhs r; against r lhs);
       if count_errors ctx <> errors_before then
         note_refused ctx ~loc (Index_resolver.comparison_text lhs op rhs)
   in
@@ -7160,15 +7160,9 @@ let loop_vars_of_indices indices =
     | IComp v | IStages (v, _)            -> [v]
   ) indices
 
-let render_index_binding = function
-  | IBind (v, d)       -> Printf.sprintf "%s in %s" v d
-  | IComp v            -> Printf.sprintf "%s in compartments" v
-  | IStages (v, c)     -> Printf.sprintf "%s in stages(%s)" v c
-  | IConsec (v, vn, d) -> Printf.sprintf "(%s, %s) in consecutive(%s)" v vn d
-
 let family_head family indices =
   Printf.sprintf "%s[%s]" family
-    (String.concat ", " (List.map render_index_binding indices))
+    (String.concat ", " (List.map Index_resolver.render_binding indices))
 
 (** The shared detection behind every "a family's members must differ"
     check (E421 for effect families, E422 for transition families). [members] pairs each expanded member with
@@ -18324,24 +18318,6 @@ let check_shadowing ctx =
         ()
   ) ctx.let_bindings
 
-(** Does binder [v] occur in a `where` predicate? A predicate names index
-    variables directly (never expressions), so this is a name comparison. *)
-let rec gexpr_mentions v = function
-  | EIdent (s, _) -> s = v
-  | EIndex (_, items, _) ->
-    List.exists (function IPosn e | INamed (_, e) | IStage e -> gexpr_mentions v e) items
-  | _ -> false
-
-let rec guard_mentions v = function
-  | GEq (a, b) | GNeq (a, b) -> a = v || b = v
-  | GTab (_, idxs, _, operand) ->
-    List.mem v idxs
-    || (match operand with GoName n -> n = v | GoExpr e -> gexpr_mentions v e | GoNum _ -> false)
-  | GCmp (lhs, _, operand) ->
-    gexpr_mentions v lhs
-    || (match operand with GoName n -> n = v | GoExpr e -> gexpr_mentions v e | GoNum _ -> false)
-  | GAnd (g1, g2) | GOr (g1, g2) -> guard_mentions v g1 || guard_mentions v g2
-
 (** Does binder [v] occur free in [e]? Descent stops at an inner `sum` that
     rebinds [v]: that occurrence belongs to the inner binder. E283 forbids
     the shadowing, so the arm matters only for a program that is already in
@@ -18370,6 +18346,19 @@ let rec expr_mentions v (e : expr) : bool =
   | EList es          -> List.exists (expr_mentions v) es
   | ERange (lo, hi)   -> expr_mentions v lo || expr_mentions v hi
   | EConst _ | EUnit _ | EObsAccess _ | ERunMember _ -> false
+
+(** {!expr_mentions} for a [where] predicate. The table of a lookup is not an
+    index variable, so only its indices count. *)
+and guard_mentions v = function
+  | GCmp (lhs, _, rhs) ->
+    guard_index_mentions v lhs
+    || (match rhs with GoIndex i -> guard_index_mentions v i | GoNum _ -> false)
+  | GAnd (a, b) | GOr (a, b) -> guard_mentions v a || guard_mentions v b
+
+and guard_index_mentions v = function
+  | GiName (n, _) -> n = v
+  | GiLookup (_, items, _) ->
+    List.exists (function IPosn e | INamed (_, e) | IStage e -> expr_mentions v e) items
 
 (** E283: reject a `sum` bound variable that shadows an enclosing index or
     bound variable.
@@ -18539,33 +18528,6 @@ let check_no_shadowing ctx =
     one transition per stratum with a summed rate, `sum(q in dim where …,
     …)`. It is a warning because a model may want per-pair flows. *)
 let check_quadratic_coupling ctx =
-  let rec mentions v = function
-    | EConst _ | EUnit _ -> false
-    | EIdent (n, _) -> n = v
-    | EIndex (n, items, _) ->
-      n = v || List.exists (function IPosn e | INamed (_, e) | IStage e -> mentions v e) items
-    | EBinOp (_, l, r) -> mentions v l || mentions v r
-    | EUnOp (_, e) -> mentions v e
-    | ESum (sv, _, g, b, _) ->
-      if sv = v then false   (* inner sum rebinds v (E283); stop *)
-      else (match g with Some g -> guard_mentions v g | None -> false) || mentions v b
-    | ESumStages (sv, _, b, _) -> sv <> v && mentions v b
-    | ECond (p, t, f) -> mentions v p || mentions v t || mentions v f
-    | EFuncCall (_, args) -> List.exists (fun (_, e) -> mentions v e) args
-    | EList es -> List.exists (mentions v) es
-    | ERange (lo, hi) -> mentions v lo || mentions v hi
-    | EObsAccess _ -> false
-    | ERunMember _ -> false
-  and guard_mentions v = function
-    | GEq (a, b) | GNeq (a, b) -> a = v || b = v
-    | GTab (_, idxs, _, operand) ->
-      List.mem v idxs
-      || (match operand with GoName n -> n = v | GoExpr e -> mentions v e | GoNum _ -> false)
-    | GCmp (lhs, _, operand) ->
-      mentions v lhs
-      || (match operand with GoName n -> n = v | GoExpr e -> mentions v e | GoNum _ -> false)
-    | GAnd (g1, g2) | GOr (g1, g2) -> guard_mentions v g1 || guard_mentions v g2
-  in
   let stoich_ref_vars ((_, items) : stoich_ref) =
     List.filter_map (function
       | IPosn (EIdent (v, _)) | INamed (_, EIdent (v, _)) -> Some v
@@ -18584,7 +18546,7 @@ let check_quadratic_coupling ctx =
     in
     let offending = List.exists (fun (v, d) ->
       count_dim d >= 2 && not (List.mem v stoich_vars)
-      && List.exists (mentions v) (trans_dynamics_exprs tr.trdyn)
+      && List.exists (expr_mentions v) (trans_dynamics_exprs tr.trdyn)
     ) dims in
     if offending then
       Diagnostics.warning ctx.diags ~code:"W105" ~loc:Diagnostics.no_loc
@@ -19990,18 +19952,10 @@ let lower_stage_forms ctx : unit =
       if List.mem_assoc n vars then
         stage_var_misused ~loc:at n (List.assoc n vars)
           "is compared in a `where` predicate" in
-    let rec walk_ge = function
-      | EIdent (s, _) -> name s
-      | EIndex (_, items, _) ->
-        List.iter (function IPosn e | INamed (_, e) | IStage e -> walk_ge e) items
-      | _ -> ()
-    in
     match g with
-    | GEq (a, b) | GNeq (a, b) -> name a; name b
-    | GTab (_, idx, _, _) -> List.iter name idx
     | GCmp (lhs, _, rhs) ->
-      walk_ge lhs;
-      (match rhs with GoExpr e -> walk_ge e | GoName n -> name n | GoNum _ -> ())
+      guard_index_names name lhs;
+      (match rhs with GoIndex i -> guard_index_names name i | GoNum _ -> ())
     | GAnd (a, b) | GOr (a, b) -> guard vars at a; guard vars at b
 
   (* One index that is not a stage location. *)

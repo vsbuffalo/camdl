@@ -1273,25 +1273,18 @@ guard_expr:
 
 guard_index_expr:
   | id = IDENT
-      { EIdent (id, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
+      { GiName (id, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
   | base = IDENT LBRACKET args = separated_nonempty_list(COMMA, guard_index_arg) RBRACKET
-      { EIndex (base, args, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
+      { GiLookup (base, args, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
 
 guard_index_arg:
   | e = guard_index_expr
-      { IPosn e }
+      { IPosn (expr_of_guard_index e) }
   | lbl = axis_label EQ e = guard_index_expr
-      { INamed (lbl, e) }
+      { INamed (lbl, expr_of_guard_index e) }
 
 guard_atom:
-  | lhs = guard_index_expr op = relop rhs = guard_operand
-      { match lhs, op, rhs with
-        | EIdent (a, _), REq, GoExpr (EIdent (b, _)) -> GEq (a, b)
-        | EIdent (a, _), RNe, GoExpr (EIdent (b, _)) -> GNeq (a, b)
-        | EIndex (t, items, _), op, GoNum f
-          when List.for_all (function IPosn (EIdent _) -> true | _ -> false) items ->
-          GTab (t, List.map (function IPosn (EIdent (s, _)) -> s | _ -> "") items, op, GoNum f)
-        | _ -> GCmp (lhs, op, rhs) }
+  | lhs = guard_index_expr op = relop rhs = guard_operand { GCmp (lhs, op, rhs) }
   | LPAREN g = guard_expr RPAREN { g }
 
 relop:
@@ -1307,7 +1300,7 @@ guard_operand:
   | f = FLOAT          { GoNum f }
   | MINUS i = INT      { GoNum (-. float_of_int i) }
   | MINUS f = FLOAT    { GoNum (-. f) }
-  | e = guard_index_expr { GoExpr e }
+  | e = guard_index_expr { GoIndex e }
 
 (* ── Index bindings ─────────────────────────────────────────────────────── *)
 

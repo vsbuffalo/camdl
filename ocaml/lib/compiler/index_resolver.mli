@@ -73,6 +73,9 @@ val push_sum_binder :
   binder_env ->
   binder_env
 
+(** One index binding as written: [a in age]. *)
+val render_binding : Ast.index_binding -> string
+
 (** Looks up the innermost active binder named [var]. *)
 val lookup_binder : binder_env -> string -> binder_entry option
 
@@ -162,21 +165,11 @@ val check_init_bindings :
   bindings:Ast.index_binding list ->
   Diagnostics.diagnostic list
 
-(** A [where] guard with every spelling of a comparison read as one form: a
-    left-hand index expression, an operator, and a number or index expression.
-    [rhs] is never [Ast.GoName]. *)
-type guard_view =
-  | Compare of { lhs : Ast.expr; op : Ast.relop; rhs : Ast.guard_operand }
-  | Both of Ast.guard * Ast.guard
-  | Either of Ast.guard * Ast.guard
-
-val guard_view : Ast.guard -> guard_view
-
 (** A guard as camdl source. [neq] is how `!=` is printed. *)
 val format_guard : ?neq:string -> Ast.guard -> string
 
 (** One comparison as a diagnostic quotes it: [where rk[a] == r]. *)
-val comparison_text : Ast.expr -> Ast.relop -> Ast.guard_operand -> string
+val comparison_text : Ast.guard_index -> Ast.relop -> Ast.guard_operand -> string
 
 (** An [E284] diagnostic: a predicate that cannot be decided when the model is
     compiled. Its hint states the comparisons a guard accepts. *)

@@ -314,34 +314,23 @@ and index_tree env pos (e : expr) : D.expr_tree =
     TIdent { nr_name = s; nr_kind = noted env s loc (kind_of_index env pos s) }
   | _ -> tree env pos e
 
-and guard_operand_tree env pos : Ast.guard_operand -> D.expr_tree = function
-  | GoNum f  -> D.TConst f
-  | GoName n ->
-    D.TIdent { nr_name = n; nr_kind = noted env n dummy_loc (kind_of_index env pos n) }
-  | GoExpr e -> index_tree env pos e
+and guard_index env pos (i : Ast.guard_index) : D.expr_tree =
+  index_tree env pos (expr_of_guard_index i)
 
 and guard env pos : Ast.guard -> D.guard = function
-  | GEq (a, b)  -> D.GEq (a, b)
-  | GNeq (a, b) -> D.GNeq (a, b)
-  | GTab (t, idx, op, GoNum f) ->
-    D.GTable { gt_table = t; gt_indices = idx; gt_op = rel_op op;
-               gt_operand = D.GoNum f }
-  | GTab (t, idx, op, GoName n) ->
-    D.GTable { gt_table = t; gt_indices = idx; gt_op = rel_op op;
-               gt_operand = D.GoName n }
-  | GTab (t, idx, op, GoExpr rhs) ->
-    let lhs =
-      D.TIndex
-        ( { nr_name = t; nr_kind = kind_of_head env pos t },
-          List.map
-            (fun s ->
-              D.IPositional (D.TIdent { nr_name = s; nr_kind = kind_of_index env pos s }))
-            idx )
-    in
-    D.GCmp { gc_lhs = lhs; gc_op = rel_op op; gc_rhs = index_tree env pos rhs }
-  | GCmp (lhs, op, operand) ->
-    D.GCmp { gc_lhs = index_tree env pos lhs; gc_op = rel_op op;
-             gc_rhs = guard_operand_tree env pos operand }
+  | GCmp (GiName (a, _), REq, GoIndex (GiName (b, _))) -> D.GEq (a, b)
+  | GCmp (GiName (a, _), RNe, GoIndex (GiName (b, _))) -> D.GNeq (a, b)
+  | GCmp (GiLookup (t, idx, _), op, GoNum f)
+    when List.for_all (function IPosn (EIdent _) -> true | _ -> false) idx ->
+    D.GTable { gt_table = t;
+               gt_indices =
+                 List.filter_map (function IPosn (EIdent (s, _)) -> Some s | _ -> None) idx;
+               gt_op = rel_op op; gt_operand = D.GoNum f }
+  | GCmp (lhs, op, rhs) ->
+    D.GCmp { gc_lhs = guard_index env pos lhs; gc_op = rel_op op;
+             gc_rhs = (match rhs with
+               | GoNum f -> D.TConst f
+               | GoIndex i -> guard_index env pos i) }
   | GAnd (a, b) -> D.GAnd (guard env pos a, guard env pos b)
   | GOr (a, b)  -> D.GOr (guard env pos a, guard env pos b)
 

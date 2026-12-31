@@ -95,32 +95,44 @@ type un_op = Neg | Exp | Log | Sqrt | Abs | Floor | Ceil
                    stratified [I] is accepted where [projected = I] is error
                    E280. *)
 
-(** A comparison in a [where] predicate between a table cell and a number,
-    [dist[p, q] < 20]. It is separate from {!bin_op} so that a predicate cannot
-    contain arbitrary arithmetic. *)
+(** The comparison operator of a [where] predicate. It is separate from
+    {!bin_op} so that a predicate cannot contain arbitrary arithmetic. *)
 type relop = RLt | RLe | RGt | RGe | REq | RNe
 
-(** The right-hand side of a comparison in a [where] predicate. *)
-type guard_operand =
-  | GoNum  of float
-      (** A number literal. *)
-  | GoName of string
-      (** A bare name on the right of a numeric table-cell comparison. *)
-  | GoExpr of expr
-      (** A general static index expression (bare ident or nested [level(D)]
-          table lookup, with positional or named axes). *)
+(** What a [where] predicate may read: a name, or a cell of a table selected
+    by index expressions. *)
+type guard_index =
+  | GiName of string * loc
+      (** An index variable of the declaration, or a level name. *)
+  | GiLookup of string * index_item list * loc
+      (** [dist[p, q]], [dist[src = p, dst = q]] or [province_of[d]]: a cell
+          of a constant numeric table, or the level a [level(D)] table gives.
+          An index may itself be a [level(D)] lookup. *)
 
+(** The right-hand side of a comparison in a [where] predicate. *)
+and guard_operand =
+  | GoNum   of float
+      (** A number literal, the only thing a numeric cell is compared with. *)
+  | GoIndex of guard_index
+
+(** A [where] predicate: a condition on index values, decided by the compiler
+    for each combination of a declaration's indices, keeping the combinations
+    where it holds.
+
+    It filters the members of a transition, intervention or reactive
+    intervention family and the terms of a [sum]. A comparison is between two
+    levels of one dimension, by [==] or [!=], or between a constant table's
+    cell and a number; never with a parameter or a compartment, because the
+    set of members is fixed before the model runs. The parser builds any
+    comparison of the shape below, and [Index_resolver.check_guard] refuses
+    the ones that mean nothing.
+
+    {@camdl[
+      wane2[a in age] : R[a] --> S[a] @ mu * R[a] where a == adult
+      let near = sum(p in patch, sum(q in patch where dist[p, q] < 20, 1))
+    ]} *)
 and guard =
-  | GEq  of string * string
-      (** [a == b]: the two sides name the same level. *)
-  | GNeq of string * string
-      (** [a != b]. *)
-  | GTab of string * string list * relop * guard_operand
-      (** [dist[p, q] < 20]: simple positional numeric table comparison. *)
-  | GCmp of expr * relop * guard_operand
-      (** Generalized static comparison: level equality ([mixing[a] == g],
-          [province_of[district_of[v]] == north]) or named/nested numeric table
-          comparison ([distance[src = p, dst = q] < 50]). *)
+  | GCmp of guard_index * relop * guard_operand
   | GAnd of guard * guard
   | GOr  of guard * guard
 
@@ -229,6 +241,12 @@ and expr =
 (** Which kind of member a run-rooted reference names: an entry of the
     [quantities] block, or an observation stream. *)
 and run_namespace = NsQuantities | NsObservations
+
+(** The expression a guard's operand is, for the index slots and resolver
+    functions that take any expression. *)
+let expr_of_guard_index = function
+  | GiName (n, l) -> EIdent (n, l)
+  | GiLookup (t, items, l) -> EIndex (t, items, l)
 
 (** Whether a compartment holds whole individuals ([Integer], the default) or
     a continuous quantity ([Real], written [W : real]), such as an

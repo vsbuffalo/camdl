@@ -357,43 +357,22 @@ let relop_str = function
 
 (* ── Guards ──────────────────────────────────────────────────────────────── *)
 
-type guard_view =
-  | Compare of { lhs : Ast.expr; op : Ast.relop; rhs : Ast.guard_operand }
-  | Both of Ast.guard * Ast.guard
-  | Either of Ast.guard * Ast.guard
-
-let guard_view (g : Ast.guard) : guard_view =
-  let name s = Ast.EIdent (s, Ast.dummy_loc) in
-  let operand = function
-    | Ast.GoName n -> Ast.GoExpr (name n)
-    | (Ast.GoNum _ | Ast.GoExpr _) as o -> o
-  in
-  match g with
-  | Ast.GEq (a, b) -> Compare { lhs = name a; op = Ast.REq; rhs = Ast.GoExpr (name b) }
-  | Ast.GNeq (a, b) -> Compare { lhs = name a; op = Ast.RNe; rhs = Ast.GoExpr (name b) }
-  | Ast.GTab (t, idxs, op, o) ->
-    let items = List.map (fun s -> Ast.IPosn (name s)) idxs in
-    Compare { lhs = Ast.EIndex (t, items, Ast.dummy_loc); op; rhs = operand o }
-  | Ast.GCmp (lhs, op, o) -> Compare { lhs; op; rhs = operand o }
-  | Ast.GAnd (a, b) -> Both (a, b)
-  | Ast.GOr (a, b) -> Either (a, b)
+let format_guard_index i = format_index_expr (Ast.expr_of_guard_index i)
 
 let format_operand = function
   | Ast.GoNum f -> Printf.sprintf "%g" f
-  | Ast.GoName n -> n
-  | Ast.GoExpr e -> format_index_expr e
+  | Ast.GoIndex i -> format_guard_index i
 
 let comparison_text lhs op rhs =
-  Printf.sprintf "where %s %s %s" (format_index_expr lhs) (relop_str op)
+  Printf.sprintf "where %s %s %s" (format_guard_index lhs) (relop_str op)
     (format_operand rhs)
 
-let rec format_guard ?(neq = "!=") g =
-  match guard_view g with
-  | Compare { lhs; op; rhs } ->
-    Printf.sprintf "%s %s %s" (format_index_expr lhs)
+let rec format_guard ?(neq = "!=") = function
+  | Ast.GCmp (lhs, op, rhs) ->
+    Printf.sprintf "%s %s %s" (format_guard_index lhs)
       (if op = Ast.RNe then neq else relop_str op) (format_operand rhs)
-  | Both (a, b) -> Printf.sprintf "%s and %s" (format_guard ~neq a) (format_guard ~neq b)
-  | Either (a, b) -> Printf.sprintf "%s or %s" (format_guard ~neq a) (format_guard ~neq b)
+  | Ast.GAnd (a, b) -> Printf.sprintf "%s and %s" (format_guard ~neq a) (format_guard ~neq b)
+  | Ast.GOr (a, b) -> Printf.sprintf "%s or %s" (format_guard ~neq a) (format_guard ~neq b)
 
 let undecidable_error ~loc ~message ?detail () =
   Diagnostics.mk_error ~code:"E284" ~loc ~message ?detail
@@ -411,22 +390,21 @@ type operand =
   | Compartment_binder of string
   | Numeric_cell
   | List_cell of { name : string; kind : string }
-  | Not_indexable of string   (* a parameter, compartment or unknown name *)
+  | Not_indexable of string   (* an indexed parameter, compartment or unknown name *)
   | Refused_operand           (* reported where it is declared *)
 
-let classify_operand ~table reg env ~loc (e : Ast.expr)
+let classify_operand ~table reg env ~loc (i : Ast.guard_index)
     : operand * Diagnostics.diagnostic list =
   let checked name axes items =
     check_reference ~table reg env ~loc ~subject:(Table name) ~base:name ~axes ~items in
-  match e with
-  | Ast.EConst f -> (Number f, [])
-  | Ast.EIdent (name, _) ->
+  match i with
+  | Ast.GiName (name, _) ->
     (match lookup_binder env name with
      | Some { kind = BK_domain dim; source_text; _ } ->
        (Level { dim; origin = source_text }, [])
      | Some { kind = BK_comp; _ } -> (Compartment_binder name, [])
      | None -> (Bare name, []))
-  | Ast.EIndex (name, items, _) ->
+  | Ast.GiLookup (name, items, _) ->
     (match table name with
      | Level_table lt ->
        let out = Domain_registry.find_by_id reg lt.lt_out_dim in
@@ -437,19 +415,17 @@ let classify_operand ~table reg env ~loc (e : Ast.expr)
      | List_table { kind; _ } -> (List_cell { name; kind }, [])
      | Not_a_table -> (Not_indexable name, [])
      | Refused_table -> (Refused_operand, []))
-  | _ -> (Not_indexable (format_index_expr e), [])
 
 let check_comparison ~table reg env ~loc ~lhs ~(op : Ast.relop) ~rhs
     : Diagnostics.diagnostic list =
   let text = comparison_text lhs op rhs in
   let dim_name d = (Domain_registry.find_by_id reg d).Domain_registry.name in
   let known_level name = Domain_registry.domains_containing_level reg name <> [] in
-  let lhs_s = format_index_expr lhs and rhs_s = format_operand rhs in
+  let lhs_s = format_guard_index lhs and rhs_s = format_operand rhs in
   let l, l_ds = classify_operand ~table reg env ~loc lhs in
   let r, r_ds = match rhs with
     | Ast.GoNum f -> (Number f, [])
-    | Ast.GoName n -> classify_operand ~table reg env ~loc (Ast.EIdent (n, Ast.dummy_loc))
-    | Ast.GoExpr e -> classify_operand ~table reg env ~loc e
+    | Ast.GoIndex i -> classify_operand ~table reg env ~loc i
   in
   let level_error message detail = [ level_consumer_error ~loc ~message ?detail () ] in
   let ordering_error d =
@@ -576,9 +552,9 @@ let check_comparison ~table reg env ~loc ~lhs ~(op : Ast.relop) ~rhs
   in
   l_ds @ r_ds @ own
 
-let rec check_guard ~table reg env ~loc g : (string * Diagnostics.diagnostic list) list =
-  match guard_view g with
-  | Both (a, b) | Either (a, b) ->
+let rec check_guard ~table reg env ~loc : Ast.guard -> (string * Diagnostics.diagnostic list) list =
+  function
+  | GAnd (a, b) | GOr (a, b) ->
     check_guard ~table reg env ~loc a @ check_guard ~table reg env ~loc b
-  | Compare { lhs; op; rhs } ->
+  | GCmp (lhs, op, rhs) ->
     [ (comparison_text lhs op rhs, check_comparison ~table reg env ~loc ~lhs ~op ~rhs) ]
