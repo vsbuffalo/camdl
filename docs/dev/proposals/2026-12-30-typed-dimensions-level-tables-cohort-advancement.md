@@ -681,6 +681,46 @@ declaration metadata read the same resolved order and expansion records. At the
 `Typed_model` cutover these modules and their tests are kept, the adapter is
 replaced, and lowering is compared against the fixtures of §8.3.
 
+**Where a dimension's identity is known.** An index passes through three
+representations, and its dimension is attached to the first two.
+
+1. _Source._ Before anything is expanded, `check_index_dimensions` gives each
+   index variable the `Domain_id.t` of the dimension its binder names, and
+   judges every index and guard the model writes, including those in a `let`
+   that nothing reads and in members a guard removes. It reports every fault it
+   finds. `Expr_sites` lists what it visits, and the build fails when the syntax
+   tree gains a declaration or field that the list does not account for.
+2. _Member environment._ While one member of a family is expanded, each variable
+   is bound to an `index_val` with its label, or to the compartment that a
+   `c in compartments` binder stands for. `levels_of_items` is the only function
+   that turns an index of a reference into a level, and it accepts a variable
+   only when its domain is the axis's. Guards compare domains in the same way.
+3. _Name._ `cell_name` and `member_name` join the labels into a flat name such
+   as `S_child_north`, and `cell_offset` turns the levels into a table position.
+   The dimension is erased here. From this point the compiler and the IR hold
+   strings and numbers.
+
+A reference that the source check missed therefore still meets a comparison of
+domains before its name is formed. It has no value, and the compile ends with an
+internal error (E001) if nothing else was reported. The source check remains the
+only judge of a member that a guard removes, which is never resolved, and of a
+`let` that nothing reads, whose failure to resolve is otherwise recorded in the
+IR as text and does not stop the compile. It is also the only one that can say
+where a variable was bound.
+
+Two parts of this boundary are conventions of the expander and are not enforced
+by its types. A family's own members are named from the labels of its own
+binders, by code that joins strings at each kind of declaration. After erasure,
+two declarations can expand to one name, which the duplicate-name check refuses
+by comparing the expanded strings.
+
+The [typed-algebra proposal](2026-12-03-typed-algebra-compiler.md) removes the
+boundary. Elaboration (its §3.1) resolves each reference once, so an indexed
+reference in `Typed_model` holds `index_val`s (§4.1) under one binder
+representation (§4.2), and no expression that has passed elaboration contains an
+unresolved index. The source check and the member environment are then one step,
+and names are formed only when `Typed_model` is lowered to the IR.
+
 **Delivery order.** The milestones are implemented in the order A0, A1, B, C, D,
 E, F. A1 comes directly after A0 because the lookup of §3.1 compiles today and
 reads the wrong cells. The order is a priority, and the dependencies are
