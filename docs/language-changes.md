@@ -16,46 +16,98 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 ## 2026-12-30 — Malformed references and guards are errors, not dropped terms
 
 **What.** Constructs that compiled to a missing transition, a zero term or a
-wrong name are refused:
+wrong name are refused.
 
-- a dimension with no levels, from `[]` or a file column with no rows
-  (**E428**);
-- in a `where` guard, a numeric table cell compared with another cell or an
-  indexed parameter (**E284**), with a level (**E431**), or indexed wrongly
-  (**E202**, **E263**, **E326**, **E332**, **E333**). Both operands of `and` and
-  `or` are checked;
-- an index that is not a level of the axis it is used on (**E263**), in every
-  indexed reference, including a `let`, a member its `where` guard removes and
-  the body of a `sum` that selects no level;
-- in a `let` that nothing reads, an index naming a level of another dimension
-  (**E263**) or the wrong number of indices (**E202**, **E299**);
-- a variable that ranges over a dimension, where a family is indexed by a
-  compartment (**E398**);
-- a variable that ranges over a dimension, read as a number or as the name of a
-  compartment, parameter or table (**E431**). With `kind = [S, I]`,
-  `mv[k in kind] : k[low] --> …` read `S[low]` and `I[low]`;
-- an `advance(D)` declaration that breaks a rule of its own (**E429**), also
-  when its `where` guard is false;
-- indices on a name that takes none (**E299**, or **E100** when the name is not
-  declared). `gamma[child]` is no longer read as a separate parameter named
+- **An index that is not a level of its axis is E263** wherever it is written,
+  also in a `let` that nothing reads, in a member that the `where` guard removes
+  and in the body of a `sum` that selects no level. Those three compiled.
+  Elsewhere the same mistake was **E100** or **E503**.
+- **A `let` that nothing reads is checked for its number of indices** (**E202**,
+  **E299**).
+- **An index on a name that takes none is E299**, or **E100** when the name is
+  not declared. `gamma[child]` is no longer read as a separate parameter named
   `gamma_child`.
+- **A variable that ranges over a dimension is not a name or a number**
+  (**E431**). With `kind = [S, I]`, `k[low]` read the compartments `S[low]` and
+  `I[low]`. With `age = [beta, alpha]`, a rate that wrote the variable itself,
+  as in `a * S[a]`, read the parameters `beta` and `alpha`.
+- **A variable that ranges over a dimension is not an index of a family that is
+  indexed by a compartment** (**E398**).
+- **A guard that compares two level names, as in `where low == low`, is E431**,
+  since neither name says which dimension is meant.
+- **A dimension with no levels is E428**, from `[]` or from a file column with
+  no rows. Every declaration indexed by it compiled to nothing. A level listed
+  twice is **E428** too.
 
-**Migration.** To compare two table cells in a guard, precompute a 0/1 mask
-table and test it:
+**Migration.**
 
 ```
-# old: accepted, and the guard was always false
-inf[p in patch, q in patch] : S[p] --> I[p] @ r * S[p] where w[p] < w[q]
-# new
-inf[p in patch, q in patch] : S[p] --> I[p] @ r * S[p] where lower[p, q] != 0
+# old                                              # new
+rec[a in age] : I[a] --> @ gamma[child] * I[a]     rec[a in age] : I[a] --> @ gamma_child * I[a]
+mv[k in kind] : k[low] --> @ mu * k[low]           mv[c in compartments] : c[low] --> @ mu * c[low]
+risk = []                                          # remove it, with what is indexed by it
 ```
 
-Remove an empty dimension together with the declarations indexed by it, and
-write `gamma_child` where that is the declared name. To stand for several
-compartments, write one declaration for each or bind `c in compartments`.
+For a number per level, declare a table over the dimension and read it at the
+variable: `r[a] * S[a]`. Correct the spelling of a level that **E263** names, or
+remove the unused `let` it stands in.
+
+**Changed codes.** These were refused before and are refused with another code:
+
+| Mistake                                                  | Was         | Is                     |
+| -------------------------------------------------------- | ----------- | ---------------------- |
+| unknown source of a dimension, `age = load(...)`         | E275        | E428                   |
+| unknown level on an indexed parameter, `k[top]`          | E100        | E263                   |
+| a table cell in a guard with the wrong number of indices | E284        | E202                   |
+| a table cell in a guard compared with a level            | E284        | E431                   |
+| a table cell in a guard compared with another cell       | E001        | E284                   |
+| a numeric table cell as an index, `mu[w[a]]`             | E263        | E431                   |
+| rows missing from the file of a table                    | E211, a row | E211, once for a table |
+
+To compare two table cells in a guard, give the comparison a 0/1 table of its
+own and test that: `where lower[p, q] != 0`.
 
 **Newly accepted.** A `level(D)` lookup may name the cell an initial condition
-sets: `init { S[mixing[a0]] = 100 }`.
+sets: `init { S[mixing[a0]] = 100 }`. A table cell in a guard may name its axes:
+`where dist[src = p, dst = q] < 50`.
+
+---
+
+## 2026-12-30 — Dimension and forcing files are checked like table files
+
+**What.** The files that `read(...)` in `dimensions {}` and `data = "..."` in
+`forcing {}` name now pass the header and row checks that table files already
+passed. These files compiled before, some of them to another model:
+
+- **A header with a blank column name is E383.** Several programs export a table
+  with its row numbers in a first column that has no name. That first cell was
+  dropped, so every column was read one place to the left and the levels of
+  `age` in the file below were `0` and `1`.
+- **A column name that appears twice in the header is E383.**
+- **A row with more or fewer cells than the header is E206.** A row too short to
+  reach the dimension's column was skipped, and its level was missing.
+- **A blank cell in the column a dimension reads its levels from is E428.** In
+  the first column it gave a level named after the cell to its right.
+
+**Migration.** Correct the file. Name the unnamed first column or drop it, and
+compare results from models that read such a file:
+
+```
+	age	n
+0	low	1
+1	high	2
+```
+
+becomes
+
+```
+row	age	n
+0	low	1
+1	high	2
+```
+
+From R, write the file with `row.names = FALSE`; from pandas, with
+`index = False`.
 
 ---
 
@@ -83,8 +135,15 @@ sets: `init { S[mixing[a0]] = 100 }`.
    level with a number, or writing an ambiguous untyped literal comparison in
    `where` is refused with **E431**.
 
-No breaking changes to valid models (only ambiguous bare-literal-only `where`
-guards with no dimension binder are now refused with **E431**).
+**Diagnostics.** A fault in the declaration of a `level(D)` table is **E430**. A
+fault in its file has the code a numeric table's file has: **E206** for a row of
+the wrong width, **E207** for an index that is not a level of its axis, **E208**
+for a repeated index, **E211** for a missing row and **E383** for a column that
+is missing, unnamed, repeated or read by nothing. A cell that is not a level of
+`D` is **E430**.
+
+This adds syntax. The guards and references it refuses that compiled before are
+listed in "Malformed references and guards are errors" above.
 
 ---
 
@@ -134,6 +193,13 @@ dimension without `order_by` is now rejected at compile time.
 - **Diagnostic:** `E399` naming the construct, source file, column, and
   `order_by` migration.
 
+```
+# old
+dimensions { age = read("ages.tsv", column = "age") }
+# new
+dimensions { age = read("ages.tsv", column = "age", order_by = "youngest") }
+```
+
 ---
 
 ## 2026-12-30 — Nominal dimension checking on index binders (`E398`)
@@ -161,6 +227,18 @@ labels are now rejected at compile time.
   declarations per level).
 - **Diagnostic:** `E398` naming the reference, expected and actual `level(...)`
   types, axis label, and binding site.
+
+```
+# old: accepted when `age` and `risk` share level names
+tables { mu[risk] : rate 'per_day = [0.1, 0.2] }
+transitions { die[a in age] : I[a] --> @ mu[a] * I[a] }
+# new: say which risk level each age has
+tables {
+  mu[risk]     : rate 'per_day = [0.1, 0.2]
+  risk_of[age] : level(risk)   = [low, high]
+}
+transitions { die[a in age] : I[a] --> @ mu[risk_of[a]] * I[a] }
+```
 
 ---
 
