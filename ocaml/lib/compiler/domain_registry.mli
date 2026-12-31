@@ -15,8 +15,6 @@ module Domain_id : sig
   type t
 
   val equal : t -> t -> bool
-  val compare : t -> t -> int
-  val to_int : t -> int
 end
 
 (** A level of a specific dimension: its nominal identity and 0-based position
@@ -57,13 +55,11 @@ type level_source =
   | Src_file of { path : string; column : string; order_by : string option }
   | Src_synthesized_stage
 
-(** Immutable metadata recorded for one registered dimension. *)
+(** Immutable metadata recorded for one registered dimension. Its level labels
+    are read with {!level_names}. *)
 type domain_info = {
   id : Domain_id.t;
   name : string;
-  levels : string list;
-      (** Immutable level labels in order; an {!index_val}'s [ordinal] is its
-          0-based index here. *)
   ordering : ordering;
   source : level_source;
   loc : Diagnostics.loc;
@@ -109,7 +105,8 @@ val names : t -> string list
 (** Level labels of a dimension, in order, or [None] when [name] is undeclared. *)
 val level_names_opt : t -> string -> string list option
 
-(** Level labels of [id] in order. *)
+(** Level labels of [id] in order; an {!index_val}'s [ordinal] is its 0-based
+    index here. *)
 val level_names : t -> Domain_id.t -> string list
 
 (** Number of levels of [id]. *)
@@ -155,9 +152,6 @@ val as_ordered :
 (** Adjacent [(level_i, level_{i+1})] pairs of an ordered dimension, in order.
     Returns [[]] when the dimension has fewer than two levels. *)
 val adjacent_pairs : ordered_domain -> (index_val * index_val) list
-
-(** Nominal identity of the witnessed ordered dimension. *)
-val ordered_id : ordered_domain -> Domain_id.t
 
 (** Provenance of the witnessed ordering. *)
 val ordered_source : ordered_domain -> order_source

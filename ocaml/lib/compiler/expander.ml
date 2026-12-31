@@ -4050,7 +4050,7 @@ let dim_value_index ctx ~loc dim_name value_name =
     (match Domain_registry.lookup_level ctx.domains info.id value_name with
      | Some v -> float_of_int v.ordinal
      | None ->
-       let values = info.levels in
+       let values = Domain_registry.level_names ctx.domains info.id in
        Diagnostics.error ctx.diags
          ~code:"E263" ~loc
          ~message:(Printf.sprintf
@@ -11468,7 +11468,7 @@ let resolve_level_tables ctx : unit =
                                  "%s row %d: table '%s' key '%s' in column '%s' is not a level of dimension '%s'"
                                  path !row_num td.tname k ax.label dinfo.name)
                                ~hint:(Printf.sprintf "valid levels of '%s': %s"
-                                        dinfo.name (String.concat ", " dinfo.levels))
+                                        dinfo.name (String.concat ", " (Domain_registry.level_names ctx.domains dinfo.id)))
                                ()
                          done;
                          if !key_ok then begin
@@ -11504,7 +11504,7 @@ let resolve_level_tables ctx : unit =
                                      "%s row %d: table '%s' value '%s' for key (%s) is not a level of dimension '%s'"
                                      path !row_num td.tname raw_v key_desc out_dim_name)
                                    ~hint:(Printf.sprintf "valid levels of '%s': %s"
-                                            out_dim_name (String.concat ", " out_info.levels))
+                                            out_dim_name (String.concat ", " (Domain_registry.level_names ctx.domains out_info.id)))
                                    ()
                            end
                          end
@@ -11657,7 +11657,7 @@ let resolve_level_tables ctx : unit =
                           "level(%s) table '%s': cell '%s' at key (%s) is not a level of dimension '%s'"
                           out_dim_name td.tname lv key_desc out_dim_name)
                         ~hint:(Printf.sprintf "valid levels of '%s': %s"
-                                 out_dim_name (String.concat ", " out_info.levels))
+                                 out_dim_name (String.concat ", " (Domain_registry.level_names ctx.domains out_info.id)))
                         ();
                       [])
                  | _ ->
