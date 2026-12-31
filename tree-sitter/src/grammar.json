@@ -2030,7 +2030,7 @@
               },
               {
                 "type": "STRING",
-                "value": "and"
+                "value": "or"
               },
               {
                 "type": "SYMBOL",
@@ -2041,7 +2041,7 @@
         },
         {
           "type": "PREC_LEFT",
-          "value": 1,
+          "value": 2,
           "content": {
             "type": "SEQ",
             "members": [
@@ -2051,7 +2051,7 @@
               },
               {
                 "type": "STRING",
-                "value": "or"
+                "value": "and"
               },
               {
                 "type": "SYMBOL",

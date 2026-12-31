@@ -392,3 +392,47 @@ events { advance : add(advance, level) at advance }
           (identifier))
         (at_schedule
           (identifier))))))
+
+================================================================================
+and binds tighter than or in a guard
+================================================================================
+
+let x = sum(i in d where i == a or i == b and i != c, I[i])
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (let_decl
+      (identifier)
+      (expr
+        (sum_expr
+          (identifier)
+          (identifier)
+          (where_clause
+            (guard_expr
+              (guard_expr
+                (guard_atom
+                  (identifier)
+                  (relop)
+                  (guard_operand
+                    (identifier))))
+              (guard_expr
+                (guard_expr
+                  (guard_atom
+                    (identifier)
+                    (relop)
+                    (guard_operand
+                      (identifier))))
+                (guard_expr
+                  (guard_atom
+                    (identifier)
+                    (relop)
+                    (guard_operand
+                      (identifier)))))))
+          (expr
+            (index_expr
+              (identifier)
+              (index_item
+                (expr
+                  (identifier))))))))))

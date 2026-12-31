@@ -348,8 +348,8 @@ module.exports = grammar({
     guard_expr: ($) =>
       choice(
         $.guard_atom,
-        prec.left(1, seq($.guard_expr, "and", $.guard_expr)),
         prec.left(1, seq($.guard_expr, "or", $.guard_expr)),
+        prec.left(2, seq($.guard_expr, "and", $.guard_expr)),
       ),
 
     // A comparison (`q != p`, `band_of[c] == preschool`, `dist[src = p, dst = q]
