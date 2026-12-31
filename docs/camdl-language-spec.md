@@ -3245,6 +3245,13 @@ For the five levels of `age` this gives four pairs, `(a0_5, a5_15)`,
 transitions per compartment and patch. The last level has no outgoing
 transition.
 
+The binder may head any declaration that takes index binders, except a `noise`
+driver (**E387**) and a table-backed forcing (**E229**), which take plain
+dimensions. The name bound as `a_next` hides a level of the same name. A member
+is named and read by its first level: `let older[(a, a_next) in
+consecutive(age)] = S[a_next]` is read as `older[a5_15]`, which is `S[a15_50]`.
+The `let` has no member at the last level, so `older[a65p]` is **E263**.
+
 A chain of consecutive transitions through sub-stages of one compartment gives
 it an Erlang-distributed residence time:
 

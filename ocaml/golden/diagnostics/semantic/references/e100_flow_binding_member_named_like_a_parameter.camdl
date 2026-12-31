@@ -1,0 +1,22 @@
+# invariant: a flow binding read at a level it has no member for is not the parameter of that name
+# spec: §9.4
+# expect: E100 Error
+time_unit = 'days
+dimensions { age = [young, middle, old] }
+compartments { S, I }
+stratify(by = age)
+parameters { b : rate in [0.0, 1.0] }
+parameters { seen_old : count in [0, 10] }
+transitions { t[a in age] : S[a] --> I[a] @ b * S[a] }
+observations {
+  cases {
+    columns { t : time, n : count }
+    let seen[(a, nx) in consecutive(age)] = incidence(t[nx])
+    projected = seen[old]
+    covers = closing_at(t, 1 'days)
+    emit_schedule = every 1 'days
+    n ~ poisson(rate = projected)
+  }
+}
+init { S[a in age] = 100  I[a in age] = 1 }
+simulate { from = 0 'days  to = 10 'days }

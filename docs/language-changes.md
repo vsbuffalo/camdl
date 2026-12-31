@@ -13,6 +13,26 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## 2026-12-30 — `consecutive(D)` in the head of an indexed `let`
+
+**What.** `let older[(a, a_next) in consecutive(age)] = S[a_next]` now binds
+both variables, so `older[young]` is `S[middle]` with
+`age = [young, middle, old]`. Before, the second variable was dropped: the model
+was refused with **E100**, or, when the variable had the name of a level, read
+that level. `let older[(a, old) in consecutive(age)] = S[old]` gave `S[old]` at
+every member.
+
+Reading such a `let` at the last level, which has no next one, is **E263**. A
+flow binding in `observations {}` read at a level it has no member for is
+**E100**; it could read a parameter whose name was the binding's joined to the
+level.
+
+**Migration.** None for a model that was refused. Compare results from a model
+whose second variable has the name of a level. In a family that reads the `let`
+at every level, leave the last one out: `where a != old`.
+
+---
+
 ## 2026-12-30 — A member of an indexed `let` may not share its name with another declaration
 
 **What.** The members of an indexed `let` are named by joining the `let`'s name

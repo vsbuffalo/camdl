@@ -119,6 +119,44 @@ simulate { from = 0 'days  to = 10 'days }
   check "one class" one_class (transitions "a1");
   check "a range of one class" one_class (transitions "a1..a1")
 
+(* The next level of the pair a `let` over `consecutive(D)` is read at, whatever
+   its variable is called: a level of [D] by the same name does not take its
+   place. [body] is inlined at the use when it reads a parameter and is a shared
+   binding when it does not. *)
+let test_let_over_consecutive_reads_the_next_level () =
+  let model ~older ~use = Printf.sprintf {|
+time_unit = 'days
+dimensions { age = [young, middle, old] }
+compartments { S, I }
+stratify(by = age)
+parameters { beta : rate in [0.01, 1.0] }
+%s
+transitions {
+  inf[a in age] : S[a] --> I[a] @ beta * S[a]
+  up_young : S[young]  --> S[middle] @ %s
+  up_mid   : S[middle] --> S[old]    @ %s
+}
+init { S[a in age] = 100 }
+simulate { from = 0 'days  to = 10 'days }
+|} older (use "young" "middle") (use "middle" "old") in
+  let compile older use = compile_ok ~label:older (model ~older ~use) in
+  let over_pairs next body =
+    compile (Printf.sprintf "let older[(a, %s) in consecutive(age)] = %s" next body) in
+  List.iter (fun next ->
+    let rates (d : Compiler.compile_detail) =
+      List.map (fun (t : Ir.transition) -> t.rate) d.model.transitions in
+    Alcotest.(check bool) (Printf.sprintf "inlined, next level called %s" next) true
+      (rates (compile "" (fun a b -> Printf.sprintf "beta * (S[%s] + S[%s])" b a))
+       = rates (over_pairs next (Printf.sprintf "beta * (S[%s] + S[a])" next)
+                     (fun a _ -> Printf.sprintf "older[%s]" a)));
+    let shared = over_pairs next (Printf.sprintf "S[%s]" next)
+        (fun a _ -> Printf.sprintf "beta * older[%s]" a) in
+    Alcotest.(check bool) (Printf.sprintf "shared, next level called %s" next) true
+      (shared.model.bindings
+       = [ { Ir.bname = "older_young"; bexpr = Ir.Pop "S_middle" };
+           { Ir.bname = "older_middle"; bexpr = Ir.Pop "S_old" } ]))
+    [ "a_next"; "old"; "middle" ]
+
 let () =
   let case name f = Alcotest.test_case name `Quick f in
   Alcotest.run "Ordered_dimensions"
@@ -127,4 +165,6 @@ let () =
         case "order_by sorts by key" test_order_by_sorts_by_key;
         case "consecutive over any number of levels"
           test_consecutive_over_any_number_of_levels;
+        case "a let over consecutive reads the next level"
+          test_let_over_consecutive_reads_the_next_level;
         case "columns of a dimension file" test_dimension_file_columns ] ]

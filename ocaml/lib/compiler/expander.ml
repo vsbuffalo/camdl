@@ -3975,6 +3975,52 @@ let resolve_binder_items ctx env ~loc ~kind ~name ~written
       if List.for_all Option.is_some values then Some (List.filter_map Fun.id values)
       else None
 
+(** The level after [level], the first of a pair of [consecutive(dim)], in the
+    indexed [let] [lb], read at [loc]. [Error] when [dim] has no order (E399) or
+    [level] is its last, where the [let] has no member (E263). *)
+let let_successor ctx ~loc (lb : let_binding) dim (level : Domain_registry.index_val)
+    : (Domain_registry.index_val, Diagnostics.diagnostic) result =
+  Result.bind
+    (Domain_registry.as_ordered ctx.domains level.domain
+       ~use:(diag_loc_of_ast_ctx ctx lb.lloc)
+       ~use_construct:(Printf.sprintf "consecutive(%s)" dim))
+    (fun ordered ->
+      let pairs = Domain_registry.adjacent_pairs ordered in
+      match List.find_opt (fun (first, _) -> first = level) pairs with
+      | Some (_, next) -> Ok next
+      | None ->
+        let label = Domain_registry.level_label ctx.domains in
+        Error (Diagnostics.mk_error ~code:"E263" ~loc
+          ~message:(Printf.sprintf
+            "let binding '%s' has no member at '%s', the last level of '%s'"
+            lb.lname (label level) dim)
+          ~detail:(Printf.sprintf
+            "it is declared over consecutive(%s), one member per level that has a \
+             next one." dim)
+          ~hint:(if pairs = [] then Printf.sprintf
+                   "'%s' has one level, so `%s` has no member" dim lb.lname
+                 else Printf.sprintf
+                   "read it at %s; in a family over '%s', leave the last level out \
+                    with `where`"
+                   (String.concat ", " (List.map (fun (first, _) -> label first) pairs)) dim)
+          ()))
+
+(** The binders of the indexed [let] [lb] at the member [values], in the order
+    of its binders. A pair of [consecutive(D)] is read by its first level and
+    binds the next one too. *)
+let let_member_env ctx ~loc (lb : let_binding) (values : Index_resolver.value list)
+    : (member_env, Diagnostics.diagnostic) result =
+  List.fold_right2 (fun ib value env ->
+    Result.bind env (fun env ->
+      match ib, value with
+      | IConsec (v, v_next, dim), Index_resolver.At { level; _ } ->
+        Result.map (fun next ->
+          (v, value) :: (v_next, Index_resolver.at_level ctx.domains next) :: env)
+          (let_successor ctx ~loc lb dim level)
+      | (IBind (v, _) | IConsec (v, _, _) | IComp v | IStages (v, _)), _ ->
+        Ok ((v, value) :: env)))
+    lb.lindices values (Ok [])
+
 (** Flatten a nested EList into a depth-first left-to-right list of leaf exprs. *)
 let rec flatten_ast_list = function
   | EList es -> List.concat_map flatten_ast_list es
@@ -5499,7 +5545,16 @@ let rec resolve_expr ctx (env : member_env) (e : expr) : Ir.expr =
        | Some vs ->
          let concrete = cell_name ctx base_name vs in
          if List.mem concrete ctx.obs_flow_bindings then Ir.ObsFlowRef concrete
-         else resolve_ident_name ctx concrete ~loc:idx_loc)
+         else begin
+           let written = Index_resolver.format_ref name items in
+           refuse ctx ~loc:idx_loc ~written
+             [ Diagnostics.mk_error ~code:"E100" ~loc:idx_loc
+                 ~message:(Printf.sprintf
+                   "`%s` names no member of the flow binding '%s'" written base_name)
+                 ~hint:(Printf.sprintf "the stream's flow bindings are: %s"
+                   (String.concat ", " ctx.obs_flow_bindings)) () ];
+           Ir.Const 0.0
+         end)
     (* 1. Table → TableLookup with a single flattened linear index.
        For a table of dims [d1; d2; ...] with sizes [n1; n2; ...], the
        linear index is: i1*n2*n3*... + i2*n3*... + ... + iN.
@@ -5544,10 +5599,11 @@ let rec resolve_expr ctx (env : member_env) (e : expr) : Ir.expr =
                ~name:base_name ~written:name ~binders:lb.lindices items with
        | None -> Ir.Const 0.0
        | Some values ->
-      let inner_env = List.map2 (fun ib value ->
-        match ib with
-        | IBind (v, _) | IConsec (v, _, _) | IComp v | IStages (v, _) -> (v, value))
-        lb.lindices values in
+      match let_member_env ctx ~loc:idx_loc lb values with
+      | Error d ->
+        refuse ctx ~loc:idx_loc ~written:(Index_resolver.format_ref name items) [ d ];
+        Ir.Const 0.0
+      | Ok inner_env ->
       (* A state-only, context-independent per-coordinate let (e.g. N[l],
          I_lga[l]) is extracted once into a shared binding instead of being
          inlined at every use. Eligible bodies resolve against inner_env
@@ -6439,7 +6495,7 @@ let cartesian_product ?(loc = Diagnostics.no_loc) ibs ctx : member_env list =
       let use_construct = Printf.sprintf "consecutive(%s)" d in
       Option.map (fun (info : Domain_registry.domain_info) ->
         match Domain_registry.as_ordered ctx.domains info.id ~use:loc ~use_construct with
-        | Error diag -> Diagnostics.emit ctx.diags diag; []
+        | Error diag -> report ctx diag; []
         | Ok od ->
           (* One level has no pair, so the family has no member: a model
              written for any number of age classes holds with one. *)
@@ -19452,7 +19508,7 @@ let lower_lets_on_own ctx (lbs : let_binding list) : Ir.let_entry list =
           let use = EIndex (lb.lname,
                             List.map (fun l -> IPosn (EIdent (l, loc))) levels, loc) in
           of_result cell (resolve_on_own ctx use))
-          (cartesian_product lb.lindices ctx))
+          (cartesian_product ~loc:(diag_loc_of_ast_ctx ctx loc) lb.lindices ctx))
     lbs
 
 
@@ -19619,6 +19675,27 @@ let head_declared_over ctx ~loc ~name ~items (cls : indexed_name_class) =
 let check_indexed ctx sc ~loc ~subject ~over ?arity name items =
   List.iter (report ctx) (reference_diags ctx sc ~loc ~subject ~base:name ~over ?arity items)
 
+(** Reports a literal level at which the [let] [lb] has no member: the last
+    level of [D] in a slot bound by [consecutive(D)]. Resolution reports a
+    variable that reaches that level. *)
+let check_let_successors ctx sc ~loc (lb : let_binding) items =
+  let check ib (axis : Domain_registry.axis) e =
+    match ib, e with
+    | IConsec (_, _, dim), EIdent (name, _)
+      when Index_resolver.lookup_binder sc.cs_env name = None ->
+      Option.iter (fun level ->
+        Result.iter_error (report ctx) (let_successor ctx ~loc lb dim level))
+        (Domain_registry.lookup_level ctx.domains axis.domain name)
+    | _ -> ()
+  in
+  Result.iter (fun axes ->
+    match Index_resolver.align_items ~loc axes items
+            ~subject:(Named { kind = "let binding"; name = lb.lname }) with
+    | Ok aligned when List.compare_lengths aligned lb.lindices = 0 ->
+      List.iter2 (fun ib (axis, e) -> check ib axis e) lb.lindices aligned
+    | Ok _ | Error _ -> ())
+    (Domain_registry.resolve_dim_axes ctx.domains (dims_of_index_bindings lb.lindices))
+
 let is_compartment_binder env name =
   match Index_resolver.lookup_binder env name with
   | Some { kind = BK_comp; _ } -> true
@@ -19725,6 +19802,7 @@ let check_value ctx (sc : check_scope) (e : expr) : unit =
            if table_class_of ctx name <> Refused_table then
              report ctx (level_value_error ~loc ~name ~items ~out_dim)
          | (Indexed_let lb | Indexed_shaped_let lb) when not (List.mem lb.lname visiting) ->
+           if sc.cs_binders <> Until_used then check_let_successors ctx sc ~loc lb items;
            let bound = Index_resolver.env_of_bindings ctx.domains lb.lindices
                ~loc:(diag_loc_of_ast_ctx ctx lb.lloc) in
            walk (lb.lname :: visiting) { sc with cs_env = bound @ env } lb.lbody
