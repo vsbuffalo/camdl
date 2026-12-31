@@ -1,0 +1,394 @@
+================================================================================
+Level ranges in a dimension list
+================================================================================
+
+dimensions { cohort = [k00..k44, adult] }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (dimensions_block
+      (dim_entry
+        (identifier)
+        (dim_inline
+          (level_range
+            (identifier)
+            (identifier))
+          (identifier))))))
+
+================================================================================
+order_by on a dimension read
+================================================================================
+
+dimensions { cohort = read("f.tsv", column = "cohort", order_by = "ord") }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (dimensions_block
+      (dim_entry
+        (identifier)
+        (dim_read
+          (identifier)
+          (string)
+          (dim_read_kwarg
+            (identifier)
+            (string))
+          (dim_read_kwarg
+            (identifier)
+            (string)))))))
+
+================================================================================
+Level-valued tables
+================================================================================
+
+tables {
+  band_of[cohort] : level(band) = [a, b]
+  zone_of[place] : level(zone) = read("f.csv")
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (tables_block
+      (table_decl
+        (identifier)
+        (table_axes
+          (table_axis
+            (identifier)))
+        (level_kind
+          (identifier))
+        (expr
+          (list_expr
+            (expr
+              (identifier))
+            (expr
+              (identifier)))))
+      (table_decl
+        (identifier)
+        (table_axes
+          (table_axis
+            (identifier)))
+        (level_kind
+          (identifier))
+        (expr
+          (call_expr
+            (identifier)
+            (kw_arg
+              (expr
+                (string)))))))))
+
+================================================================================
+Nested and named lookups as indices
+================================================================================
+
+let x = mu[band_of[c]] + m[src = g[a]]
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (let_decl
+      (identifier)
+      (expr
+        (binary_expr
+          (expr
+            (index_expr
+              (identifier)
+              (index_item
+                (expr
+                  (index_expr
+                    (identifier)
+                    (index_item
+                      (expr
+                        (identifier))))))))
+          (expr
+            (index_expr
+              (identifier)
+              (index_item
+                (identifier)
+                (expr
+                  (index_expr
+                    (identifier)
+                    (index_item
+                      (expr
+                        (identifier)))))))))))))
+
+================================================================================
+Guard comparing a lookup with a level
+================================================================================
+
+transitions { t[c in cohort] : S[c] --> I[c] @ r where band_of[c] == preschool }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (transitions_block
+      (transition_decl
+        (identifier)
+        (index_bindings
+          (index_binding
+            (identifier)
+            (identifier)))
+        (stoich_ref_list
+          (stoich_ref
+            (identifier)
+            (index_items
+              (index_item
+                (expr
+                  (identifier))))))
+        (stoich_ref_list
+          (stoich_ref
+            (identifier)
+            (index_items
+              (index_item
+                (expr
+                  (identifier))))))
+        (expr
+          (identifier))
+        (where_clause
+          (guard_expr
+            (guard_atom
+              (guard_lookup
+                (identifier)
+                (guard_index_item
+                  (identifier)))
+              (relop)
+              (guard_operand
+                (identifier)))))))))
+
+================================================================================
+Guard comparing two lookups, joined by and / or
+================================================================================
+
+transitions { t[p in d, q in d] : S[p] --> I[q] @ r where g[p] == g[q] and p != q or (f[g[p]] != north) }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (transitions_block
+      (transition_decl
+        (identifier)
+        (index_bindings
+          (index_binding
+            (identifier)
+            (identifier))
+          (index_binding
+            (identifier)
+            (identifier)))
+        (stoich_ref_list
+          (stoich_ref
+            (identifier)
+            (index_items
+              (index_item
+                (expr
+                  (identifier))))))
+        (stoich_ref_list
+          (stoich_ref
+            (identifier)
+            (index_items
+              (index_item
+                (expr
+                  (identifier))))))
+        (expr
+          (identifier))
+        (where_clause
+          (guard_expr
+            (guard_expr
+              (guard_expr
+                (guard_atom
+                  (guard_lookup
+                    (identifier)
+                    (guard_index_item
+                      (identifier)))
+                  (relop)
+                  (guard_operand
+                    (guard_lookup
+                      (identifier)
+                      (guard_index_item
+                        (identifier))))))
+              (guard_expr
+                (guard_atom
+                  (identifier)
+                  (relop)
+                  (guard_operand
+                    (identifier)))))
+            (guard_expr
+              (guard_atom
+                (guard_expr
+                  (guard_atom
+                    (guard_lookup
+                      (identifier)
+                      (guard_index_item
+                        (guard_lookup
+                          (identifier)
+                          (guard_index_item
+                            (identifier)))))
+                    (relop)
+                    (guard_operand
+                      (identifier))))))))))))
+
+================================================================================
+Guard with named axes in a filtered sum
+================================================================================
+
+let x[a in d] = sum(i in d where dist[src = i, dst = a] < 50 and w[from = a, to = h[i]] >= -1.5, I[i])
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (let_decl
+      (identifier)
+      (index_bindings
+        (index_binding
+          (identifier)
+          (identifier)))
+      (expr
+        (sum_expr
+          (identifier)
+          (identifier)
+          (where_clause
+            (guard_expr
+              (guard_expr
+                (guard_atom
+                  (guard_lookup
+                    (identifier)
+                    (guard_index_item
+                      (identifier)
+                      (identifier))
+                    (guard_index_item
+                      (identifier)
+                      (identifier)))
+                  (relop)
+                  (guard_operand
+                    (number))))
+              (guard_expr
+                (guard_atom
+                  (guard_lookup
+                    (identifier)
+                    (guard_index_item
+                      (identifier))
+                    (guard_index_item
+                      (guard_lookup
+                        (identifier)
+                        (guard_index_item
+                          (identifier)))))
+                  (relop)
+                  (guard_operand
+                    (number))))))
+          (expr
+            (index_expr
+              (identifier)
+              (index_item
+                (expr
+                  (identifier))))))))))
+
+================================================================================
+advance with each schedule form
+================================================================================
+
+events {
+  promote : advance(cohort) at term_starts
+  yearly : advance(cohort) { every = 365 'days }
+  phased : advance(cohort) every 365 'days at_day 240
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (events_block
+      (intervention_decl
+        (identifier)
+        (advance_action
+          (identifier))
+        (at_schedule
+          (identifier)))
+      (intervention_decl
+        (identifier)
+        (advance_action
+          (identifier))
+        (recurring_kv
+          (expr
+            (unit_number
+              (number)
+              (unit_literal)))))
+      (intervention_decl
+        (identifier)
+        (advance_action
+          (identifier))
+        (expr
+          (unit_number
+            (number)
+            (unit_literal)))
+        (expr
+          (number))))))
+
+================================================================================
+advance as a reactive action
+================================================================================
+
+reactive_interventions { r : when observed(cases) > 3 { action = advance(cohort) } }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (reactive_interventions_block
+      (reactive_decl
+        (identifier)
+        (trigger_pred
+          (expr
+            (binary_expr
+              (expr
+                (call_expr
+                  (identifier)
+                  (kw_arg
+                    (expr
+                      (identifier)))))
+              (expr
+                (number)))))
+        (reactive_kv
+          (reactive_action
+            (advance_action
+              (identifier))))))))
+
+================================================================================
+level and advance remain usable as names
+================================================================================
+
+tables { level[age] : level(level) = [advance] }
+events { advance : add(advance, level) at advance }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (tables_block
+      (table_decl
+        (identifier)
+        (table_axes
+          (table_axis
+            (identifier)))
+        (level_kind
+          (identifier))
+        (expr
+          (list_expr
+            (expr
+              (identifier)))))))
+  (declaration
+    (events_block
+      (intervention_decl
+        (identifier)
+        (stoich_ref
+          (identifier))
+        (expr
+          (identifier))
+        (at_schedule
+          (identifier))))))

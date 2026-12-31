@@ -4,6 +4,9 @@
 // tree-sitter grammar for the camdl DSL.
 //
 // Refresh history:
+//   2026-12-30 — typed dimensions: level ranges (`k00..k44`), `order_by` on a
+//                dimension read, `level(DIM)` tables, guard comparisons over
+//                nested and named lookups, and `advance(DIM)`.
 //   2026-12-01 — table declarations (`name[axis, ...] : kind 'unit? ([]|[N])? = expr`)
 //                and schedule list expressions (`at summer_start`, `at campaigns[p]`,
 //                `at date_range(...)`, `at = <schedule>`).
@@ -84,20 +87,26 @@ module.exports = grammar({
         field("source", choice($.dim_inline, $.dim_read)),
       ),
 
-    dim_inline: ($) => seq("[", commaSep(field("level", $.identifier)), "]"),
+    dim_inline: ($) =>
+      seq("[", commaSep(choice(field("level", $.identifier), $.level_range)), "]"),
 
-    // e.g. read_levels("path.csv", col = "patch")
+    // An inclusive run of levels with numeric suffixes, e.g. `k00..k44`.
+    level_range: ($) =>
+      seq(field("start", $.identifier), "..", field("end", $.identifier)),
+
+    // e.g. read("cohorts.tsv", column = "cohort", order_by = "ordinal")
     dim_read: ($) =>
       seq(
         field("fn", $.identifier),
         "(",
         field("path", $.string),
         ",",
-        field("col_kw", $.identifier),
-        "=",
-        field("col", $.string),
+        commaSep1($.dim_read_kwarg),
         ")",
       ),
+
+    dim_read_kwarg: ($) =>
+      seq(field("key", $.identifier), "=", field("value", $.string)),
 
     // ── Compartments ─────────────────────────────────────────────────────
 
@@ -177,26 +186,33 @@ module.exports = grammar({
 
     tables_block: ($) => seq("tables", "{", repeat($.table_decl), "}"),
 
-    // NAME [AXIS, ...]? : KIND [UNIT]? ([] | [INT])? = EXPR
+    // NAME [AXIS, ...]? : (KIND | level(DIM)) [UNIT]? ([] | [INT])? = EXPR
     table_decl: ($) =>
       seq(
         field("name", $.identifier),
         optional(field("axes", $.table_axes)),
         ":",
-        field("kind", $.param_kind),
+        field("kind", choice($.param_kind, $.level_kind)),
         optional(field("unit", $.unit_literal)),
         optional(field("cell", $.table_cell_bracket)),
         "=",
         field("value", $.expr),
       ),
 
+    // `level(DIM)`: the cells are levels of a declared dimension. `level` stays
+    // usable as a name, because it is a keyword only in this position.
+    level_kind: ($) => seq("level", "(", field("dim", $.identifier), ")"),
+
     table_axes: ($) => seq("[", commaSep1($.table_axis), "]"),
 
     table_axis: ($) =>
       choice(
-        seq(field("label", $.identifier), ":", field("dim", $.identifier)),
+        seq(field("label", $._axis_label), ":", field("dim", $.identifier)),
         field("dim", $.identifier),
       ),
+
+    // A table axis may be labelled `from` or `to`, which are reserved elsewhere.
+    _axis_label: ($) => choice($.identifier, "from", "to"),
 
     // Cell cardinality after the kind/unit: `[]` (variable-length list) or
     // `[N]` (fixed-size cell, e.g. `real[6]`).
@@ -336,26 +352,36 @@ module.exports = grammar({
         prec.left(1, seq($.guard_expr, "or", $.guard_expr)),
       ),
 
+    // A comparison (`q != p`, `band_of[c] == preschool`, `dist[src = p, dst = q]
+    // < 50`). Which operand and operator combinations are meaningful is a
+    // semantic check in the compiler.
     guard_atom: ($) =>
       choice(
-        seq(field("left", $.identifier), "==", field("right", $.identifier)),
-        seq(field("left", $.identifier), "!=", field("right", $.identifier)),
-        // table guard: `T[i, j] <relop> <operand>` (e.g. `dist[p, q] < 50`) —
-        // carves a stratified reduction's support from a lookup table.
         seq(
-          field("table", $.identifier),
-          "[",
-          commaSep1(field("idx", $.identifier)),
-          "]",
+          field("left", $._guard_index_expr),
           field("op", $.relop),
-          field("value", $.guard_operand),
+          field("right", $.guard_operand),
         ),
         seq("(", $.guard_expr, ")"),
       ),
 
     relop: (_) => choice("<", "<=", ">", ">=", "==", "!="),
 
-    guard_operand: ($) => choice($.number, $.identifier),
+    guard_operand: ($) =>
+      choice(seq(optional("-"), $.number), $._guard_index_expr),
+
+    _guard_index_expr: ($) => choice($.identifier, $.guard_lookup),
+
+    // A table lookup in a guard. Its indices are names or further lookups, never
+    // arithmetic, so it is narrower than index_expr.
+    guard_lookup: ($) =>
+      seq(field("name", $.identifier), "[", commaSep1($.guard_index_item), "]"),
+
+    guard_index_item: ($) =>
+      choice(
+        seq(field("key", $._axis_label), "=", field("value", $._guard_index_expr)),
+        field("expr", $._guard_index_expr),
+      ),
 
     // ── Index bindings  [a in age, (a, a_next) in consecutive(age)] ──────
 
@@ -391,7 +417,7 @@ module.exports = grammar({
 
     index_item: ($) =>
       choice(
-        seq(field("key", $.identifier), "=", field("value", $.expr)),
+        seq(field("key", $._axis_label), "=", field("value", $.expr)),
         field("expr", $.expr),
       ),
 
@@ -513,7 +539,14 @@ module.exports = grammar({
           field("count", $.expr),
           ")",
         ),
+        // Parsed here so that the compiler can refuse it by name.
+        $.advance_action,
       ),
+
+    // `advance(DIM)`: move every occupant one level along an ordered dimension.
+    // `advance` stays usable as a name, because it is a keyword only in this
+    // position.
+    advance_action: ($) => seq("advance", "(", field("dim", $.identifier), ")"),
 
     // ── Interventions / events (same shape) ──────────────────────────────
 
@@ -606,6 +639,19 @@ module.exports = grammar({
           field("period", $.expr),
           "at_day",
           field("day", $.expr),
+          optional($.where_clause),
+        ),
+        // advance(DIM), with any of the three schedule forms above
+        seq(
+          field("name", $.identifier),
+          optional(field("indices", $.index_bindings)),
+          ":",
+          $.advance_action,
+          choice(
+            seq("at", field("schedule", $.at_schedule)),
+            seq("{", repeat($.recurring_kv), "}"),
+            seq("every", field("period", $.expr), "at_day", field("day", $.expr)),
+          ),
           optional($.where_clause),
         ),
       ),

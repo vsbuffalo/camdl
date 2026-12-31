@@ -46,6 +46,7 @@
   "tag"
   "transfer"
   "add"
+  "advance"
   "consecutive"
   "extends"
   "set"
@@ -89,6 +90,7 @@
 [
   "real"
   "integer"
+  "level"
 ] @type.builtin
 
 (dim_clause) @type             ; `dim 1`, `dim P`, `dim T^-1`, `dim P/T`, etc.
@@ -121,6 +123,7 @@
 [ "[" "]" ] @punctuation.bracket
 [ "(" ")" ] @punctuation.bracket
 [ "," ":" ] @punctuation.delimiter
+".." @operator                      ; level range, `k00..k44`
 
 ; ── Literals ──────────────────────────────────────────────────────────────────
 
@@ -182,6 +185,14 @@
 (param_prior pool_over: (identifier) @type)
 
 (dim_inline level: (identifier) @constant)
+(level_range start: (identifier) @constant)
+(level_range end:   (identifier) @constant)
+(dim_read fn: (identifier) @function.builtin)
+(dim_read_kwarg key: (identifier) @property)
+
+; The dimension named by a `level(DIM)` table kind or an `advance(DIM)` action.
+(level_kind     dim: (identifier) @type)
+(advance_action dim: (identifier) @type)
 
 ; ── Expressions — identifiers ─────────────────────────────────────────────────
 
@@ -231,7 +242,9 @@
 ; ── Guard expressions ─────────────────────────────────────────────────────────
 
 (guard_atom left:  (identifier) @variable)
-(guard_atom right: (identifier) @variable)
+(guard_operand (identifier) @variable)
+(guard_lookup name: (identifier) @variable)
+(guard_index_item key: (identifier) @property)
 
 ; ── Stratify ──────────────────────────────────────────────────────────────────
 

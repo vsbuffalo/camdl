@@ -1,5 +1,21 @@
 [
   {
+    "type": "advance_action",
+    "named": true,
+    "fields": {
+      "dim": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "arg_key",
     "named": true,
     "fields": {},
@@ -465,32 +481,22 @@
           }
         ]
       }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "level_range",
+          "named": true
+        }
+      ]
     }
   },
   {
     "type": "dim_read",
     "named": true,
     "fields": {
-      "col": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "string",
-            "named": true
-          }
-        ]
-      },
-      "col_kw": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "identifier",
-            "named": true
-          }
-        ]
-      },
       "fn": {
         "multiple": false,
         "required": true,
@@ -502,6 +508,42 @@
         ]
       },
       "path": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "string",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "dim_read_kwarg",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "dim_read_kwarg",
+    "named": true,
+    "fields": {
+      "key": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "value": {
         "multiple": false,
         "required": true,
         "types": [
@@ -748,20 +790,14 @@
     "type": "guard_atom",
     "named": true,
     "fields": {
-      "idx": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "identifier",
-            "named": true
-          }
-        ]
-      },
       "left": {
         "multiple": false,
         "required": false,
         "types": [
+          {
+            "type": "guard_lookup",
+            "named": true
+          },
           {
             "type": "identifier",
             "named": true
@@ -779,26 +815,6 @@
         ]
       },
       "right": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "identifier",
-            "named": true
-          }
-        ]
-      },
-      "table": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "identifier",
-            "named": true
-          }
-        ]
-      },
-      "value": {
         "multiple": false,
         "required": false,
         "types": [
@@ -840,6 +856,84 @@
     }
   },
   {
+    "type": "guard_index_item",
+    "named": true,
+    "fields": {
+      "expr": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "guard_lookup",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "key": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "from",
+            "named": false
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "to",
+            "named": false
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "guard_lookup",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "guard_lookup",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "guard_index_item",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "guard_operand",
     "named": true,
     "fields": {},
@@ -847,6 +941,10 @@
       "multiple": false,
       "required": true,
       "types": [
+        {
+          "type": "guard_lookup",
+          "named": true
+        },
         {
           "type": "identifier",
           "named": true
@@ -964,8 +1062,16 @@
         "required": false,
         "types": [
           {
+            "type": "from",
+            "named": false
+          },
+          {
             "type": "identifier",
             "named": true
+          },
+          {
+            "type": "to",
+            "named": false
           }
         ]
       },
@@ -1160,6 +1266,10 @@
       "required": false,
       "types": [
         {
+          "type": "advance_action",
+          "named": true
+        },
+        {
           "type": "iv_kv",
           "named": true
         },
@@ -1294,6 +1404,48 @@
         ]
       },
       "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "level_kind",
+    "named": true,
+    "fields": {
+      "dim": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "level_range",
+    "named": true,
+    "fields": {
+      "end": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "start": {
         "multiple": false,
         "required": true,
         "types": [
@@ -1885,6 +2037,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "advance_action",
+          "named": true
+        },
         {
           "type": "transfer_kwarg",
           "named": true
@@ -2495,8 +2651,16 @@
         "required": false,
         "types": [
           {
+            "type": "from",
+            "named": false
+          },
+          {
             "type": "identifier",
             "named": true
+          },
+          {
+            "type": "to",
+            "named": false
           }
         ]
       }
@@ -2546,6 +2710,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "level_kind",
+            "named": true
+          },
           {
             "type": "param_kind",
             "named": true
@@ -2978,6 +3146,10 @@
     "named": false
   },
   {
+    "type": "..",
+    "named": false
+  },
+  {
     "type": "/",
     "named": false
   },
@@ -3031,6 +3203,10 @@
   },
   {
     "type": "add",
+    "named": false
+  },
+  {
+    "type": "advance",
     "named": false
   },
   {
@@ -3179,6 +3355,10 @@
   },
   {
     "type": "let",
+    "named": false
+  },
+  {
+    "type": "level",
     "named": false
   },
   {
