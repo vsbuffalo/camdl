@@ -3557,6 +3557,14 @@ let stage_expansion ctx (tname : string) : residence option =
 let residence_of ctx (comp : string) : residence option =
   List.find_opt (fun (r : residence) -> r.res_compartment = comp) ctx.residences
 
+(** The dimensions of compartment [comp] that stratify the population:
+    {!comp_dims} without the stage dimension of an Erlang dwell. *)
+let population_dims ctx (comp : string) : string list =
+  let dims = comp_dims ctx comp in
+  match residence_of ctx comp with
+  | Some r -> List.filter (fun d -> d <> r.res_stage_dim) dims
+  | None -> dims
+
 (** Whether [items], the indices written on a reference to the staged
     compartment of [r], make it a residence reference: every population
     dimension indexed and no stage. *)
@@ -13092,9 +13100,8 @@ let resolve_action_target ctx ~name ~loc ~verb env comp idxs =
        indexed and no stage. `add` enters stage 1, as every inflow does; `set`
        is refused (E366), because a total has no single meaning across the
        stages. *)
-    let pop_dims = List.filter (fun d -> d <> r.res_stage_dim) (comp_dims ctx base) in
     (match resolve_dim_items ctx env ~loc ~kind:(verb ^ " target") ~name:base
-             ~written:comp ~dims:pop_dims idxs with
+             ~written:comp ~dims:(population_dims ctx base) idxs with
      | None -> None
      | Some vs ->
     let cell = cell_name ctx base vs in
@@ -13270,7 +13277,7 @@ let resolve_action_endpoint ctx env ~name:iv_name ~loc (e : expr) : endpoint opt
            group :: groups (List.filteri (fun i _ -> i >= k) cells)
        in
        Some { ep_base = base;
-              ep_dims = List.filter (fun d -> d <> r.res_stage_dim) (comp_dims ctx base);
+              ep_dims = population_dims ctx base;
               ep_cells = groups (expand_compartment_name ctx base) }
      | Some r when is_residence_ref r items ->
        let stage_cell level =
@@ -13488,11 +13495,8 @@ let resolve_intervention_action ctx env ~name ~family ~loc ~binders (action : ac
            | Some r ->
              let items =
                List.filter_map (fun d ->
-                 if d = r.res_stage_dim then None
-                 else match dim_levels_or_empty ctx d with
-                   | l :: _ -> Some l
-                   | [] -> None)
-                 (comp_dims ctx r.res_compartment) in
+                 List.nth_opt (dim_levels_or_empty ctx d) 0)
+                 (population_dims ctx r.res_compartment) in
              Printf.sprintf "; to move one stage of '%s', name it as `%s`"
                r.res_compartment
                (stage_reference_text r.res_compartment items 1)
@@ -13787,17 +13791,11 @@ let validate_advance ctx ~(iv : intervention_decl) ~(kind : Ir.intervention_kind
                  ) tr.trsrc
                | _ -> ()
              ) ctx.orig_transitions;
-             let pop_dims_of cname =
-               let all = comp_dims ctx cname in
-               match residence_of ctx cname with
-               | Some r -> List.filter (fun d -> d <> r.res_stage_dim) all
-               | None -> all
-             in
              let enrolled = ref [] in
              let unaffected = ref [] in
              let real_conflicts = ref [] in
              List.iter (fun (cd : compartment_decl) ->
-               let pdims = pop_dims_of cd.cname in
+               let pdims = population_dims ctx cd.cname in
                if List.mem dim pdims then
                  match cd.ckind with
                  | Real -> real_conflicts := cd.cname :: !real_conflicts
@@ -19554,11 +19552,9 @@ let reference_diags ctx env ~loc ~subject ~base ~over items =
 (** What a compartment is declared over, as [items] index it: a residence
     reference leaves out the stage. *)
 let compartment_over ctx cname items =
-  let dims = comp_dims ctx cname in
   match residence_of ctx cname with
-  | Some r when is_residence_ref r items ->
-    Over_dims (List.filter (fun d -> d <> r.res_stage_dim) dims)
-  | _ -> Over_dims dims
+  | Some r when is_residence_ref r items -> Over_dims (population_dims ctx cname)
+  | Some _ | None -> Over_dims (comp_dims ctx cname)
 
 (** The diagnostics of [c\[items\]] under [c in compartments]: those it draws
     for each compartment [c] ranges over, each reported once, naming the
