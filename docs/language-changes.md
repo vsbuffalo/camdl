@@ -91,8 +91,9 @@ compartments and unaffected families are excluded and reported by
 placements (in `interventions {}` or `reactive_interventions {}`, indexed,
 guarded, `at_day`, `< 2` levels, unknown dim, real family carrying `D`, no
 eligible families) are refused with **E429**; unordered file-read dimensions are
-refused with **E399**; `hyper_erlang` families carrying `D` are refused with
-**E368**. No breaking changes to existing models.
+refused with **E399**. A `hyper_erlang` dwell is refused on any stratified
+compartment (**E248**), so no such family can carry `D`. No breaking changes to
+existing models.
 
 ---
 

@@ -1,8 +1,9 @@
-(* Milestone C: Scheduled cohort advancement (`advance(D)` in `events {}`).
-   Verifies lowering to simultaneous full-fraction transfers, same-family Erlang
-   stage preservation, mixed population shapes, excluded derived & unaffected
-   families, schedule sharing (no IR blowup), inspection metadata, contextual non-reservation of `advance`, and
-   every refusal (E429, E399, E368). *)
+(* Scheduled cohort advancement (`advance(D)` in `events {}`). Verifies lowering
+   to simultaneous full-fraction transfers, same-family Erlang stage
+   preservation, mixed population shapes, excluded derived and unaffected
+   families, one schedule shared by all transfers, the inspection summary, that
+   `advance` is not reserved, and the refusals of the declaration (E429, E399).
+   Fixtures under golden/diagnostics/semantic/advance/ hold further refusals. *)
 
 let with_temp_dir f =
   let base = Filename.get_temp_dir_name () in

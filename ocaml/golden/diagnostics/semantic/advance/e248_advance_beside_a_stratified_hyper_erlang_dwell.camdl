@@ -1,0 +1,15 @@
+# invariant: a stratified `hyper_erlang` dwell is refused where it is declared, before `advance` could move it
+# spec: §13.5
+# expect: E248 Error
+time_unit = 'days
+dimensions { age = [a0, a1] }
+compartments { E, I }
+stratify(by = age)
+transitions {
+  prog[a in age] : E[a] --> I[a] via hyper_erlang(
+    branch(label = fast, stages = 2, mean = 3 'days, weight = 0.5),
+    branch(label = slow, stages = 2, mean = 6 'days))
+}
+init { E[a in age] = 10  I[a in age] = 0 }
+events { promote : advance(age) at [1] }
+simulate { from = 0 'days  to = 2 'days }

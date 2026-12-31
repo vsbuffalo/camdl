@@ -5430,12 +5430,13 @@ Eligibility and timing rules:
   preserving all other population axes and same-family Erlang stages (`via
   erlang`, lowered as `GroupedTransfer`). Adding a new integer family carrying
   `DIM` automatically enrolls it; `camdlc inspect` reports the enrolled
-  families, excluded derived families, unaffected families, and generated
-  transfer count.
+  families, the derived compartments computed from them, the unaffected
+  families, and the generated transfer count.
 - **Derived compartments** hold no independent state and are excluded.
-- **Real compartments carrying `DIM`** are refused (**E429**), as are
-  `hyper_erlang` compartments carrying `DIM` (**E368**), and models with no
-  eligible integer family carrying `DIM` (**E429**).
+- **Real compartments carrying `DIM`** are refused (**E429**), as are models with
+  no eligible integer family carrying `DIM` (**E429**). A `hyper_erlang`
+  compartment never carries `DIM`, because that dwell is refused on a stratified
+  compartment (**E248**, §9.4.1).
 - **Simultaneous semantics (§13.10).** All generated transfers read the same
   snapshot after inflows (`add`) and (on discrete steps) after transitions.
   `advance(DIM)` drains 100% of every nonterminal source cell, so another
