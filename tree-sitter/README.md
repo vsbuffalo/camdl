@@ -7,10 +7,9 @@ Tree-sitter grammar for the [camdl](../) compartmental modelling DSL.
 Last refreshed against the language spec on **2026-12-30**. `check_corpus.sh`
 parses every committed `.camdl` file and lists the ones the grammar rejects.
 
-Not yet covered: `noise { ... }` and `reparameterizations { ... }` blocks, `let`
-bindings inside an observation stream, and derived compartments
-(`R : derived = N0 - S - I`). A model that uses one of these parses with an
-error node.
+The files it lists hold a syntax error on purpose: fixtures of the compiler's
+own refusals, such as `advance(cohort, setting)` or `order_by` on an inline
+dimension list.
 
 Surface covered:
 
@@ -46,6 +45,13 @@ Surface covered:
   column on a dimension read (`read("f.tsv", column = "c", order_by = "ord")`),
   and tables whose cells are levels (`band_of[cohort] : level(band) = [...]`).
 - The scheduled event action `advance(cohort)`.
+- Noise drivers (`noise { env[g in setting] : gamma_white_noise(...) }`), with
+  binders or, for a correlated process, bare axes.
+- `let` with binders (`let foi[a in age] = ...`), with a shape
+  (`let w : age * sex = [...]`), and inside an observation stream.
+- Derived compartments (`R : derived = N0 - S - I`) and
+  `reparameterizations { ... }`.
+- Sums over any number of binders and sums of a bare compartment (`sum(I)`).
 - Filtered sums (`sum(q in patch where dist[p, q] < 50 and q != p, I[q])`) and
   table guards in `where` clauses, including nested and named lookups
   (`band_of[c] == preschool`, `dist[src = i, dst = a] < 50`).
@@ -66,7 +72,7 @@ fragment.
 ```bash
 cd tree-sitter
 npm install
-npx tree-sitter generate   # produces src/parser.c
+npx -y tree-sitter-cli@0.22.6 generate   # produces src/parser.c
 ```
 
 To test against a model file:
