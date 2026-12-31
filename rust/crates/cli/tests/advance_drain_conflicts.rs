@@ -8,16 +8,10 @@
 //! names the source cell, the time, the amounts and the events. Every run has
 //! a store of its own, so no result is served from an earlier one.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+mod compiled_model;
+mod sim_store_cells;
 
-const BACKENDS: [&str; 3] = ["ode", "gillespie", "chain-binomial"];
-
-fn repo_root() -> PathBuf {
-    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
-    Path::new(&manifest).join("../../..").canonicalize().unwrap()
-}
+use compiled_model::{attempt, compile, Attempt, BACKENDS};
 
 /// A model whose only dynamics are its events: `S` stratified by `age` and
 /// `risk`, and `V` a single compartment that receives the competing drain.
@@ -34,72 +28,10 @@ fn model(events: &str) -> String {
     )
 }
 
-fn compile(dir: &Path, events: &str) -> PathBuf {
-    let source = dir.join("model.camdl");
-    let ir = dir.join("model.ir.json");
-    std::fs::write(&source, model(events)).unwrap();
-    let camdlc = repo_root().join("ocaml/_build/default/bin/camdlc.exe");
-    assert!(camdlc.exists(), "compiler missing at {}", camdlc.display());
-    let out = Command::new(camdlc)
-        .args([source.as_os_str(), "-o".as_ref(), ir.as_os_str()])
-        .output()
-        .expect("run camdlc");
-    assert!(
-        out.status.success(),
-        "camdlc refused the model with events\n{events}\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    ir
-}
-
-/// Compiles the model with `events` and runs it in a new directory with a new
-/// store. Returns the run's output and the text of its trajectory file, if it
-/// wrote one.
-fn run(events: &str, backend: &str, extra: &[&str]) -> (Output, Option<String>) {
+/// Compiles the model with `events` and runs it in a store of its own.
+fn run(events: &str, backend: &str, extra: &[&str]) -> Attempt {
     let dir = tempfile::tempdir().unwrap();
-    let ir = compile(dir.path(), events);
-    let trajectory = dir.path().join("trajectory.tsv");
-    let camdl = repo_root().join("rust/target/release/camdl");
-    assert!(camdl.exists(), "camdl missing at {}", camdl.display());
-    let out = Command::new(camdl)
-        .env_remove("CLICOLOR_FORCE")
-        .env("NO_COLOR", "1")
-        .env("CAMDL_SKIP_VERSION_CHECK", "1")
-        .arg("simulate")
-        .arg(&ir)
-        .arg("--store")
-        .arg(dir.path().join("store"))
-        .args(["--backend", backend, "--dt", "1", "--seed", "42", "-o"])
-        .arg(&trajectory)
-        .args(extra)
-        .output()
-        .expect("run camdl simulate");
-    (out, std::fs::read_to_string(&trajectory).ok())
-}
-
-/// The rows of a trajectory file, each a map from column name to value.
-fn trajectory_rows(text: &str) -> Vec<BTreeMap<String, String>> {
-    let mut lines = text.lines().filter(|l| !l.starts_with('#') && !l.is_empty());
-    let header: Vec<&str> = lines.next().expect("a header line").split('\t').collect();
-    lines
-        .map(|l| {
-            let cells: Vec<&str> = l.split('\t').collect();
-            assert_eq!(cells.len(), header.len(), "row does not match the header: {l}");
-            header.iter().zip(cells).map(|(h, c)| (h.to_string(), c.to_string())).collect()
-        })
-        .collect()
-}
-
-/// The message of the error that stopped the run.
-fn refusal(events: &str, backend: &str, extra: &[&str]) -> String {
-    let (out, _) = run(events, backend, extra);
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(!out.status.success(), "{backend}: the run was not refused with events\n{events}");
-    stderr
-        .lines()
-        .find_map(|l| l.strip_prefix("error: "))
-        .unwrap_or_else(|| panic!("{backend}: no error line in:\n{stderr}"))
-        .to_string()
+    attempt(&compile(dir.path(), "model", &model(events)), backend, "1", extra)
 }
 
 /// Asserts that the model with `advance` and the model with the transfers
@@ -108,7 +40,7 @@ fn refusal(events: &str, backend: &str, extra: &[&str]) -> String {
 /// drains the same cell.
 fn assert_same_refusal(advance: &str, written: &str, names: &[(&str, &str)], expected: &str) {
     for backend in BACKENDS {
-        let from_advance = refusal(advance, backend, &[]);
+        let from_advance = run(advance, backend, &[]).refusal();
         assert!(
             from_advance.contains(expected),
             "{backend}: expected\n  {expected}\nin\n  {from_advance}"
@@ -116,7 +48,7 @@ fn assert_same_refusal(advance: &str, written: &str, names: &[(&str, &str)], exp
         let renamed = names.iter().fold(from_advance, |text, (event, written)| {
             text.replace(&format!("'{event}'"), &format!("'{written}'"))
         });
-        assert_eq!(renamed, refusal(written, backend, &[]), "{backend}");
+        assert_eq!(renamed, run(written, backend, &[]).refusal(), "{backend}");
     }
 }
 
@@ -242,21 +174,17 @@ fn a_conflict_after_the_end_of_the_run_is_not_reached() {
     for backend in BACKENDS {
         let mut finished = Vec::new();
         for events in [&advance, &written] {
-            let (out, trajectory) = run(events, backend, &["--to", "10"]);
-            assert!(
-                out.status.success(),
-                "{backend}: a run to day 10 was refused:\n{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let rows = trajectory_rows(&trajectory.expect("a finished run writes its trajectory"));
-            let last = rows.last().expect("a trajectory has rows");
-            assert_eq!(last["time"], "10", "{backend}: the last recorded day");
+            let trajectory = run(events, backend, &["--to", "10"]).finished().trajectory;
+            assert_eq!(trajectory.column("time").last(), Some(&10.0), "{backend}");
             // One promotion, on day 5, has emptied the first age group.
-            assert_eq!((last["S_a0_lo"].as_str(), last["S_a1_lo"].as_str()), ("0", "100"));
-            assert_eq!(last["S_a2_lo"], "200", "{backend}");
-            finished.push(rows);
+            trajectory.assert_at(
+                10.0,
+                &[("S_a0_lo", 0.0), ("S_a1_lo", 100.0), ("S_a2_lo", 200.0)],
+                backend,
+            );
+            finished.push(trajectory);
 
-            let message = refusal(events, backend, &["--to", "30"]);
+            let message = run(events, backend, &["--to", "30"]).refusal();
             assert!(
                 message.contains("fractions from compartment 'S_a0_lo' sum to 1.5 (1 + 0.5) at t=20"),
                 "{backend}: {message}"
