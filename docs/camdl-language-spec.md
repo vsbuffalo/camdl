@@ -1359,6 +1359,12 @@ given twice is **E333**. The level is checked against the labelled dimension
 keeps its meaning when the `stratify` declarations are reordered. One reference
 uses one style: `S[child, sex = female]` is **E326**.
 
+Every other indexed declaration follows the same rules. One that uses a
+dimension twice, as `let pair[i in patch, j in patch]` does, has two axes called
+`patch`, so `pair[patch = north]` names neither of them and is **E333**: its
+indices are given by position, `pair[north, south]`. A table labels its repeated
+axes (§6.1) and is indexed by position or by those labels.
+
 **Arity.** Every index gives every dimension of the compartment, or none:
 
 - The **bare name** sums over every dimension. With `R` stratified by
@@ -8506,7 +8512,7 @@ information.
 | I316 | Info    | A log-normal `mu` or `sigma` is directly a dimensioned parameter (§2.2.3)                  |
 | E326 | Error   | One reference mixes positional and named indices (§5.1)                                    |
 | E332 | Error   | A named index whose label is not an axis of the object (§5.1)                              |
-| E333 | Error   | A named index gives one label twice (§5.1)                                                 |
+| E333 | Error   | A named index gives one label twice, or a label that several axes share (§5.1)             |
 | E347 | Error   | Observation stream declares its temporal columns twice or by half — `: time` plus window columns, half a pair, or `covers` with window columns (§12.1.1) |
 | E348 | Error   | `covers` or window columns on a stream whose `projected` reads state at an instant (§12.1.1) |
 | E350 | Error   | Incidence stream states no period — add `covers = …` or `window_start`/`window_stop` columns (§12.1.1) |

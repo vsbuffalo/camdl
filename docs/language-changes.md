@@ -13,6 +13,20 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## 2026-12-30 — A dimension that two axes share cannot be used as an index name
+
+**What.** `incidence(move[patch = north])`, for a transition declared
+`move[i in patch, j in patch]`, is **E333**. The name `patch` stands for two
+axes, and the one index was used for both, so the flow read was
+`move[north, north]`. The same reference to an indexed or shaped `let`, a
+forcing, a noise driver or a flow binding was refused for its number of indices
+(**E299**, **E273**) and is **E333** too.
+
+**Migration.** Give the indices by position: `move[north, south]`. A table's
+repeated axes have labels and are still indexed by them: `C[src = a, dst = b]`.
+
+---
+
 ## 2026-12-30 — `consecutive(D)` in the head of an indexed `let`
 
 **What.** `let older[(a, a_next) in consecutive(age)] = S[a_next]` now binds

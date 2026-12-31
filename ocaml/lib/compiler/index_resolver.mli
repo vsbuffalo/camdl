@@ -127,14 +127,17 @@ type misalignment =
           [aligned] holds the items that do have an axis. *)
   | Misnamed of Diagnostics.diagnostic list
       (** Mixed positional and named indices ([E326]), an unknown axis label
-          ([E332]) or a repeated one ([E333]). Never empty. *)
+          ([E332]), or one given twice or shared by several axes ([E333]).
+          Never empty. *)
   | Stage_left_over
       (** A [stage(...)] location the stage-form lowering refused, with its own
           diagnostic, and so did not replace. *)
 
 (** Pairs the index items of a reference with the declared axes, in declared
-    order: positional items by position, named items by label. This is the only
-    definition of that rule. {!check_reference} applies it before expansion and
+    order: positional items by position, named items by label. Each item goes to
+    one axis, so a label that several axes share, as in a [let] over
+    [\[i in patch, j in patch\]], cannot be named. This is the only definition of
+    that rule. {!check_reference} applies it before expansion and
     the expander applies it when it resolves a reference to a cell. *)
 val align_items :
   loc:Diagnostics.loc ->

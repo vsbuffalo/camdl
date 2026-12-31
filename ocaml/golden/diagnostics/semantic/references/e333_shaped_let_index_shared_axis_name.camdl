@@ -1,0 +1,12 @@
+# invariant: a dimension that indexes a declaration twice does not name one of its axes: a shaped let
+# spec: §5.1
+# expect: E333 Error
+time_unit = 'days
+dimensions { patch = [north, south] }
+compartments { S, I }
+stratify(by = patch)
+parameters { b : rate in [0.0, 1.0] }
+let w : patch * patch = [[1, 2], [3, 4]]
+transitions { t[p in patch] : S[p] --> I[p] @ b * w[patch = north] * S[p] }
+init { S[p in patch] = 100  I[p in patch] = 1 }
+simulate { from = 0 'days  to = 10 'days }

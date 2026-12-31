@@ -202,8 +202,30 @@ let align_items ~loc ~subject (axes : Domain_registry.axis list)
           (String.concat ", " (List.map (fun d -> d ^ " = …") labels)))
         () ])
   else if named <> [] then begin
+    let shared label = List.length (List.filter (String.equal label) labels) > 1 in
+    let shared_label_error label =
+      let positions = List.concat (List.mapi (fun i l ->
+        if l = label then [ string_of_int (i + 1) ] else []) labels) in
+      Diagnostics.mk_error ~code:"E333" ~loc
+        ~message:(Printf.sprintf
+          "'%s' names %d axes of %s, so an index cannot be given by that name"
+          label (List.length positions) what)
+        ~detail:(Printf.sprintf "its axes, in declared order, are [%s]: '%s' is number %s."
+          (String.concat ", " labels) label (String.concat " and " positions))
+        ~hint:("give every index by position, in declared order"
+               ^ match subject with
+               | Table name ->
+                 Printf.sprintf
+                   ", or label the axes in the declaration, `%s[a: %s, b: %s]`, and \
+                    name the labels" name label label
+               | Named _ -> "")
+        ()
+    in
     let rec label_errors seen = function
       | [] -> []
+      | (label, _) :: rest when shared label ->
+        if List.mem label seen then label_errors seen rest
+        else shared_label_error label :: label_errors (label :: seen) rest
       | (label, _) :: rest when not (List.mem label labels) ->
         Diagnostics.mk_error ~code:"E332" ~loc
           ~message:(Printf.sprintf "'%s' is not a dimension of %s" label what)
@@ -224,6 +246,8 @@ let align_items ~loc ~subject (axes : Domain_registry.axis list)
     match label_errors [] named with
     | _ :: _ as ds -> Error (Misnamed ds)
     | [] ->
+      (* Each item names one axis and no two name the same, so an item is taken
+         once; an axis no item names is left out. *)
       let aligned =
         List.filter_map (fun (a : Domain_registry.axis) ->
           Option.map (fun e -> (a, e)) (List.assoc_opt a.label named)) axes
