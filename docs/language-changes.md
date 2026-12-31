@@ -18,6 +18,8 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 **What.** Constructs that compiled to a missing transition, a zero term or a
 wrong name are refused:
 
+- a dimension with no levels, from `[]` or a file column with no rows
+  (**E428**), and `consecutive(D)` over a dimension with one level (**E399**);
 - in a `where` guard, a numeric table cell compared with another cell or an
   indexed parameter (**E284**), with a level (**E431**), or indexed wrongly
   (**E202**, **E263**, **E326**, **E332**, **E333**). Both operands of `and` and
@@ -40,7 +42,8 @@ inf[p in patch, q in patch] : S[p] --> I[p] @ r * S[p] where w[p] < w[q]
 inf[p in patch, q in patch] : S[p] --> I[p] @ r * S[p] where lower[p, q] != 0
 ```
 
-Write `gamma_child` where that is the declared name.
+Remove an empty dimension together with the declarations indexed by it, and
+write `gamma_child` where that is the declared name.
 
 **Newly accepted.** A `level(D)` lookup may name the cell an initial condition
 sets: `init { S[mixing[a0]] = 100 }`.
@@ -2717,4 +2720,3 @@ contents are unchanged (modulo the unit-kind tag added 2026-04-22, above).
 _This log is seeded with the breaking changes surfaced so far; older or smaller
 changes may not yet be backfilled. Add an entry (on top) whenever a breaking
 language change lands — see CLAUDE.md, "Breaking language changes must signpost
-the migration."_

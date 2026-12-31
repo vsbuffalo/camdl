@@ -192,6 +192,16 @@ let adjacent_pairs od =
 
 let ordered_source od = od.od_source
 
+let no_adjacent_levels_error reg id ~use ~use_construct =
+  Diagnostics.mk_error
+    ~code:"E399"
+    ~loc:use
+    ~message:(Printf.sprintf
+      "%s needs at least two levels, but '%s' has %d"
+      use_construct (find_by_id reg id).name (level_count reg id))
+    ~hint:"add a level to the dimension, or drop the pair binder"
+    ()
+
 let max_symbolic_range_levels = 10_000
 
 let is_ascii_digit c = c >= '0' && c <= '9'

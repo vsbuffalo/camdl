@@ -153,6 +153,11 @@ val as_ordered :
     Returns [[]] when the dimension has fewer than two levels. *)
 val adjacent_pairs : ordered_domain -> (index_val * index_val) list
 
+(** The [E399] diagnostic for an adjacency construct over an ordered dimension
+    that has no adjacent pair, because it has fewer than two levels. *)
+val no_adjacent_levels_error :
+  t -> Domain_id.t -> use:Diagnostics.loc -> use_construct:string -> Diagnostics.diagnostic
+
 (** Provenance of the witnessed ordering. *)
 val ordered_source : ordered_domain -> order_source
 

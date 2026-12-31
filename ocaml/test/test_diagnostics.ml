@@ -237,7 +237,7 @@ let fixture_cases () =
 (* The areas whose fixtures each hold one fault. The code set of [test_fixture]
    cannot see a fault reported twice, or a message that names a recovery value
    in place of what the modeller wrote. *)
-let single_fault_areas = ["references"; "guards"; "advance"]
+let single_fault_areas = ["references"; "guards"; "advance"; "dimensions"]
 
 let test_one_fault_one_diagnostic () =
   List.iter (fun area ->

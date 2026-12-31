@@ -1,0 +1,17 @@
+# invariant: an ordered dimension read from a file with no rows is refused where it is declared
+# spec: §5
+# expect: E428 Error
+time_unit = 'days
+dimensions { site = read("data/header_only.tsv", column = "site", order_by = "ord") }
+compartments { S, I, V }
+stratify(by = site, only = [V])
+parameters {
+  beta : rate in [0.01, 1.0]
+  nu   : rate in [0.001, 0.1]
+}
+transitions {
+  inf : S --> I @ beta * S * I / (S + I)
+  move[(s, u) in consecutive(site)] : V[s] --> V[u] @ nu * V[s]
+}
+init { S = 990  I = 10 }
+simulate { from = 0 'days  to = 10 'days }

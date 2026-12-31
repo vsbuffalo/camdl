@@ -1225,7 +1225,8 @@ stratify(by = patch)
 `dimensions {}` declares each dimension once, by an inline list of levels (with
 optional symbolic ranges) or by `read(...)` from a data file (§6.3); a second
 declaration of the same name is **E212**, and duplicate levels within one
-declaration are **E428**.
+declaration are **E428**. A dimension has at least one level: an empty inline
+list, or a file column with no rows, is **E428** at the declaration.
 
 A **symbolic range** `lo..hi` inside `[...]` expands in place into an ascending
 inclusive sequence of level names. Each endpoint is split at its maximal
@@ -3128,7 +3129,8 @@ The binder `(a, a_next) in consecutive(dim)` binds each pair of adjacent levels
 of `dim` in its explicit level order. `dim` must be an **ordered** dimension —
 declared inline, by a symbolic range (§5), or by `read(..., order_by = "...")`
 (§6.3). Using `consecutive(dim)` on a file-read dimension without `order_by` is
-refused with **E399**:
+refused with **E399**, as is using it on a dimension with a single level, which
+has no pair to bind:
 
 ```camdl-doctest-preamble consecutive-aging
 compartments { S, I, R }

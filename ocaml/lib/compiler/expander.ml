@@ -3497,6 +3497,7 @@ let resolve_dimensions ctx =
   in
   List.iter (fun de ->
     let loc = diag_loc_of_ast_ctx ctx de.despan in
+    let errors_before = count_errors ctx in
       let levels, ordering, source = match de.desrc with
         | DInline vs ->
           check_inline_dim_duplicates ctx ~loc ~dim_name:de.dename vs;
@@ -3633,7 +3634,17 @@ let resolve_dimensions ctx =
       (match Domain_registry.register ctx.domains
                ~name:de.dename ~levels ~ordering ~source ~loc with
        | Ok (_, reg') ->
-         ctx.domains <- reg'
+         ctx.domains <- reg';
+         if levels = [] && count_errors ctx = errors_before then
+           Diagnostics.error ctx.diags ~code:"E428" ~loc
+             ~message:(Printf.sprintf "dimension '%s' has no levels%s" de.dename
+               (match source with
+                | Domain_registry.Src_file { path; column; _ } ->
+                  Printf.sprintf ": column \"%s\" of %s has no rows" column path
+                | Domain_registry.Src_inline | Src_range | Src_synthesized_stage -> ""))
+             ~hint:"every declaration indexed by the dimension would expand to \
+                    nothing; give it at least one level"
+             ()
        | Error (`Duplicate _) ->
          Diagnostics.error ctx.diags
            ~code:"E212"
@@ -6919,7 +6930,8 @@ let infer_origin_kind src_opt dst_opt rate =
     the body is never resolved, so nothing mangles. The `sum` binder in
     [resolve_expr] does the same.
 
-    Keys on "not declared" ([dim_values … = None]), never on "no levels". *)
+    Keys on "not declared" ([dim_values … = None]), never on "no levels": a
+    dimension without levels is refused where it is declared (E428). *)
 let undeclared_binder_dims ctx ibs =
   List.filter_map (fun ib ->
     match ib with
@@ -6967,6 +6979,14 @@ let cartesian_product ?(loc = Diagnostics.no_loc) ibs ctx =
         | Error diag -> Diagnostics.emit ctx.diags diag; []
         | Ok od ->
           let pairs = Domain_registry.adjacent_pairs od in
+          (* A faulty declaration can leave a dimension short of levels; its
+             own error is the one to act on. *)
+          let declaration_refused = List.exists (fun (d : Diagnostics.diagnostic) ->
+            d.severity = Diagnostics.Error && d.loc = info.loc) ctx.diags.diags in
+          if pairs = [] && not declaration_refused then
+            Diagnostics.emit ctx.diags
+              (Domain_registry.no_adjacent_levels_error ctx.domains info.id
+                 ~use:loc ~use_construct);
           List.map (fun (a, b) ->
             [ (v, Domain_registry.level_label ctx.domains a);
               (vn, Domain_registry.level_label ctx.domains b) ]) pairs)
