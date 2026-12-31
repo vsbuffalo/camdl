@@ -18,7 +18,7 @@ message. Those in the first table produced a model other than the one written,
 so a result computed from such a model may be wrong. Each was reproduced with
 the development build at `36657bda0`; the tagged `v0.1.0-alpha` was not tested.
 
-### Confirmed silent wrong answers
+### Constructs confirmed to compile to a wrong model
 
 | Construct                                                                                                                                                              | What the compiled model did                                                                                               | Now                                               |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
@@ -48,10 +48,12 @@ and either has no defined meaning or can hide a mistake.
 ### Finding affected models
 
 Recompile every model with this release. A model that is refused with one of the
-codes in the first table used that construct, and results computed from it
-should be recomputed after the migration in the matching entry of
-`docs/language-changes.md`. A code from the second table marks a model to
-inspect.
+codes in the first table used that construct and is potentially affected. That
+does not show that its earlier results were incorrect: each defect was confirmed
+in a test model, not in any particular historical result, and how far a result
+moves depends on the model. Apply the migration in the matching entry of
+`docs/language-changes.md`, recompute, and compare with the earlier result. A
+code from the second table marks a model to inspect.
 
 A model that compiles is not thereby shown to be unaffected. The `consecutive`
 construct in the first table now compiles to the corrected model with no

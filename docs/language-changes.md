@@ -31,11 +31,14 @@ uses one of them may be wrong. Each was reproduced with the development build at
 | A dimension file whose header has an unnamed first column                                                             | Read every column one place to the left                   | **E383**            |
 | A numeric table's `read("w.tsv", column = "v")`                                                                       | Read the column named after the table                     | **E433**            |
 
-Recompile every model. One that is refused with a code above used that
-construct: apply the migration in the entry below that names the code and
-recompute its results. One that compiles is not thereby shown to be unaffected:
-the `consecutive` construct now compiles to the corrected model with no message.
-As a screening aid, this lists the files in which an indexed `let` binds a
+Recompile every model. One that is refused with a code above used that construct
+and is potentially affected. That does not show that its earlier results were
+incorrect: the defect was confirmed in test models, not in any particular
+historical result, and how far a result moves depends on the model. Apply the
+migration in the entry below that names the code, recompute, and compare with
+the earlier result. One that compiles is not thereby shown to be unaffected: the
+`consecutive` construct now compiles to the corrected model with no message. As
+a screening aid, this lists the files in which an indexed `let` binds a
 `consecutive` pair in its head; such a `let` is affected if the pair's second
 variable is spelled like a level:
 
