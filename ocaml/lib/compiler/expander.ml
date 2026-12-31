@@ -10259,6 +10259,37 @@ let extract_path_arg ctx func_name args =
    | Some _ -> ());
   path_opt
 
+(** Whether the arguments of a table's [read(...)] or [external(...)] are one
+    path or name and at most one each of [default] and [ignore]. Reports every
+    other argument (E433), so that none is dropped unread. *)
+let table_file_args_ok ctx ~loc (td : table_decl) construct (args : (string * expr) list) : bool =
+  let refuse_arg (ok, seen) (kw, e) =
+    let error ?hint what =
+      let loc = match e with
+        | EIdent (_, l) | EIndex (_, _, l) when l <> dummy_loc -> diag_loc_of_ast_ctx ctx l
+        | _ -> loc in
+      Diagnostics.error ctx.diags ~code:"E433" ~loc
+        ~message:(Printf.sprintf "table '%s': `%s(...)` %s" td.tname construct what) ?hint ();
+      (false, seen) in
+    match kw with
+    | "" when List.mem "" seen ->
+      error (Printf.sprintf "takes one positional argument, and `%s` is another"
+               (match e with
+                | EIdent (s, l) when l = dummy_loc -> Printf.sprintf "%S" s
+                | _ -> Time_typing.show_short e))
+        ~hint:"a table reads one file; its other arguments are `default = ...` and `ignore = [...]`"
+    | "" | "default" | "ignore" when not (List.mem kw seen) -> (ok, kw :: seen)
+    | "default" | "ignore" ->
+      error (Printf.sprintf "has `%s = ...` more than once" kw)
+        ~hint:(if kw = "ignore" then "list every column in one `ignore = [\"a\", \"b\"]`"
+               else "write one `default = ...`")
+    | _ ->
+      error (Printf.sprintf "has no argument `%s`" kw)
+        ~hint:"the arguments after the file are `default = ...` and `ignore = [...]`; \
+               columns are found by their names in the file's header"
+  in
+  fst (List.fold_left refuse_arg (true, []) args)
+
 let resolve_inline_leaf ctx (e : expr) : Ir.expr =
   match e with
   | EConst f                  -> Ir.Const f
@@ -10771,6 +10802,8 @@ let expand_tables ctx =
       None
     end else
     let values_opt = match td.tvalue with
+      | EFuncCall (("read" as construct), args)
+        when not (table_file_args_ok ctx ~loc td construct args) -> None
       | EFuncCall ("read", args) ->
         (match extract_path_arg ctx "read" args with
          | None -> None
@@ -10778,6 +10811,8 @@ let expand_tables ctx =
            let default_val, default_empty_list = parse_table_default_arg ctx ~loc ~kind td ~scale args in
            let ignore_cols = parse_table_ignore_arg ctx ~loc td args in
            load_numeric_table ctx path ~td ~kind ~loc ~scale ~default_val ~default_empty_list ~ignore_cols)
+      | EFuncCall (("external" as construct), args)
+        when not (table_file_args_ok ctx ~loc td construct args) -> None
       | EFuncCall ("external", args) ->
         (match extract_path_arg ctx "external" args with
          | None -> None
@@ -10832,15 +10867,11 @@ let load_level_table ctx ~loc ~(td : table_decl) ~axes ~(out : Domain_registry.d
   let error ?hint message =
     Diagnostics.error ctx.diags ~code:"E430" ~loc
       ~message:(Printf.sprintf "level(%s) table '%s': %s" out.name td.tname message) ?hint () in
-  let refused_kwargs = List.filter (fun (kw, _) -> kw <> "" && kw <> "ignore") args in
-  List.iter (function
-    | "default", _ ->
-      error (Printf.sprintf
-        "`default = ...` is not supported; every input tuple must have an explicit row in %s" path)
-        ~hint:"list every input tuple in the file — an absent classification should be visible"
-    | kw, _ ->
-      error (Printf.sprintf "unknown keyword '%s' in read(...)" kw)
-        ~hint:"valid keyword for level-table `read(...)`: `ignore = [...]`") refused_kwargs;
+  let has_default = List.mem_assoc "default" args in
+  if has_default then
+    error (Printf.sprintf
+      "`default = ...` is not supported; every input tuple must have an explicit row in %s" path)
+      ~hint:"list every input tuple in the file — an absent classification should be visible";
   let ignore_cols = parse_table_ignore_arg ctx ~loc td args in
   let parse ~path ~line text =
     match Domain_registry.lookup_level ctx.domains out.id text with
@@ -10852,7 +10883,7 @@ let load_level_table ctx ~loc ~(td : table_decl) ~axes ~(out : Domain_registry.d
         ~hint:(Printf.sprintf "valid levels of '%s': %s" out.name
           (String.concat ", " (Domain_registry.level_names ctx.domains out.id)));
       None in
-  if refused_kwargs <> [] then None
+  if has_default then None
   else
     Option.bind (read_keyed_rows ctx ~loc ~td ~axes ~ignore_cols path)
       (single_cells ctx ~loc ~td ~axes ~default:None ~parse
@@ -10986,6 +11017,8 @@ let resolve_level_tables ctx : unit =
       | true, Some out_info, Some axes ->
         let cells_opt =
           match td.tvalue with
+          | EFuncCall (("read" as construct), args)
+            when not (table_file_args_ok ctx ~loc td construct args) -> None
           | EFuncCall ("read", args) ->
             (match extract_path_arg ctx "read" args with
              | None -> None

@@ -1,0 +1,17 @@
+# invariant: the `external(...)` of a table has no argument it does not use
+# spec: §6.2
+# expect: E433 Error
+time_unit = 'days
+dimensions {
+  place    = read("data/places.tsv", column = "place")
+  district = [d1, d2]
+}
+compartments { S, I }
+stratify(by = place)
+parameters {
+  c : rate in [0.01, 1.0]
+}
+tables { w[place] : real = external("W", column = "w") }
+transitions { inf[v in place] : S[v] --> I[v] @ w[v] * c * S[v] }
+init { S[v in place] = 100  I[v in place] = 1 }
+simulate { from = 0 'days  to = 5 'days }

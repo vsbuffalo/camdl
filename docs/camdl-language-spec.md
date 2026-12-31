@@ -1765,6 +1765,10 @@ An `ignore` entry that is not a string, does not match any header in the file,
 or names one of the table's axis or value columns is **E383**, so stale ignores
 cannot hide mistakes.
 
+The path, `default` and `ignore` are the only arguments a table's `read(...)` or
+`external(...)` takes. Another keyword, a second positional argument, or
+`default` or `ignore` written twice is **E433**.
+
 **Values, missing cells, and `default`.** Each index cell is checked against
 its axis dimension's levels (**E207**). A blank or unparseable value cell (or
 an ISO date in a non-`instant` table or a model without `origin`) is **E209**.
@@ -8569,6 +8573,7 @@ information.
 | E430 | Error   | Invalid `level(D)` table: no axes, a unit, list cells, an undeclared `D`, `external(...)`, `default`, inline cells over an axis without an order, or a cell that is not a level of `D` (§6.1) |
 | E431 | Error   | A level where a number or a time is expected, a number where a level is expected, or a `where` comparison that levels do not have (§5.2, §6.1, §9.3) |
 | E432 | Error   | A compartment stratified twice by one dimension (§5) |
+| E433 | Error   | The `read(...)` or `external(...)` of a table has a second positional argument, an unknown keyword, or a repeated one (§6.2) |
 | W103 | Warning | Let binding name shadows a stratum value in some dimension                                |
 
 `camdlc FILE.camdl --json-errors` writes the diagnostics to standard error as a

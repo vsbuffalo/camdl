@@ -13,6 +13,18 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## 2026-12-30 — A table's `read(...)` refuses arguments it does not use
+
+**What.** The `read(...)` or `external(...)` of a table takes one path or name,
+`default = ...` and `ignore = [...]`. Another keyword, a second positional
+argument, or a repeated keyword is **E433**. A numeric table ignored them, so
+`read("a.tsv", column = "v")` read the column named after the table.
+
+**Migration.** Delete the argument. A table's value column is the one named
+after the table; to skip several columns, list them in one `ignore = [...]`.
+
+---
+
 ## 2026-12-30 — A compartment may be stratified by a dimension only once
 
 **What.** `stratify(by = age)` followed by `stratify(by = age, only = [S])` is
