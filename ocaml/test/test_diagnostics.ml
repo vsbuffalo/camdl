@@ -994,7 +994,7 @@ let test_dim_registry_single_lookup_site () =
   | [(_, _, _)] -> ()
   | _ ->
     Alcotest.failf
-      "expected exactly ONE `Domain_registry.level_names_opt` lookup (inside \
+      "expected exactly one `Domain_registry.level_names_opt` lookup (inside \
        Expander.dim_values); found %d — route the others through the accessor:\n  %s"
       (List.length sites)
       (String.concat "\n  "
