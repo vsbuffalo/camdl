@@ -1,0 +1,58 @@
+# Base: cohort_base.camdl
+# Adds: nothing
+# Changes: `place_of`, where cohort k2 is at home
+#
+# What this model is. Four school-entry cohorts, each with susceptible (S) and
+# infectious (I) people. A cohort spends the day at home or in primary school,
+# and is infected by the cohorts of the same place at the rate of that place.
+# On day 5 every cohort takes the place of the next older one.
+#
+# What it is fitted to. Nothing: it is compiled only.
+#
+# The infection rate is not written differently here, so a diff that names it
+# has followed the table through a parameter index and a guard. The promotion
+# does not read the table.
+
+time_unit = 'days
+
+dimensions {
+  cohort = [k0..k3]
+  school = [home, primary]
+}
+
+compartments { S, I }
+
+stratify(by = cohort)
+
+parameters {
+  #' per-capita transmission rate, by where a cohort spends the day
+  beta[school] : rate in [0.001, 2.0]
+  #' recovery rate
+  gamma        : rate in [0.001, 1.0]
+}
+
+tables {
+  place_of[cohort] : level(school) = [home, home, home, primary]
+}
+
+let N = S + I
+
+transitions {
+  infection[c in cohort] : S[c] --> I[c]
+    @ beta[place_of[c]] * S[c] * sum(d in cohort where place_of[d] == place_of[c], I[d]) / N
+  recovery[c in cohort] : I[c] --> @ gamma * I[c]
+}
+
+events {
+  promote : advance(cohort) at [5 'days]
+}
+
+init {
+  S[c in cohort] = 99
+  I[c in cohort] = 1
+}
+
+simulate {
+  from = 0 'days
+  to   = 10 'days
+}

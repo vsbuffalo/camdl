@@ -604,7 +604,8 @@ DIFF_PAIRS_DIR := tests/fixtures/diff_pairs
 DIFF_PAIRS := base reformatted let_renamed constant_let_renamed let_body_changed \
   let_inlined rate_changed parameter_added transitions_reordered prior_changed \
   observation_family_changed scenario_added simulation_end_changed \
-  quantity_changed age_base age_level_added guard_base guard_table_changed
+  quantity_changed age_base age_level_added guard_base guard_table_changed \
+  cohort_base cohort_place_changed
 update-diff-pairs-golden: build-ocaml
 	@echo "Recompiling the diff fixture pairs..."
 	@mkdir -p $(DIFF_PAIRS_DIR)/ir

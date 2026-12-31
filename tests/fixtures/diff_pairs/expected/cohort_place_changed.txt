@@ -1,0 +1,14 @@
+left   cohort_base.ir.json  model f9e7858d82e8e82d
+right  cohort_place_changed.ir.json  model 0d042c7c0774120b
+
+Model: different.
+
+Model
+  table place_of: changed: value
+      left   place_of[cohort] : level(school) = [home, home, primary, primary]
+      right  place_of[cohort] : level(school) = [home, home, home, primary]
+      note   the two render to the same formula; compare the text as written
+  transition infection: unchanged as written; reads changed: table place_of
+      both   infection[c in cohort] : S[c] --> I[c]
+             @ beta[place_of[c]] * S[c] * sum(d in cohort where place_of[d] == place_of[c], I[d]) / N
+  the same on both sides: 1 description, 2 dimensions, 2 compartments, 1 stratification, 2 parameters, 1 definition, 2 transitions, 2 initial conditions, 1 event, 1 simulation, 1 output

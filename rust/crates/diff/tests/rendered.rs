@@ -48,8 +48,12 @@ fn the_text_report_of_each_variant_is_the_committed_one() {
             stale.push(variant);
         }
     }
-    // These two pairs have their own reference models.
-    for (reference, variant) in [("age_base", "age_level_added"), ("guard_base", "guard_table_changed")] {
+    // These pairs have their own reference models.
+    for (reference, variant) in [
+        ("age_base", "age_level_added"),
+        ("guard_base", "guard_table_changed"),
+        ("cohort_base", "cohort_place_changed"),
+    ] {
         let report = compare(&pair_file(reference), &pair_file(variant)).expect("a report");
         let text = diff::render::table(&report);
         let path = dir.join(format!("{variant}.txt"));

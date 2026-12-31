@@ -234,3 +234,15 @@ fn a_changed_table_lights_every_declaration_that_guards_on_it() {
         ]
     );
 }
+
+/// A level table read as an index of a parameter and in a guard is read by the
+/// rate that holds them. An `advance` event does not read it.
+#[test]
+fn a_changed_level_table_lights_the_rate_that_reads_it() {
+    let report = compare(&pair_file("cohort_base"), &pair_file("cohort_place_changed")).expect("a report");
+    assert_eq!(
+        notable(&report),
+        ["table place_of: changed value", "transition infection: same <- place_of"]
+    );
+    assert_eq!(report.model_outcome, ModelOutcome::Different);
+}

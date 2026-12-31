@@ -4,6 +4,7 @@
 # Regenerate: make update-golden-model-hashes
 # Rows added at commit 1c1d12099: tests/fixtures/diff_pairs/ir/guard_base.ir.json, tests/fixtures/diff_pairs/ir/guard_table_changed.ir.json
 # Rows added at commit 7bd2b4944: ocaml/golden/sir_ordered_ages.ir.json, ocaml/golden/sir_termly_cohorts.ir.json, ocaml/golden/sir_vaccine_tiers.ir.json
+# Rows added at commit 45b5b1b80: tests/fixtures/diff_pairs/ir/cohort_base.ir.json, tests/fixtures/diff_pairs/ir/cohort_place_changed.ir.json
 file	model_ir_hash
 ocaml/golden/bimolecular.ir.json	c5f1ce12f64ddd80a236805d23350b2fe87fc9f17049ccc9e791d075124a2ef7
 ocaml/golden/branching_si_symp_asym.ir.json	ddb7e9b4fbe471aba787ebbc9cb7af0bee64fa2f15042a286f85553b148b6fb4
@@ -104,6 +105,8 @@ tests/fixtures/diff_pairs/ir/age_base.ir.json	bb445b1304c0d8615747dc850dc2d85fab
 tests/fixtures/diff_pairs/ir/age_level_added.ir.json	365ae634bf8c914298abe70c4ee035c43af06719b35d8624cca29befdc2cced7
 tests/fixtures/diff_pairs/ir/base.ir.json	9f9e308bb931837fcbf85e2717c2cdaca27247be8fbd9855a8cf24df1ae08add
 tests/fixtures/diff_pairs/ir/base.set_beta.ir.json	295a33d4d93d645ae65dc837b6fcada8751b6e52ceb1fad70de297d7218be2f2
+tests/fixtures/diff_pairs/ir/cohort_base.ir.json	f9e7858d82e8e82df64df50639716609ae8d472f0783f40b3227261d8de160b5
+tests/fixtures/diff_pairs/ir/cohort_place_changed.ir.json	0d042c7c0774120b30dd523fb9decde9b63d61f78b6c517d2c4721db0a1d1f10
 tests/fixtures/diff_pairs/ir/constant_let_renamed.ir.json	6444fce72e9de1927f49ab4af165e837bf746a47bd2a9ad0c5b72576cb0c065f
 tests/fixtures/diff_pairs/ir/guard_base.ir.json	29bab2c2d26c22e05c41a84b96906ff536a1616595fddb43b0f5e66bd22d280d
 tests/fixtures/diff_pairs/ir/guard_table_changed.ir.json	d5340bf4b962d9fa6d0d05b29c0cb226367db16779a2ca02a466c1b8ecee2a32
