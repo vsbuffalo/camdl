@@ -1,0 +1,26 @@
+# invariant: a `level(D)` lookup that fills an index of an indexed forcing is refused when it is given the wrong number of indices
+# spec: §6.1
+# expect: E202 Error
+time_unit = 'days
+dimensions {
+  age  = [low, high]
+  risk = [low, high]
+  zone = [z1, z2]
+}
+compartments { S, I }
+stratify(by = risk)
+parameters {
+  beta : rate in [0.01, 1.0]
+}
+tables {
+  rk[age] : level(risk) = [high, low]
+  r2[a: age, b: zone] : level(risk) = [[high, low], [low, high]]
+}
+forcing {
+  fc[r in risk] : sinusoidal 'per_day { amplitude = 0.1  period = 365.0  baseline = 0.2  phase = 0.0 }
+}
+transitions {
+  inf[r in risk] : S[r] --> I[r] @ fc[rk[low, low]] * S[r]
+}
+init { S[r in risk] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }

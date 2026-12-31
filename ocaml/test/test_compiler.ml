@@ -2312,8 +2312,8 @@ let test_intervention_no_action () =
   compile_expect_error_code ~code:"E296" ~contains:"noop" src
 
 (* Indexed references resolve arity three ways (table E202, shaped-let E273,
-   compartment E287); for a let, a forcing and a parameter, check_index_arity
-   emits a located E299. Unguarded, an over-indexed let silently dropped the
+   compartment E287); for a let, a forcing and a parameter the expander emits
+   a located E299. Unguarded, an over-indexed let silently dropped the
    extra index and an over-indexed forcing/param name-mangled to a bad (often
    unlocated) error. *)
 let test_indexed_let_arity () =
@@ -6304,20 +6304,8 @@ let test_indexed_param_bad_index () =
     }
     simulate { from = 0  to = 10 }
   |} in
-  let lexbuf = Lexing.from_string src in
-  let decls =
-    try Parser.file Lexer.token lexbuf
-    with _ -> Alcotest.fail "parse failed"
-  in
-  let (_model, ctx, _summary) = Expander.expand_detail "test_bad_idx" decls in
-  let errors = ctx.diags.Diagnostics.diags
-    |> List.filter (fun d -> d.Diagnostics.severity = Diagnostics.Error)
-  in
-  Alcotest.(check bool) "at least one error for bad index" true (errors <> []);
-  let found_e100 = List.exists (fun d ->
-    d.Diagnostics.code = "E100"
-  ) errors in
-  Alcotest.(check bool) "E100 diagnostic emitted" true found_e100
+  compile_expect_error_code ~code:"E263"
+    ~contains:"'unknown_place' is not a level of dimension 'patch'" src
 
 let test_indexed_param_shadow_warning () =
   (* 'kano' is both a let binding and a stratum value → W103 *)
@@ -8443,8 +8431,8 @@ let test_flow_union_rejects_binder_collision () =
     |})
 
 (* The same collision reached by named-index normalization rather than binder
-   substitution: `resolve_index_order` puts named indices into declared order
-   and `index_item_to_str` drops the label, so these are one flow. *)
+   substitution: named indices are put into declared order and lose their
+   labels when the reference is resolved, so these are one flow. *)
 let test_flow_union_rejects_named_index_collision () =
   compile_expect_error_code ~code:"E342" ~contains:"twice"
     (stratified_age_seir_with_obs {|
@@ -16199,8 +16187,7 @@ let test_a1_mistyped_level_still_level_error () =
 
 (* ── gh#490: the undeclared axis is diagnosed at the declaration ─────────────
    The use-site check above catches an undeclared table axis only through a
-   use that reaches [dim_value_index] — an index that names a level in the bad
-   axis. A table declared over a nonexistent axis and never indexed on it
+   use whose index names a level in the bad axis. A table declared over a nonexistent axis and never indexed on it
    compiled clean. The declaration is where the mistake is fully determined
    and where the span is exact, so the check belongs there and every
    downstream partial catch is redundant.
@@ -21327,7 +21314,7 @@ let () =
       Alcotest.test_case "variable index in transition rate" `Quick test_indexed_param_variable_index;
       Alcotest.test_case "literal index outside loop"        `Quick test_indexed_param_literal_index;
       Alcotest.test_case "no default → value = 0.0"         `Quick test_indexed_param_no_default;
-      Alcotest.test_case "bad index value → E100"            `Quick test_indexed_param_bad_index;
+      Alcotest.test_case "bad index value → E263"            `Quick test_indexed_param_bad_index;
       Alcotest.test_case "let shadows stratum → W103"        `Quick test_indexed_param_shadow_warning;
       Alcotest.test_case "multi-index mu[village,season] → 4 cells" `Quick test_multi_index_param_expansion;
       Alcotest.test_case "multi-index 3-dim → 8 cells"       `Quick test_multi_index_param_3dim;

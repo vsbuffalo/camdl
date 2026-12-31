@@ -72,35 +72,8 @@ let fmt_number n =
 
 (** Render a guard in human-readable form. *)
 let pp_guard ~ascii ppf g =
-  let neq = if ascii then "!=" else "\xe2\x89\xa0" in  (* ≠ *)
-  let relop_str = function
-    | RLt -> "<" | RLe -> "<=" | RGt -> ">" | RGe -> ">=" | REq -> "==" | RNe -> neq in
-  let rec fmt_gexpr = function
-    | EIdent (s, _) -> s
-    | EIndex (b, items, _) ->
-      let fi = function
-        | IPosn e | IStage e -> fmt_gexpr e
-        | INamed (l, e) -> Printf.sprintf "%s = %s" l (fmt_gexpr e)
-      in
-      Printf.sprintf "%s[%s]" b (String.concat ", " (List.map fi items))
-    | _ -> "?"
-  in
-  let operand_str = function
-    | GoNum f -> Printf.sprintf "%g" f
-    | GoName n -> n
-    | GoExpr e -> fmt_gexpr e
-  in
-  let rec pp ppf = function
-    | GEq  (a, b) -> Fmt.pf ppf "%s == %s" a b
-    | GNeq (a, b) -> Fmt.pf ppf "%s %s %s" a neq b
-    | GTab (t, idxs, op, v) ->
-      Fmt.pf ppf "%s[%s] %s %s" t (String.concat "," idxs) (relop_str op) (operand_str v)
-    | GCmp (lhs, op, v) ->
-      Fmt.pf ppf "%s %s %s" (fmt_gexpr lhs) (relop_str op) (operand_str v)
-    | GAnd (g1, g2) -> Fmt.pf ppf "%a and %a" pp g1 pp g2
-    | GOr  (g1, g2) -> Fmt.pf ppf "%a or %a"  pp g1 pp g2
-  in
-  pp ppf g
+  Fmt.string ppf
+    (Index_resolver.format_guard ~neq:(if ascii then "!=" else "\xe2\x89\xa0") g)
 
 (** Render index bindings in [v in dim, ...] form. *)
 let pp_indices ppf ibs =

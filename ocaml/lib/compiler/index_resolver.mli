@@ -36,6 +36,28 @@ type level_table_sig = {
   lt_out_dim : Domain_registry.Domain_id.t;
 }
 
+(** What a name written before [\[...\]] is, as far as an index slot or a
+    [where] guard is concerned. *)
+type table_class =
+  | Not_a_table  (** No table has the name. *)
+  | Numeric_table of Domain_registry.axis list
+      (** A table with one number per cell. *)
+  | List_table of { kind : string; axes : Domain_registry.axis list }
+      (** A list table, [kind\[\]], with the name of its cell kind. *)
+  | Level_table of level_table_sig
+  | Refused_table
+      (** A table whose declaration was reported because its axes or output
+          dimension do not resolve, so nothing further can be said about a
+          reference to it. *)
+
+(** What an indexed reference names, for its diagnostics. Too many or too few
+    indices are [E202] on a [Table] and are reported here; every other object
+    has its own code, reported where the reference is resolved. *)
+type subject =
+  | Table of string
+  | Named of { kind : string; name : string }
+      (** Any other declaration: [{ kind = "compartment"; name = "S" }]. *)
+
 (** Builds a {!binder_env} from a declaration's index binders. Binders naming
     undeclared dimensions are omitted (reported separately as [E263]). *)
 val env_of_bindings :
@@ -70,26 +92,61 @@ val level_consumer_error :
   unit ->
   Diagnostics.diagnostic
 
-(** Aligns positional or named index arguments [items] against declared [axes]
-    in declared axis order. Returns [None] when positional and named items are
-    mixed, or (when [~require_complete:true]) when arity mismatches, an axis is
-    missing or duplicated, or an unknown axis label is supplied. Both
-    {!check_reference} and compile-time [level(D)] evaluation share this helper
-    so axis-order semantics cannot diverge. *)
-val align_items_to_axes :
-  ?require_complete:bool ->
+(** Why the items of a reference do not line up with the declared axes. *)
+type misalignment =
+  | Wrong_arity of { given : int; aligned : (Domain_registry.axis * Ast.expr) list }
+      (** Too many or too few indices, counting a named axis that is left out.
+          [aligned] holds the items that do have an axis. *)
+  | Misnamed of Diagnostics.diagnostic list
+      (** Mixed positional and named indices ([E326]), an unknown axis label
+          ([E332]) or a repeated one ([E333]). Never empty. *)
+  | Stage_left_over
+      (** A [stage(...)] location the stage-form lowering refused, with its own
+          diagnostic, and so did not replace. *)
+
+(** Pairs the index items of a reference with the declared axes, in declared
+    order: positional items by position, named items by label. This is the only
+    definition of that rule. {!check_reference} applies it before expansion and
+    the expander applies it when it resolves a reference to a cell. *)
+val align_items :
+  loc:Diagnostics.loc ->
+  subject:subject ->
   Domain_registry.axis list ->
   Ast.index_item list ->
-  (Domain_registry.axis * Ast.expr) list option
+  ((Domain_registry.axis * Ast.expr) list, misalignment) result
 
-(** Checks an indexed reference [base[items]] against its expected nominal
-    [axes] under [env], recursively checking any nested [level(D)] lookups in
-    index slots. Returns every [E398] / [E431] diagnostic found. *)
-val check_reference :
-  ?level_table:(string -> level_table_sig option) ->
+(** The [E202] diagnostic for a table given the wrong number of indices. *)
+val table_arity_error :
+  loc:Diagnostics.loc ->
+  name:string ->
+  axes:Domain_registry.axis list ->
+  given:int ->
+  Diagnostics.diagnostic
+
+(** Checks the expression in one index slot: a binder must range over the
+    axis's dimension, and an indexed name must be a [level(D)] table that
+    returns it. [ref_text] is the enclosing reference as written. A name that
+    is not a binder is left to the caller that knows its value, since it may be
+    a literal level or a binder of the declaration that uses this one. *)
+val check_slot :
+  table:(string -> table_class) ->
   Domain_registry.t ->
   binder_env ->
   loc:Diagnostics.loc ->
+  ref_text:string ->
+  axis:Domain_registry.axis ->
+  Ast.expr ->
+  Diagnostics.diagnostic list
+
+(** Checks an indexed reference [base[items]] against its declared [axes] under
+    [env], recursively checking nested [level(D)] lookups in index slots.
+    Returns every diagnostic found. *)
+val check_reference :
+  table:(string -> table_class) ->
+  Domain_registry.t ->
+  binder_env ->
+  loc:Diagnostics.loc ->
+  subject:subject ->
   base:string ->
   axes:Domain_registry.axis list ->
   items:Ast.index_item list ->
@@ -105,13 +162,40 @@ val check_init_bindings :
   bindings:Ast.index_binding list ->
   Diagnostics.diagnostic list
 
-(** Checks nominal dimension consistency and comparison validity inside a
-    static `where` guard before pruning runs. *)
+(** A [where] guard with every spelling of a comparison read as one form: a
+    left-hand index expression, an operator, and a number or index expression.
+    [rhs] is never [Ast.GoName]. *)
+type guard_view =
+  | Compare of { lhs : Ast.expr; op : Ast.relop; rhs : Ast.guard_operand }
+  | Both of Ast.guard * Ast.guard
+  | Either of Ast.guard * Ast.guard
+
+val guard_view : Ast.guard -> guard_view
+
+(** A guard as camdl source. [neq] is how `!=` is printed. *)
+val format_guard : ?neq:string -> Ast.guard -> string
+
+(** One comparison as a diagnostic quotes it: [where rk[a] == r]. *)
+val comparison_text : Ast.expr -> Ast.relop -> Ast.guard_operand -> string
+
+(** An [E284] diagnostic: a predicate that cannot be decided when the model is
+    compiled. Its hint states the comparisons a guard accepts. *)
+val undecidable_error :
+  loc:Diagnostics.loc ->
+  message:string ->
+  ?detail:string ->
+  unit ->
+  Diagnostics.diagnostic
+
+(** Checks every comparison of a static [where] guard, both sides of each [and]
+    and [or] included, before pruning runs. Returns each comparison's text with
+    the diagnostics it draws; an empty list means the comparison is one a guard
+    accepts, except for a name that is no level of any dimension, which the
+    expander reports ([E217]). *)
 val check_guard :
-  ?level_table:(string -> level_table_sig option) ->
+  table:(string -> table_class) ->
   Domain_registry.t ->
   binder_env ->
   loc:Diagnostics.loc ->
-  table_axes:(string -> Domain_registry.axis list option) ->
   Ast.guard ->
-  Diagnostics.diagnostic list
+  (string * Diagnostics.diagnostic list) list

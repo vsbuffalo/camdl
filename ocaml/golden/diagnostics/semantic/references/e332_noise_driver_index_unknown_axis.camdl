@@ -1,0 +1,25 @@
+# invariant: a `level(D)` lookup that fills an index of an indexed noise driver is refused when it names an axis the table does not have
+# spec: §6.1
+# expect: E332 Error
+time_unit = 'days
+dimensions {
+  age  = [low, high]
+  risk = [low, high]
+  zone = [z1, z2]
+}
+compartments { S, I }
+stratify(by = risk)
+parameters {
+  beta : rate in [0.01, 1.0]
+  sg : positive dim T in [0.01, 1.0]
+}
+tables {
+  rk[age] : level(risk) = [high, low]
+  r2[a: age, b: zone] : level(risk) = [[high, low], [low, high]]
+}
+noise { env[r in risk] : gamma_white_noise(intensity = sg) }
+transitions {
+  inf[r in risk] : S[r] --> I[r] @ overdispersed(beta * S[r], noise = env[rk[foo = low]])
+}
+init { S[r in risk] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }

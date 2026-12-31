@@ -239,7 +239,7 @@ let kind_of_head env pos (name : string) : D.name_kind =
 
 (* A name in an index position is a bound variable or a level name; the
    compiler substitutes the first and takes the second as text
-   (`Expander.index_item_to_str`). *)
+   (`Expander.levels_of_items`). *)
 let kind_of_index env pos (name : string) : D.name_kind =
   if List.mem name pos.binders then KIndexVar
   else if Hashtbl.mem env.levels name then KLevel

@@ -313,7 +313,7 @@ let check_dead_compartments (m : model) : diagnostic list =
    likelihood consumes; that name is the quantity being measured.
 
    The check runs on the expanded model because two spellings of one flow
-   become one name only there: `resolve_index_order` puts named indices in
+   become one name only there: the expander puts named indices in
    declared order, so `die[child, north]` and `die[patch = north, age =
    child]` are one flow, and a stratified stream whose projection ignores its
    binder expands to leaves that all name one flow. *)

@@ -1,0 +1,24 @@
+# invariant: a `level(D)` lookup that fills an index of a shaped `let` is refused when it mixes positional and named indices
+# spec: §6.1
+# expect: E326 Error
+time_unit = 'days
+dimensions {
+  age  = [low, high]
+  risk = [low, high]
+  zone = [z1, z2]
+}
+compartments { S, I }
+stratify(by = risk)
+parameters {
+  beta : rate in [0.01, 1.0]
+}
+tables {
+  rk[age] : level(risk) = [high, low]
+  r2[a: age, b: zone] : level(risk) = [[high, low], [low, high]]
+}
+let sh : risk = [0.5, 0.6]
+transitions {
+  inf[r in risk] : S[r] --> I[r] @ beta * S[r] * sh[r2[low, b = z1]]
+}
+init { S[r in risk] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }

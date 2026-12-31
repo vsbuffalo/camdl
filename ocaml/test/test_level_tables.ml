@@ -614,6 +614,25 @@ simulate { from = 0 'days  to = 14 'days }
     "alpha-renamed, named, and permuted-arg nested-map model emits byte-identical IR"
     (model_json d_base) (model_json d_perm)
 
+(* [rk[low] = high], so the lookup sets the [high] cell and no other. *)
+let test_init_target_level_lookup () =
+  let model init = Printf.sprintf {|
+time_unit = 'days
+dimensions { age = [low, high]  risk = [low, high] }
+compartments { S, I }
+stratify(by = risk)
+parameters { beta : rate in [0.01, 1.0] }
+tables { rk[age] : level(risk) = [high, low] }
+transitions { inf[r in risk] : S[r] --> I[r] @ beta * S[r] }
+init { %s  I[low] = 1 }
+simulate { from = 0 'days  to = 10 'days }
+|} init in
+  let json label init = model_json (expect_ok ~label (compile_mem (model init))) in
+  let lookup = json "lookup" "S[rk[low]] = 100" in
+  Alcotest.(check string) "sets S[high]" (json "high" "S[high] = 100") lookup;
+  Alcotest.(check bool) "does not set S[low]" false
+    (String.equal (json "low" "S[low] = 100") lookup)
+
 let () =
   Alcotest.run "Level_tables"
     [ ( "level tables and static guards",
@@ -621,6 +640,8 @@ let () =
             test_inline_and_file_level_tables_and_identity;
           Alcotest.test_case "E430 level table validation" `Quick
             test_level_table_e430_validation;
+          Alcotest.test_case "a level lookup names the cell init sets" `Quick
+            test_init_target_level_lookup;
           Alcotest.test_case "shared noise, guarded sums, flow projections, named numeric guard" `Quick
             test_shared_noise_guarded_sums_and_flow_projections;
           Alcotest.test_case "consumer boundaries (E431) and guard refusals" `Quick

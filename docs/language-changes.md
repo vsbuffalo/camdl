@@ -13,6 +13,40 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## 2026-12-30 — Malformed references and guards are errors, not dropped terms
+
+**What.** Constructs that compiled to a missing transition, a zero term or a
+wrong name are refused:
+
+- in a `where` guard, a numeric table cell compared with another cell or an
+  indexed parameter (**E284**), with a level (**E431**), or indexed wrongly
+  (**E202**, **E263**, **E326**, **E332**, **E333**). Both operands of `and` and
+  `or` are checked;
+- an index that is not a level of the axis it is used on (**E263**), in every
+  indexed reference, including a `let`;
+- an `advance(D)` declaration that breaks a rule of its own (**E429**), also
+  when its `where` guard is false;
+- indices on a name that takes none (**E299**, or **E100** when the name is not
+  declared). `gamma[child]` is no longer read as a separate parameter named
+  `gamma_child`.
+
+**Migration.** To compare two table cells in a guard, precompute a 0/1 mask
+table and test it:
+
+```
+# old: accepted, and the guard was always false
+inf[p in patch, q in patch] : S[p] --> I[p] @ r * S[p] where w[p] < w[q]
+# new
+inf[p in patch, q in patch] : S[p] --> I[p] @ r * S[p] where lower[p, q] != 0
+```
+
+Write `gamma_child` where that is the declared name.
+
+**Newly accepted.** A `level(D)` lookup may name the cell an initial condition
+sets: `init { S[mixing[a0]] = 100 }`.
+
+---
+
 ## 2026-12-30 — Compile-time `level(D)` tables, nested typed index lookups, and generalized static `where` guards
 
 **What.**

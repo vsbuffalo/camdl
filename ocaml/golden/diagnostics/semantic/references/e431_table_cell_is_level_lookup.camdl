@@ -1,0 +1,18 @@
+# invariant: a `level(D)` lookup is not the number a table cell holds
+# spec: §6.1
+# expect: E431 Error
+time_unit = 'days
+dimensions { age = [low, high]  risk = [low, high]  zone = [z1, z2] }
+compartments { S, I }
+stratify(by = risk)
+parameters { beta : rate in [0.01, 1.0] }
+tables {
+  rk[age] : level(risk) = [high, low]
+  h[risk] : rate 'per_day = [0.1, 0.2]
+  w[age] : rate 'per_day = [rk[low], 0.2]
+}
+transitions {
+  inf[r in risk] : S[r] --> I[r] @ beta * S[r]
+}
+init { S[r in risk] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }

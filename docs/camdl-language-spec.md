@@ -1413,7 +1413,7 @@ share level spellings and even when the member is unused or pruned by a `where`
 guard. An active binder takes precedence over a literal level name: a binder of
 the wrong dimension is never reinterpreted as a matching literal. Literal level
 names not bound in scope remain contextual and resolve in the expected
-dimension.
+dimension; a name that is not one of its levels is **E263**.
 
 Two axes of the same dimension share the same nominal type `level(D)`, so a
 swap between repeated axes (such as origin and destination patches) is not a
@@ -1572,8 +1572,8 @@ arbitrarily, e.g. `mu[death_band[a]]`, `province_of[district_of[v]]`,
 §9.3). Its nominal output dimension is checked against the target axis
 (**E398**). Symbolic levels are never coerced to numbers: using a `level(DIM)`
 table or lookup in a numeric expression, initial value, forcing `table =`,
-noise `fractions =`, or directly as a schedule (`at mixing`, `at [mixing[a]]`)
-is refused with **E431**, while indexing a numeric or schedule table via a
+noise `fractions =`, a numeric table's cell, or directly as a schedule
+(`at mixing`, `at [mixing[a]]`) is refused with **E431**, while indexing a numeric or schedule table via a
 `level(DIM)` lookup remains valid.
 
 **Units.** A unit literal follows the kind (and precedes `[]` on a list table).
@@ -2671,7 +2671,12 @@ A predicate may reference:
   `read(...)`, positional or named axes, including nested `level(D)` index
   arguments), compared with a numeric literal by `<`, `<=`, `>`, `>=`, `==` or
   `!=`: `dist[p,q] < 50`, `distance[src = p, dst = q] < 50`, `mask[p,q] != 0`.
-  The comparison is numeric and not dimension-checked.
+  The comparison is numeric and not dimension-checked. A cell compared with
+  another cell or with an indexed parameter is **E284**, and with a level is
+  **E431**.
+
+Every comparison is checked before the predicate is evaluated, including one
+that `and` or `or` would not need.
 
 A parameter, compartment state, or a table that is external or has a
 parameter entry is **E284**: each is known only when the model runs, and a
@@ -3108,8 +3113,9 @@ restricted `sum(...)`, and observation flow projections (§8.2.1):
   on the right, with any `relop`.
 
 **Refused.** A guard that compares a numeric table cell with a parameter is
-**E284**, since the set of emitted transitions cannot depend on a fitted value.
-Ordering operators (`<`, `<=`, `>`, `>=`) on symbolic levels, comparing a
+**E284**, since the set of emitted transitions cannot depend on a fitted value,
+and so is one that compares a cell with another cell. Both operands of `and` and
+`or` are checked, whatever the other operand decides. Ordering operators (`<`, `<=`, `>`, `>=`) on symbolic levels, comparing a
 symbolic level with a number, indexing a non-table in a guard, or an ambiguous
 bare-literal comparison with no dimension context are **E431**; cross-dimension
 mismatches are **E398**. A guard that names a compartment, such as `where c != S`

@@ -237,7 +237,7 @@ let fixture_cases () =
 (* The areas whose fixtures each hold one fault. The code set of [test_fixture]
    cannot see a fault reported twice, or a message that names a recovery value
    in place of what the modeller wrote. *)
-let single_fault_areas = ["advance"]
+let single_fault_areas = ["references"; "guards"; "advance"]
 
 let test_one_fault_one_diagnostic () =
   List.iter (fun area ->
@@ -590,6 +590,13 @@ let test_invalid_code_scanner () =
 let shared_codes : (string * string list) list = [
   (* undeclared name; diagnostics.ml has it only in a doc-comment example *)
   "E100", ["diagnostics.ml"; "expander.ml"];
+  (* a table reference or a row of a table's file with the wrong number of
+     index columns: index_resolver.ml has the reference, expander.ml the
+     schedule and data-file forms *)
+  "E202", ["expander.ml"; "index_resolver.ml"];
+  (* a list table where a scalar, a dimension or a level is expected:
+     index_resolver.ml has the `where` guard *)
+  "E385", ["expander.ml"; "index_resolver.ml"];
   (* a malformed `simulate`, `output` or reactive configuration block *)
   "E106", ["expander.ml"; "parser.mly"];
   (* expander.ml reports it; doctest.ml reads it to skip data blocks *)

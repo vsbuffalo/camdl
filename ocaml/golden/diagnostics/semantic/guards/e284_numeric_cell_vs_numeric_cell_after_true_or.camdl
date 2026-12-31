@@ -1,0 +1,24 @@
+# invariant: a guard cannot compare one numeric table cell with another, even when the other side of an `or` already holds
+# spec: §9.3
+# expect: E284 Error
+time_unit = 'days
+dimensions {
+  age  = [low, high]
+  risk = [low, high]
+  zone = [z1, z2]
+}
+compartments { S, I }
+stratify(by = risk)
+parameters {
+  beta : rate in [0.01, 1.0]
+}
+tables {
+  rk[age] : level(risk) = [high, low]
+  r2[a: age, b: zone] : level(risk) = [[high, low], [low, high]]
+  xs[age] : real = [5, 7]
+}
+transitions {
+  inf[r in risk, a in age] : S[r] --> I[r] @ beta * xs[a] * S[r] where a == a or xs[a] > xs[low]
+}
+init { S[r in risk] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }

@@ -16,6 +16,21 @@ type level_table_sig = {
   lt_out_dim : Domain_registry.Domain_id.t;
 }
 
+type table_class =
+  | Not_a_table
+  | Numeric_table of Domain_registry.axis list
+  | List_table of { kind : string; axes : Domain_registry.axis list }
+  | Level_table of level_table_sig
+  | Refused_table
+
+type subject =
+  | Table of string
+  | Named of { kind : string; name : string }
+
+let subject_text = function
+  | Table name -> Printf.sprintf "table '%s'" name
+  | Named { kind; name } -> Printf.sprintf "%s '%s'" kind name
+
 let render_binding = function
   | Ast.IBind (v, d) -> Printf.sprintf "%s in %s" v d
   | Ast.IConsec (v, vn, d) -> Printf.sprintf "(%s, %s) in consecutive(%s)" v vn d
@@ -136,73 +151,86 @@ let mismatch_diag reg ~loc ~ref_text ~(axis : Domain_registry.axis)
               exp_info.name exp_info.name)
          ())
 
-let align_items_to_axes ?(require_complete = false)
-    (axes : Domain_registry.axis list) (items : Ast.index_item list)
-    : (Domain_registry.axis * Ast.expr) list option =
-  let has_named =
-    List.exists (function Ast.INamed _ -> true | Ast.IPosn _ | Ast.IStage _ -> false) items
-  in
-  let has_posn =
-    List.exists (function Ast.IPosn _ -> true | Ast.INamed _ | Ast.IStage _ -> false) items
-  in
-  if has_named && has_posn then None
-  else if has_named then
-    if require_complete then
-      let seen = Hashtbl.create (List.length axes) in
-      let ok = ref true in
-      List.iter
-        (function
-          | Ast.INamed (lbl, _) ->
-            if not (List.exists (fun (a : Domain_registry.axis) -> String.equal a.label lbl) axes)
-               || Hashtbl.mem seen lbl
-            then ok := false
-            else Hashtbl.add seen lbl ()
-          | Ast.IPosn _ | Ast.IStage _ -> ok := false)
-        items;
-      if not !ok || List.length items <> List.length axes then None
-      else
-        let rec gather acc = function
-          | [] -> Some (List.rev acc)
-          | (a : Domain_registry.axis) :: rest ->
-            (match
-               List.find_map
-                 (function
-                   | Ast.INamed (lbl, e) when String.equal lbl a.label -> Some e
-                   | _ -> None)
-                 items
-             with
-             | Some e -> gather ((a, e) :: acc) rest
-             | None -> None)
-        in
-        gather [] axes
-    else
-      let pairs =
-        List.filter_map
-          (function
-            | Ast.INamed (lbl, e) ->
-              Option.map
-                (fun axis -> (axis, e))
-                (List.find_opt (fun (a : Domain_registry.axis) -> String.equal a.label lbl) axes)
-            | Ast.IPosn _ | Ast.IStage _ -> None)
-          items
-      in
-      Some pairs
-  else if require_complete && List.length items <> List.length axes then
-    None
-  else
-    let rec pair_pos acc ax_list it_list =
-      match ax_list, it_list with
-      | axis :: ax_rest, Ast.IPosn e :: it_rest ->
-        pair_pos ((axis, e) :: acc) ax_rest it_rest
-      | _ :: _, _ :: _ when require_complete -> None
-      | _ :: ax_rest, _ :: it_rest -> pair_pos acc ax_rest it_rest
-      | [], [] -> Some (List.rev acc)
-      | _, _ when require_complete -> None
-      | [], _ | _, [] -> Some (List.rev acc)
-    in
-    pair_pos [] axes items
+type misalignment =
+  | Wrong_arity of { given : int; aligned : (Domain_registry.axis * Ast.expr) list }
+  | Misnamed of Diagnostics.diagnostic list
+  | Stage_left_over
 
-let rec check_slot ~level_table reg env ~loc ~ref_text ~(axis : Domain_registry.axis)
+let align_items ~loc ~subject (axes : Domain_registry.axis list)
+    (items : Ast.index_item list)
+    : ((Domain_registry.axis * Ast.expr) list, misalignment) result =
+  let labels = List.map (fun (a : Domain_registry.axis) -> a.label) axes in
+  let what = subject_text subject in
+  let named, positional, staged =
+    List.fold_right (fun item (n, p, s) ->
+      match item with
+      | Ast.INamed (label, e) -> ((label, e) :: n, p, s)
+      | Ast.IPosn e -> (n, e :: p, s)
+      | Ast.IStage _ -> (n, p, true)) items ([], [], false)
+  in
+  let given = List.length items in
+  if staged then Error Stage_left_over
+  else if named <> [] && positional <> [] then
+    Error (Misnamed [
+      Diagnostics.mk_error ~code:"E326" ~loc
+        ~message:(Printf.sprintf
+          "%s mixes positional and named indices in one reference" what)
+        ~hint:(Printf.sprintf
+          "use one style: either all positional, in declared order (%s), or \
+           name every dimension (%s)"
+          (String.concat ", " labels)
+          (String.concat ", " (List.map (fun d -> d ^ " = …") labels)))
+        () ])
+  else if named <> [] then begin
+    let rec label_errors seen = function
+      | [] -> []
+      | (label, _) :: rest when not (List.mem label labels) ->
+        Diagnostics.mk_error ~code:"E332" ~loc
+          ~message:(Printf.sprintf "'%s' is not a dimension of %s" label what)
+          ~hint:(if labels = [] then Printf.sprintf "%s is not stratified" what
+                 else Printf.sprintf "its dimensions are: %s"
+                        (String.concat ", " labels))
+          ()
+        :: label_errors seen rest
+      | (label, _) :: rest when List.mem label seen ->
+        Diagnostics.mk_error ~code:"E333" ~loc
+          ~message:(Printf.sprintf
+            "dimension '%s' is indexed twice in the same reference" label)
+          ~hint:"each dimension takes exactly one index"
+          ()
+        :: label_errors seen rest
+      | (label, _) :: rest -> label_errors (label :: seen) rest
+    in
+    match label_errors [] named with
+    | _ :: _ as ds -> Error (Misnamed ds)
+    | [] ->
+      let aligned =
+        List.filter_map (fun (a : Domain_registry.axis) ->
+          Option.map (fun e -> (a, e)) (List.assoc_opt a.label named)) axes
+      in
+      if List.length aligned = List.length axes then Ok aligned
+      else Error (Wrong_arity { given; aligned })
+  end else
+    let rec pair axes items = match axes, items with
+      | a :: axes, e :: items -> (a, e) :: pair axes items
+      | [], _ | _, [] -> []
+    in
+    let aligned = pair axes positional in
+    if given = List.length axes then Ok aligned
+    else Error (Wrong_arity { given; aligned })
+
+let table_arity_error ~loc ~name ~(axes : Domain_registry.axis list) ~given =
+  let n = List.length axes in
+  Diagnostics.mk_error ~code:"E202" ~loc
+    ~message:(Printf.sprintf "table '%s' expects %d %s but was given %d"
+      name n (if n = 1 then "index" else "indices") given)
+    ~hint:(if axes = [] then Printf.sprintf "write `%s` without indices" name
+           else Printf.sprintf "table axes: [%s]"
+             (String.concat ", "
+                (List.map (fun (a : Domain_registry.axis) -> a.label) axes)))
+    ()
+
+let rec check_slot ~table reg env ~loc ~ref_text ~(axis : Domain_registry.axis)
     (e : Ast.expr) : Diagnostics.diagnostic list =
   let exp_info = Domain_registry.find_by_id reg axis.domain in
   match e with
@@ -210,8 +238,8 @@ let rec check_slot ~level_table reg env ~loc ~ref_text ~(axis : Domain_registry.
     (match lookup_binder env ident with
      | Some entry -> Option.to_list (mismatch_diag reg ~loc ~ref_text ~axis entry)
      | None ->
-       match level_table ident with
-       | Some lt ->
+       match table ident with
+       | Level_table lt ->
          let out_info = Domain_registry.find_by_id reg lt.lt_out_dim in
          [ level_consumer_error ~loc
              ~message:
@@ -224,13 +252,14 @@ let rec check_slot ~level_table reg env ~loc ~ref_text ~(axis : Domain_registry.
                   (String.concat ", "
                      (List.map (fun (a : Domain_registry.axis) -> a.label) lt.lt_axes)))
              () ]
-       | None -> [])
+       | Not_a_table | Numeric_table _ | List_table _ | Refused_table -> [])
   | Ast.EIndex (sub_base, sub_items, _) ->
-    (match level_table sub_base with
-     | Some lt ->
+    (match table sub_base with
+     | Refused_table -> []
+     | Level_table lt ->
        let sub_diags =
-         check_reference ~level_table reg env ~loc ~base:sub_base
-           ~axes:lt.lt_axes ~items:sub_items
+         check_reference ~table reg env ~loc ~subject:(Table sub_base)
+           ~base:sub_base ~axes:lt.lt_axes ~items:sub_items
        in
        if Domain_registry.Domain_id.equal lt.lt_out_dim axis.domain then sub_diags
        else
@@ -254,7 +283,7 @@ let rec check_slot ~level_table reg env ~loc ~ref_text ~(axis : Domain_registry.
                     sub_base act_info.name shared_note)
                ~hint:(migration_hint ~exp_name:exp_info.name ~act_name:act_info.name)
                () ]
-     | None ->
+     | Not_a_table | Numeric_table _ | List_table _ ->
        let sub_text = format_ref sub_base sub_items in
        [ level_consumer_error ~loc
            ~message:
@@ -274,20 +303,21 @@ let rec check_slot ~level_table reg env ~loc ~ref_text ~(axis : Domain_registry.
         ~detail:"index slots accept only dimension binders, literal levels, and `level(D)` table lookups."
         () ]
 
-and check_reference ?(level_table = fun _ -> None) reg env ~loc ~base
+and check_reference ~table reg env ~loc ~subject ~base
     ~(axes : Domain_registry.axis list) ~(items : Ast.index_item list)
     : Diagnostics.diagnostic list =
-  if axes = [] || items = [] then []
-  else
-    let ref_text = format_ref base items in
-    match align_items_to_axes ~require_complete:false axes items with
-    | None ->
-      (* Mixed positional and named indices are refused with E326. *)
-      []
-    | Some aligned ->
-      List.concat_map
-        (fun (axis, e) -> check_slot ~level_table reg env ~loc ~ref_text ~axis e)
-        aligned
+  let ref_text = format_ref base items in
+  let check_slots =
+    List.concat_map (fun (axis, e) -> check_slot ~table reg env ~loc ~ref_text ~axis e)
+  in
+  match align_items ~loc ~subject axes items with
+  | Ok aligned -> check_slots aligned
+  | Error (Misnamed ds) -> ds
+  | Error Stage_left_over -> []
+  | Error (Wrong_arity { given; aligned }) ->
+    (match subject with
+     | Table name -> [ table_arity_error ~loc ~name ~axes ~given ]
+     | Named _ -> check_slots aligned)
 
 let check_init_bindings reg ~loc ~comp ~(axes : Domain_registry.axis list)
     ~(bindings : Ast.index_binding list) : Diagnostics.diagnostic list =
@@ -325,272 +355,230 @@ let relop_str = function
   | Ast.RLt -> "<" | Ast.RLe -> "<=" | Ast.RGt -> ">"
   | Ast.RGe -> ">=" | Ast.REq -> "==" | Ast.RNe -> "!="
 
-(* Infer the known nominal domain of an index expression (binder or level(D)
-   table lookup), returning [None] for bare literals or non-level lookups, plus
-   any nested argument diagnostics. *)
-let infer_level_expr ~level_table reg env ~loc (e : Ast.expr)
-    : (Domain_registry.Domain_id.t * string) option * Diagnostics.diagnostic list =
-  match e with
-  | Ast.EIdent (ident, _) ->
-    (match lookup_binder env ident with
-     | Some { kind = BK_domain d; source_text; _ } -> (Some (d, source_text), [])
-     | Some { kind = BK_comp; _ } | None -> (None, []))
-  | Ast.EIndex (base, items, _) ->
-    (match level_table base with
-     | Some lt ->
-       let ds = check_reference ~level_table reg env ~loc ~base ~axes:lt.lt_axes ~items in
-       let info = Domain_registry.find_by_id reg lt.lt_out_dim in
-       (Some (lt.lt_out_dim, Printf.sprintf "table '%s' : level(%s)" base info.name), ds)
-     | None -> (None, []))
-  | _ -> (None, [])
+(* ── Guards ──────────────────────────────────────────────────────────────── *)
 
-let check_literal_against_domain reg ~loc ~guard_text ~expected_dim ~ctx_desc lit =
-  let info = Domain_registry.find_by_id reg expected_dim in
-  if Domain_registry.lookup_level reg expected_dim lit <> None then []
-  else
-    match Domain_registry.domains_containing_level reg lit with
-    | [] -> [] (* unknown identifier is reported by check_guard_compile_time as E217 *)
-    | other :: _ ->
-      [ Diagnostics.mk_error
-          ~code:"E398"
-          ~loc
-          ~message:
-            (Printf.sprintf
-               "%s compares level(%s) with '%s', which is a level of '%s', not '%s'"
-               guard_text info.name lit other.name info.name)
-          ~detail:ctx_desc
-          ~hint:
-            (Printf.sprintf "valid levels of '%s': %s" info.name
-               (String.concat ", " (Domain_registry.level_names reg info.id)))
-          () ]
+type guard_view =
+  | Compare of { lhs : Ast.expr; op : Ast.relop; rhs : Ast.guard_operand }
+  | Both of Ast.guard * Ast.guard
+  | Either of Ast.guard * Ast.guard
 
-let check_level_cmp ~level_table reg env ~loc ~(op : Ast.relop) (lhs : Ast.expr)
-    (rhs : Ast.guard_operand) : Diagnostics.diagnostic list =
-  let lhs_s = format_index_expr lhs in
-  let rhs_s = match rhs with
-    | Ast.GoNum f -> Printf.sprintf "%g" f
-    | Ast.GoName n -> n
-    | Ast.GoExpr e -> format_index_expr e
+let guard_view (g : Ast.guard) : guard_view =
+  let name s = Ast.EIdent (s, Ast.dummy_loc) in
+  let operand = function
+    | Ast.GoName n -> Ast.GoExpr (name n)
+    | (Ast.GoNum _ | Ast.GoExpr _) as o -> o
   in
-  let guard_text = Printf.sprintf "where %s %s %s" lhs_s (relop_str op) rhs_s in
-  let lhs_ty, lhs_ds = infer_level_expr ~level_table reg env ~loc lhs in
-  match rhs with
-  | Ast.GoNum f ->
-    (match lhs_ty with
-     | Some (d, _) ->
-       let info = Domain_registry.find_by_id reg d in
-       lhs_ds
-       @ [ level_consumer_error ~loc
-             ~message:
-               (Printf.sprintf
-                  "%s compares symbolic %s (level(%s)) with numeric literal %g"
-                  guard_text lhs_s info.name f)
-             ~detail:"symbolic levels are nominal labels with no numeric value; compare levels only with `==` or `!=` against another level of the same dimension."
-             () ]
-     | None ->
-       lhs_ds
-       @ [ level_consumer_error ~loc
-             ~message:
-               (Printf.sprintf
-                  "%s compares '%s' with numeric literal %g; only constant numeric table cells may be compared to numbers"
-                  guard_text lhs_s f)
-             () ])
-  | Ast.GoName n ->
-    (* Handled as GoExpr (EIdent n) *)
-    let rhs_e = Ast.EIdent (n, Ast.dummy_loc) in
-    (match lhs_ty with
-     | Some (d, ctx_desc) ->
-       let op_ds =
-         match op with
-         | Ast.REq | Ast.RNe -> []
-         | _ ->
-           let info = Domain_registry.find_by_id reg d in
-           [ level_consumer_error ~loc
-               ~message:
-                 (Printf.sprintf
-                    "%s applies ordering operator '%s' to symbolic level(%s)"
-                    guard_text (relop_str op) info.name)
-               ~detail:"symbolic levels support only equality (`==`) and inequality (`!=`) in `where` guards."
-               () ]
-       in
-       let rhs_ds =
-         match infer_level_expr ~level_table reg env ~loc rhs_e with
-         | Some (dr, rdesc), ds ->
-           if Domain_registry.Domain_id.equal d dr then ds
-           else
-             let ia = Domain_registry.find_by_id reg d in
-             let ib = Domain_registry.find_by_id reg dr in
-             let shared_note =
-               if Domain_registry.shares_labels reg d dr then " The dimensions share labels." else ""
-             in
-             ds
-             @ [ Diagnostics.mk_error ~code:"E398" ~loc
-                   ~message:
-                     (Printf.sprintf "%s compares %s (level(%s)) with %s (level(%s))"
-                        guard_text lhs_s ia.name n ib.name)
-                   ~detail:(Printf.sprintf "%s; %s.%s" ctx_desc rdesc shared_note)
-                   ~hint:(migration_hint ~exp_name:ia.name ~act_name:ib.name)
-                   () ]
-         | None, ds ->
-           ds @ check_literal_against_domain reg ~loc ~guard_text ~expected_dim:d ~ctx_desc n
-       in
-       lhs_ds @ op_ds @ rhs_ds
-     | None -> lhs_ds)
-  | Ast.GoExpr rhs_e ->
-    let rhs_ty, rhs_ds = infer_level_expr ~level_table reg env ~loc rhs_e in
-    let base_ds = lhs_ds @ rhs_ds in
-    match lhs_ty, rhs_ty with
-    | Some (dl, ldesc), Some (dr, rdesc) ->
-      let op_ds =
-        match op with
-        | Ast.REq | Ast.RNe -> []
-        | _ ->
-          let info = Domain_registry.find_by_id reg dl in
-          [ level_consumer_error ~loc
-              ~message:
-                (Printf.sprintf
-                   "%s applies ordering operator '%s' to symbolic level(%s)"
-                   guard_text (relop_str op) info.name)
-              ~detail:"symbolic levels support only equality (`==`) and inequality (`!=`) in `where` guards."
-              () ]
-      in
-      let dim_ds =
+  match g with
+  | Ast.GEq (a, b) -> Compare { lhs = name a; op = Ast.REq; rhs = Ast.GoExpr (name b) }
+  | Ast.GNeq (a, b) -> Compare { lhs = name a; op = Ast.RNe; rhs = Ast.GoExpr (name b) }
+  | Ast.GTab (t, idxs, op, o) ->
+    let items = List.map (fun s -> Ast.IPosn (name s)) idxs in
+    Compare { lhs = Ast.EIndex (t, items, Ast.dummy_loc); op; rhs = operand o }
+  | Ast.GCmp (lhs, op, o) -> Compare { lhs; op; rhs = operand o }
+  | Ast.GAnd (a, b) -> Both (a, b)
+  | Ast.GOr (a, b) -> Either (a, b)
+
+let format_operand = function
+  | Ast.GoNum f -> Printf.sprintf "%g" f
+  | Ast.GoName n -> n
+  | Ast.GoExpr e -> format_index_expr e
+
+let comparison_text lhs op rhs =
+  Printf.sprintf "where %s %s %s" (format_index_expr lhs) (relop_str op)
+    (format_operand rhs)
+
+let rec format_guard ?(neq = "!=") g =
+  match guard_view g with
+  | Compare { lhs; op; rhs } ->
+    Printf.sprintf "%s %s %s" (format_index_expr lhs)
+      (if op = Ast.RNe then neq else relop_str op) (format_operand rhs)
+  | Both (a, b) -> Printf.sprintf "%s and %s" (format_guard ~neq a) (format_guard ~neq b)
+  | Either (a, b) -> Printf.sprintf "%s or %s" (format_guard ~neq a) (format_guard ~neq b)
+
+let undecidable_error ~loc ~message ?detail () =
+  Diagnostics.mk_error ~code:"E284" ~loc ~message ?detail
+    ~hint:"a `where` guard compares two levels of one dimension with `==` or \
+           `!=`, or one cell of a constant numeric table with a number \
+           (`dist[p, q] < 50`)" ()
+
+(* What one side of a comparison is, with the diagnostics its own indices
+   draw. *)
+type operand =
+  | Number of float
+  | Level of { dim : Domain_registry.Domain_id.t; origin : string }
+      (* a binder or a [level(D)] lookup, whose dimension is known *)
+  | Bare of string            (* a name no binder in scope declares *)
+  | Compartment_binder of string
+  | Numeric_cell
+  | List_cell of { name : string; kind : string }
+  | Not_indexable of string   (* a parameter, compartment or unknown name *)
+  | Refused_operand           (* reported where it is declared *)
+
+let classify_operand ~table reg env ~loc (e : Ast.expr)
+    : operand * Diagnostics.diagnostic list =
+  let checked name axes items =
+    check_reference ~table reg env ~loc ~subject:(Table name) ~base:name ~axes ~items in
+  match e with
+  | Ast.EConst f -> (Number f, [])
+  | Ast.EIdent (name, _) ->
+    (match lookup_binder env name with
+     | Some { kind = BK_domain dim; source_text; _ } ->
+       (Level { dim; origin = source_text }, [])
+     | Some { kind = BK_comp; _ } -> (Compartment_binder name, [])
+     | None -> (Bare name, []))
+  | Ast.EIndex (name, items, _) ->
+    (match table name with
+     | Level_table lt ->
+       let out = Domain_registry.find_by_id reg lt.lt_out_dim in
+       (Level { dim = lt.lt_out_dim;
+                origin = Printf.sprintf "table '%s' : level(%s)" name out.name },
+        checked name lt.lt_axes items)
+     | Numeric_table axes -> (Numeric_cell, checked name axes items)
+     | List_table { kind; _ } -> (List_cell { name; kind }, [])
+     | Not_a_table -> (Not_indexable name, [])
+     | Refused_table -> (Refused_operand, []))
+  | _ -> (Not_indexable (format_index_expr e), [])
+
+let check_comparison ~table reg env ~loc ~lhs ~(op : Ast.relop) ~rhs
+    : Diagnostics.diagnostic list =
+  let text = comparison_text lhs op rhs in
+  let dim_name d = (Domain_registry.find_by_id reg d).Domain_registry.name in
+  let known_level name = Domain_registry.domains_containing_level reg name <> [] in
+  let lhs_s = format_index_expr lhs and rhs_s = format_operand rhs in
+  let l, l_ds = classify_operand ~table reg env ~loc lhs in
+  let r, r_ds = match rhs with
+    | Ast.GoNum f -> (Number f, [])
+    | Ast.GoName n -> classify_operand ~table reg env ~loc (Ast.EIdent (n, Ast.dummy_loc))
+    | Ast.GoExpr e -> classify_operand ~table reg env ~loc e
+  in
+  let level_error message detail = [ level_consumer_error ~loc ~message ?detail () ] in
+  let ordering_error d =
+    match op with
+    | Ast.REq | Ast.RNe -> []
+    | Ast.RLt | Ast.RLe | Ast.RGt | Ast.RGe ->
+      level_error
+        (Printf.sprintf "%s applies ordering operator '%s' to symbolic level(%s)"
+           text (relop_str op) (dim_name d))
+        (Some "symbolic levels support only equality (`==`) and inequality (`!=`) in `where` guards.")
+  in
+  let list_error name kind =
+    [ Diagnostics.mk_error ~code:"E385" ~loc
+        ~message:(Printf.sprintf
+          "table '%s' is a list (`%s[]`) and cannot be indexed inside a `where` guard"
+          name kind)
+        ~hint:"hand a list whole to a schedule (`at ...`); a `where` guard \
+               reads compile-time scalar tables only" () ]
+  in
+  let not_indexable name =
+    level_error
+      (Printf.sprintf
+         "where guard cannot index '%s': only declared tables (constant numeric \
+          or `level(D)`) may be indexed in a static `where` predicate" name)
+      (Some "parameters, compartments, and dynamic expressions cannot appear in a compile-time `where` guard.")
+  in
+  let own =
+    match l, r with
+    | Refused_operand, _ | _, Refused_operand -> []
+    | List_cell { name; kind }, _ | _, List_cell { name; kind } -> list_error name kind
+    | Numeric_cell, Number _ -> []
+    | (Numeric_cell, Numeric_cell) | (Numeric_cell, Not_indexable _)
+    | (Not_indexable _, Numeric_cell) ->
+      [ undecidable_error ~loc
+          ~message:(Printf.sprintf
+            "`%s` compares a numeric table cell with '%s', but a cell may be \
+             compared only with a number" text
+            (if l = Numeric_cell then rhs_s else lhs_s))
+          ~detail:"the predicate is decided when the model is compiled, so its \
+                   threshold is a literal number; a fitted value belongs in the \
+                   rate or the body of the sum."
+          () ]
+    | Numeric_cell, Bare n when not (known_level n) ->
+      [ undecidable_error ~loc
+          ~message:(Printf.sprintf
+            "the where-predicate compares table cell %s against '%s', but a \
+             support must be fixed at compile time. If '%s' is a parameter, a \
+             fitted threshold would change which terms or instances exist while \
+             the model runs" lhs_s n n)
+          ~detail:"use a literal threshold (e.g. `< 50`) for the support and fit \
+                   the kernel's shape or strength in the rate body."
+          () ]
+    | Numeric_cell, (Level _ | Bare _ | Compartment_binder _)
+    | (Level _ | Bare _ | Compartment_binder _), Numeric_cell ->
+      let level_s = if l = Numeric_cell then rhs_s else lhs_s in
+      let cell_s = if l = Numeric_cell then lhs_s else rhs_s in
+      level_error
+        (Printf.sprintf "%s compares '%s', which is not a number, with the \
+                         numeric table cell %s" text level_s cell_s)
+        (Some "symbolic levels have no numeric value: a numeric table cell is compared with a number, and a level with a level of the same dimension.")
+    | Not_indexable name, _ | _, Not_indexable name -> not_indexable name
+    | Level { dim; _ }, Number f | Number f, Level { dim; _ } ->
+      level_error
+        (Printf.sprintf "%s compares symbolic %s (level(%s)) with numeric literal %g"
+           text (if l = Number f then rhs_s else lhs_s) (dim_name dim) f)
+        (Some "symbolic levels are nominal labels with no numeric value; compare levels only with `==` or `!=` against another level of the same dimension.")
+    | Number f, _ | _, Number f ->
+      level_error
+        (Printf.sprintf
+           "%s compares '%s' with numeric literal %g; only constant numeric \
+            table cells may be compared to numbers" text
+           (if l = Number f then rhs_s else lhs_s) f)
+        None
+    | Level { dim = dl; origin = ol }, Level { dim = dr; origin = or_ } ->
+      let mismatch =
         if Domain_registry.Domain_id.equal dl dr then []
         else
-          let ia = Domain_registry.find_by_id reg dl in
-          let ib = Domain_registry.find_by_id reg dr in
           let shared_note =
             if Domain_registry.shares_labels reg dl dr then " The dimensions share labels." else ""
           in
           [ Diagnostics.mk_error ~code:"E398" ~loc
-              ~message:
-                (Printf.sprintf "%s compares %s (level(%s)) with %s (level(%s))"
-                   guard_text lhs_s ia.name rhs_s ib.name)
-              ~detail:(Printf.sprintf "%s; %s.%s" ldesc rdesc shared_note)
-              ~hint:(migration_hint ~exp_name:ia.name ~act_name:ib.name)
+              ~message:(Printf.sprintf "%s compares %s (level(%s)) with %s (level(%s))"
+                text lhs_s (dim_name dl) rhs_s (dim_name dr))
+              ~detail:(Printf.sprintf "%s; %s.%s" ol or_ shared_note)
+              ~hint:(migration_hint ~exp_name:(dim_name dl) ~act_name:(dim_name dr))
               () ]
       in
-      base_ds @ op_ds @ dim_ds
-    | Some (dl, ldesc), None ->
-      let op_ds =
-        match op with
-        | Ast.REq | Ast.RNe -> []
-        | _ ->
-          let info = Domain_registry.find_by_id reg dl in
-          [ level_consumer_error ~loc
-              ~message:
-                (Printf.sprintf
-                   "%s applies ordering operator '%s' to symbolic level(%s)"
-                   guard_text (relop_str op) info.name)
-              ~detail:"symbolic levels support only equality (`==`) and inequality (`!=`) in `where` guards."
+      ordering_error dl @ mismatch
+    | Level { dim; origin }, Bare n | Bare n, Level { dim; origin } ->
+      let foreign =
+        match Domain_registry.lookup_level reg dim n,
+              Domain_registry.domains_containing_level reg n with
+        | Some _, _ | None, [] -> []   (* a name that is no level at all is E217 *)
+        | None, other :: _ ->
+          [ Diagnostics.mk_error ~code:"E398" ~loc
+              ~message:(Printf.sprintf
+                "%s compares level(%s) with '%s', which is a level of '%s', not '%s'"
+                text (dim_name dim) n other.name (dim_name dim))
+              ~detail:origin
+              ~hint:(Printf.sprintf "valid levels of '%s': %s" (dim_name dim)
+                (String.concat ", " (Domain_registry.level_names reg dim)))
               () ]
       in
-      let lit_ds =
-        match rhs_e with
-        | Ast.EIdent (lit, _) ->
-          check_literal_against_domain reg ~loc ~guard_text ~expected_dim:dl ~ctx_desc:ldesc lit
-        | Ast.EIndex (tb, _, _) ->
-          [ level_consumer_error ~loc
-              ~message:
-                (Printf.sprintf
-                   "%s compares level(%s) with '%s[...]', which is not a `level(...)` table"
-                   guard_text (Domain_registry.find_by_id reg dl).name tb)
-              () ]
-        | _ -> []
-      in
-      base_ds @ op_ds @ lit_ds
-    | None, Some (dr, rdesc) ->
-      let op_ds =
-        match op with
-        | Ast.REq | Ast.RNe -> []
-        | _ ->
-          let info = Domain_registry.find_by_id reg dr in
-          [ level_consumer_error ~loc
-              ~message:
-                (Printf.sprintf
-                   "%s applies ordering operator '%s' to symbolic level(%s)"
-                   guard_text (relop_str op) info.name)
-              ~detail:"symbolic levels support only equality (`==`) and inequality (`!=`) in `where` guards."
-              () ]
-      in
-      let lit_ds =
-        match lhs with
-        | Ast.EIdent (lit, _) ->
-          check_literal_against_domain reg ~loc ~guard_text ~expected_dim:dr ~ctx_desc:rdesc lit
-        | Ast.EIndex (tb, _, _) ->
-          [ level_consumer_error ~loc
-              ~message:
-                (Printf.sprintf
-                   "%s compares '%s[...]' (not a `level(...)` table) with level(%s)"
-                   guard_text tb (Domain_registry.find_by_id reg dr).name)
-              () ]
-        | _ -> []
-      in
-      base_ds @ op_ds @ lit_ds
-    | None, None ->
-      (* Neither side is a binder or level(D) lookup. If both are bare
-         identifiers that exist in dimensions (not unknown idents caught by
-         E217), reject as an ambiguous untyped level comparison. *)
-      (match lhs, rhs_e with
-       | Ast.EIdent (a, _), Ast.EIdent (b, _) ->
-         let a_is_comp = match lookup_binder env a with Some { kind = BK_comp; _ } -> true | _ -> false in
-         let b_is_comp = match lookup_binder env b with Some { kind = BK_comp; _ } -> true | _ -> false in
-         if a_is_comp || b_is_comp then []
-         else if Domain_registry.domains_containing_level reg a <> []
-                 && Domain_registry.domains_containing_level reg b <> [] then
-           [ level_consumer_error ~loc
-               ~message:
-                 (Printf.sprintf
-                    "%s is ambiguous: neither '%s' nor '%s' establishes a dimension"
-                    guard_text a b)
-               ~detail:"a level comparison requires at least one binder or `level(D)` lookup to establish which dimension is being compared."
-               () ]
-         else []
-       | _ -> base_ds)
+      ordering_error dim @ foreign
+    | Level { dim; origin }, Compartment_binder c
+    | Compartment_binder c, Level { dim; origin } ->
+      [ Diagnostics.mk_error ~code:"E398" ~loc
+          ~message:(Printf.sprintf
+            "%s compares level(%s) with '%s', which is a compartment binder"
+            text (dim_name dim) c)
+          ~detail:origin () ]
+    | Bare a, Bare b when known_level a && known_level b ->
+      level_error
+        (Printf.sprintf
+           "%s is ambiguous: neither '%s' nor '%s' establishes a dimension" text a b)
+        (Some "a level comparison requires at least one binder or `level(D)` lookup to establish which dimension is being compared.")
+    | (Bare _ | Compartment_binder _), (Bare _ | Compartment_binder _) ->
+      (match op with
+       | Ast.REq | Ast.RNe -> []   (* a name that is no level at all is E217 *)
+       | Ast.RLt | Ast.RLe | Ast.RGt | Ast.RGe ->
+         level_error
+           (Printf.sprintf "%s applies ordering operator '%s' to names" text (relop_str op))
+           (Some "names support only equality (`==`) and inequality (`!=`) in `where` guards."))
+  in
+  l_ds @ r_ds @ own
 
-let rec check_guard ?(level_table = fun _ -> None) reg env ~loc ~table_axes = function
-  | Ast.GEq (a, b) ->
-    check_level_cmp ~level_table reg env ~loc ~op:Ast.REq
-      (Ast.EIdent (a, Ast.dummy_loc)) (Ast.GoExpr (Ast.EIdent (b, Ast.dummy_loc)))
-  | Ast.GNeq (a, b) ->
-    check_level_cmp ~level_table reg env ~loc ~op:Ast.RNe
-      (Ast.EIdent (a, Ast.dummy_loc)) (Ast.GoExpr (Ast.EIdent (b, Ast.dummy_loc)))
-  | Ast.GTab (tname, idxs, op, operand) ->
-    let items = List.map (fun s -> Ast.IPosn (Ast.EIdent (s, Ast.dummy_loc))) idxs in
-    if level_table tname <> None then
-      check_level_cmp ~level_table reg env ~loc ~op
-        (Ast.EIndex (tname, items, Ast.dummy_loc)) operand
-    else
-      (match table_axes tname with
-       | None -> []
-       | Some axes ->
-         check_reference ~level_table reg env ~loc ~base:tname ~axes ~items)
-  | Ast.GCmp (lhs, op, rhs) ->
-    (match lhs with
-     | Ast.EIndex (tname, items, _) when level_table tname = None ->
-       (* Numeric table comparison (e.g. distance[src = p, dst = q] < 50) or
-          invalid non-table lookup in guard. *)
-       (match table_axes tname with
-        | Some axes ->
-          let ref_ds = check_reference ~level_table reg env ~loc ~base:tname ~axes ~items in
-          (match rhs with
-           | Ast.GoNum _ -> ref_ds
-           | Ast.GoName _ | Ast.GoExpr _ ->
-             (* Dynamic/symbolic RHS on a numeric table cell: check if RHS is a
-                level expr or leave to eval_guard E284. *)
-             ref_ds)
-        | None ->
-          (* Neither a level table nor a numeric table (e.g., compartment or
-             parameter in a where guard): refuse statically with E431. *)
-          [ level_consumer_error ~loc
-              ~message:
-                (Printf.sprintf
-                   "where guard cannot index '%s': only declared tables (constant numeric or `level(D)`) may be indexed in a static `where` predicate"
-                   tname)
-              ~detail:"parameters, compartments, and dynamic expressions cannot appear in a compile-time `where` guard."
-              () ])
-     | _ ->
-       check_level_cmp ~level_table reg env ~loc ~op lhs rhs)
-  | Ast.GAnd (g1, g2) | Ast.GOr (g1, g2) ->
-    check_guard ~level_table reg env ~loc ~table_axes g1
-    @ check_guard ~level_table reg env ~loc ~table_axes g2
+let rec check_guard ~table reg env ~loc g : (string * Diagnostics.diagnostic list) list =
+  match guard_view g with
+  | Both (a, b) | Either (a, b) ->
+    check_guard ~table reg env ~loc a @ check_guard ~table reg env ~loc b
+  | Compare { lhs; op; rhs } ->
+    [ (comparison_text lhs op rhs, check_comparison ~table reg env ~loc ~lhs ~op ~rhs) ]

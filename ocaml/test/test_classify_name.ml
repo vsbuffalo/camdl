@@ -280,8 +280,8 @@ let binder_vars (ibs : index_binding list) : string list =
       | IComp v | IStages (v, _) -> [v]) ibs
 
 (* Every bare name and every indexed head in [e], each with the binders in
-   scope where it appears. Index items are tokens the expander substitutes
-   (`index_item_to_str`), never names it resolves, so they are not visited. *)
+   scope where it appears. Index items name levels, not model names, so they
+   are not visited. *)
 let rec names ~(binders : string list) (e : expr)
     : ([ `Bare | `Head ] * string * string list) list =
   match e with
