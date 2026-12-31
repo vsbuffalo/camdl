@@ -1,0 +1,14 @@
+# invariant: several `stratify` declarations may divide the compartments over one dimension, and a compartment may have several dimensions
+# spec: §5
+# expect: (none)
+time_unit = 'days
+dimensions { age = [young, middle, old]  sex = [female, male] }
+compartments { S, I }
+stratify(by = age, only = [S])
+stratify(by = age, only = [I])
+stratify(by = sex)
+parameters { b : rate in [0.0, 1.0] }
+transitions { t[a in age, s in sex] : I[a, s] --> S[a, s] @ b * I[a, s] }
+init { S[a in age, s in sex] = 100  I[a in age, s in sex] = 100 }
+events { birthday : advance(age) at [5.0] }
+simulate { from = 0 'days  to = 10 'days }

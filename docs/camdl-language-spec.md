@@ -1275,6 +1275,11 @@ stratify(by = immunity, only = [R])
 With the `stratify(by = age)` and `stratify(by = sex)` above, `S`, `E` and `I`
 have dimensions `[age, sex]` and `R` has `[age, sex, immunity]`.
 
+A compartment is stratified by a dimension at most once: a second `stratify`
+that covers the same compartment and dimension is **E432**. Several
+declarations may divide the compartments over one dimension, as
+`stratify(by = age, only = [S])` and `stratify(by = age, only = [I])` do.
+
 Transitions between consecutive levels of one dimension, such as ageing from
 one band to the next, are written once with `consecutive(dim)` (§9.4).
 
@@ -8558,6 +8563,7 @@ information.
 | E429 | Error   | Invalid `advance(D)`: outside `events {}`, not one dimension name, with an index list, guard or `at_day` schedule, or over a dimension that is undeclared, has one level, or stratifies a real compartment or no integer one (§13.5) |
 | E430 | Error   | Invalid `level(D)` table: no axes, a unit, list cells, an undeclared `D`, `external(...)`, `default`, or a cell that is not a level of `D` (§6.1) |
 | E431 | Error   | A level where a number or a time is expected, a number where a level is expected, or a `where` comparison that levels do not have (§5.2, §6.1, §9.3) |
+| E432 | Error   | A compartment stratified twice by one dimension (§5) |
 | W103 | Warning | Let binding name shadows a stratum value in some dimension                                |
 
 `camdlc FILE.camdl --json-errors` writes the diagnostics to standard error as a

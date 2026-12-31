@@ -1,0 +1,13 @@
+# invariant: `advance(D)` moves no cell of a compartment stratified twice by D, which is refused
+# spec: §5
+# expect: E432 Error
+time_unit = 'days
+dimensions { age = [young, middle, old]  sex = [female, male] }
+compartments { S, I }
+stratify(by = age)
+stratify(by = age, only = [S])
+parameters { b : rate in [0.0, 1.0] }
+transitions { t[a in age] : I[a] --> @ b * I[a] * S / (S + I) }
+init { I[a in age] = 100 }
+events { birthday : advance(age) at [5.0] }
+simulate { from = 0 'days  to = 10 'days }

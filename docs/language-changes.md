@@ -13,6 +13,24 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## 2026-12-30 — A compartment may be stratified by a dimension only once
+
+**What.** `stratify(by = age)` followed by `stratify(by = age, only = [S])` is
+**E432**. It compiled, and gave `S` a cell for every pair of levels
+(`S_young_old`), which `S[young]` did not name.
+
+**Migration.** Remove the repeated declaration, or divide the compartments with
+`only = [...]`. For two axes with the same levels, declare a second dimension:
+
+```
+# old                                 # new
+dimensions { age = [a0, a1] }         dimensions { age = [a0, a1]  donor_age = [a0, a1] }
+stratify(by = age)                    stratify(by = age)
+stratify(by = age, only = [S])        stratify(by = donor_age, only = [S])
+```
+
+---
+
 ## 2026-12-30 — A dimension that two axes share cannot be used as an index name
 
 **What.** `incidence(move[patch = north])`, for a transition declared

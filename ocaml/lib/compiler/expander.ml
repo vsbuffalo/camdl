@@ -2957,6 +2957,46 @@ let check_inline_dim_duplicates ctx ~loc ~dim_name levels =
       Hashtbl.add seen v ()
   ) levels
 
+let strat_applies_to _ctx cname sd =
+  match sd.sonly with
+  | None      -> true
+  | Some only -> List.mem cname only
+
+(** Refuses a compartment stratified twice by one dimension (E432), at the later
+    [stratify]. Its cells would be the pairs of levels, [S_young_old], while a
+    reference and [advance(D)] take one level for a dimension. The later
+    declaration is then read without the compartment, so that a reference to
+    [S\[young\]] draws no diagnostic of its own. *)
+let refuse_repeated_stratification ctx =
+  let applies cname sd = strat_applies_to ctx cname sd in
+  let rec go earlier = function
+    | [] -> List.rev earlier
+    | (sd : stratify_decl) :: rest ->
+      let before cname = List.find_opt
+          (fun (e : stratify_decl) -> e.sdim = sd.sdim && applies cname e) earlier in
+      let covered = List.filter (fun cname -> applies cname sd)
+          (List.map (fun (cd : compartment_decl) -> cd.cname) ctx.comp_decls) in
+      let repeated, fresh = List.partition (fun cname -> before cname <> None) covered in
+      match repeated with
+      | [] -> go (sd :: earlier) rest
+      | first :: _ ->
+        let quoted = String.concat ", " (List.map (Printf.sprintf "'%s'") repeated) in
+        Diagnostics.error ctx.diags ~code:"E432" ~loc:(diag_loc_of_ast_ctx ctx sd.sspan)
+          ~message:(Printf.sprintf "%s %s stratified twice by '%s'" quoted
+            (if List.length repeated = 1 then "is" else "are") sd.sdim)
+          ~hint:(Printf.sprintf
+            "each compartment takes a dimension once: remove one `stratify`, or divide \
+             the compartments between them with `only = [...]`. For two axes with the \
+             same levels, declare a second dimension, `%s_2 = [...]`" sd.sdim)
+          ~related:(match before first with
+            | Some e -> [ (diag_loc_of_ast_ctx ctx e.sspan,
+                           Printf.sprintf "stratified by '%s' here" sd.sdim) ]
+            | None -> [])
+          ();
+        go ({ sd with sonly = Some fresh } :: earlier) rest
+  in
+  ctx.stratifies <- go [] ctx.stratifies
+
 (** Pass 1: process DDimensions declarations, populate [ctx.domains].
     Emits warnings for duplicate file rows collapsed into unique levels. *)
 let resolve_dimensions ctx =
@@ -3090,7 +3130,8 @@ let resolve_dimensions ctx =
              ~hint:"indexed derived compartments are not supported yet; omit derived compartments from `only = [...]` (bare `stratify(by = ...)` skips them automatically)"
              ()) only
      | None -> ())
-  ) ctx.stratifies
+  ) ctx.stratifies;
+  refuse_repeated_stratification ctx
 
 (** The dimension of a unit literal as exponents of population and time,
     (P_exp, T_exp), for a unit that annotates a table or a forcing, which
@@ -3102,11 +3143,6 @@ let unit_lit_to_dim = function
   | Ratio                              -> (0, 0)   (* dimensionless multiplier *)
 
 (* ── Stratification helpers ──────────────────────────────────────────────── *)
-
-let strat_applies_to _ctx cname sd =
-  match sd.sonly with
-  | None      -> true
-  | Some only -> List.mem cname only
 
 let comp_dims ctx cname =
   if Hashtbl.mem ctx.derived_tbl cname then []

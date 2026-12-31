@@ -1,0 +1,12 @@
+# invariant: a `stratify` for every compartment repeats one for some of them
+# spec: §5
+# expect: E432 Error
+time_unit = 'days
+dimensions { age = [young, middle, old]  sex = [female, male] }
+compartments { S, I }
+stratify(by = age, only = [S])
+stratify(by = age)
+parameters { b : rate in [0.0, 1.0] }
+transitions { t[a in age] : I[a] --> @ b * I[a] * S / (S + I) }
+init { I[a in age] = 100 }
+simulate { from = 0 'days  to = 10 'days }
