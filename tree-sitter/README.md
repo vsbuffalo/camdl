@@ -4,10 +4,13 @@ Tree-sitter grammar for the [camdl](../) compartmental modelling DSL.
 
 ## Coverage
 
-Last refreshed against the language spec on **2026-07-02**. The grammar parses
-every model in `ocaml/golden/`, every test fixture under
-`rust/crates/sim/tests/fixtures/` and `tests/fixtures/`, and every worked
-example in `docs/dev/proposals/fixtures/`.
+Last refreshed against the language spec on **2026-12-30**. `check_corpus.sh`
+parses every committed `.camdl` file and lists the ones the grammar rejects.
+
+Not yet covered: `noise { ... }` and `reparameterizations { ... }` blocks, `let`
+bindings inside an observation stream, and derived compartments
+(`R : derived = N0 - S - I`). A model that uses one of these parses with an
+error node.
 
 Surface covered:
 
@@ -39,8 +42,13 @@ Surface covered:
 - Explicit stages of a `via erlang` compartment: `stage(E[a], 2)` as a
   transition, `transfer`, `add`, `set` and `init` endpoint (in an expression it
   is an ordinary call), and `st in stages(E)` as a binder and `sum` domain.
+- Typed dimensions: level ranges (`cohort = [k00..k44, adult]`), an ordering
+  column on a dimension read (`read("f.tsv", column = "c", order_by = "ord")`),
+  and tables whose cells are levels (`band_of[cohort] : level(band) = [...]`).
+- The scheduled event action `advance(cohort)`.
 - Filtered sums (`sum(q in patch where dist[p, q] < 50 and q != p, I[q])`) and
-  table guards in `where` clauses.
+  table guards in `where` clauses, including nested and named lookups
+  (`band_of[c] == preschool`, `dist[src = i, dst = a] < 50`).
 - Tier-3 dimension annotations on parameter declarations — both unit literals
   (`tau : positive dim 1`) and bracket forms (`mu : positive dim P/T`).
 - Range literals inside list expressions (`on = [7 'days : 100 'days]`).
@@ -148,10 +156,16 @@ When the DSL grammar changes (a new keyword, a new block, a new operator):
 2. Update `queries/highlights.scm` for any new keyword or syntactic class.
 3. Update `queries/locals.scm` if the change introduces a new scope or binding
    form.
-4. Run `tree-sitter generate` to regenerate `src/parser.c`.
-5. Verify by parsing the golden fixtures:
+4. Regenerate `src/` with the pinned CLI, 0.22.6. A newer CLI writes a parser
+   ABI that 0.22.6 cannot load:
    ```bash
-   for g in ../ocaml/golden/*.camdl; do tree-sitter parse --quiet "$g"; done
+   npx tree-sitter-cli@0.22.6 generate
+   ```
+5. Add a case to `test/corpus/` for the new form, then run the corpus tests and
+   parse every committed model:
+   ```bash
+   npx tree-sitter-cli@0.22.6 test
+   sh check_corpus.sh   # uses the `tree-sitter` on PATH
    ```
 6. Update the "Last refreshed" date at the top of this README.
 
