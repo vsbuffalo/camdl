@@ -574,6 +574,48 @@ simulate { from = 0 'days  to = 10 'days }
   expect_e398_with_parts ~label:"c[r] under c in compartments"
     ~parts:[ "c[r] expects level(age)"; "this holds for W." ] src
 
+(* The check before expansion reports a binder of the wrong dimension. Resolution
+   compares dimensions too, so a reference that the check did not see has no
+   value, even when the binder's level is spelled like one of the axis's. *)
+let test_resolution_refuses_a_level_of_another_dimension () =
+  let src = {|
+time_unit = 'days
+dimensions { age = [low, high]  risk = [low, high] }
+compartments { S, I }
+stratify(by = risk)
+parameters { beta : rate in [0.01, 1.0]  k[risk] : positive in [0.1, 10.0] }
+tables { ws[risk] : real = [1, 2]  rk[risk] : level(risk) = [high, low] }
+transitions { inf[r in risk] : S[r] --> I[r] @ beta * S[r] }
+init { S[r in risk] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }
+|} in
+  let decls = Parser.file Lexer.token (Lexing.from_string src) in
+  let _, ctx, _ = Expander.expand_detail "nominal" decls in
+  Alcotest.(check int) "the model compiles" 0 (Expander.count_errors ctx);
+  let bound dim = [ ("x", List.hd (Expander.dim_members_or_empty ctx dim)) ] in
+  let loc = Ast.dummy_loc in
+  let x = Ast.IPosn (Ast.EIdent ("x", loc)) in
+  let index name items = Ast.EIndex (name, items, loc) in
+  List.iter (fun (what, e) ->
+    let failures env =
+      let before = Expander.count_errors ctx in
+      ignore (Expander.resolve_expr ctx env e : Ir.expr);
+      Expander.count_errors ctx - before in
+    Alcotest.(check int) (what ^ " at a level of its axis") 0 (failures (bound "risk"));
+    Alcotest.(check bool) (what ^ " at a level of another dimension") true
+      (failures (bound "age") > 0))
+    [ "a parameter", index "k" [ x ];
+      "a compartment", index "S" [ x ];
+      "a table", index "ws" [ x ];
+      "a level lookup", index "ws" [ Ast.IPosn (index "rk" [ x ]) ] ];
+  let guard = Ast.(GCmp (GiName ("x", loc), REq, GoIndex (GiName ("y", loc)))) in
+  let judge a b =
+    let env = bound a @ List.map (fun (_, v) -> ("y", v)) (bound b) in
+    Expander.eval_guard ctx env ~loc:Diagnostics.no_loc guard in
+  Alcotest.(check bool) "one level" true (judge "age" "age" = Expander.Holds);
+  Alcotest.(check bool) "one spelling, two dimensions" true
+    (judge "age" "risk" = Expander.Refused)
+
 let () =
   Alcotest.run "Nominal_indices"
     [ ( "A1 nominal checking",
@@ -594,4 +636,6 @@ let () =
           Alcotest.test_case "compartment binder names the compartments" `Quick
             test_compartment_binder_names_the_compartments;
           Alcotest.test_case "--define nominal check" `Quick
-            test_define_nominal_check ] ) ]
+            test_define_nominal_check;
+          Alcotest.test_case "resolution refuses a level of another dimension" `Quick
+            test_resolution_refuses_a_level_of_another_dimension ] ) ]

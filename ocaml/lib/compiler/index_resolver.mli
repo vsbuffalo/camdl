@@ -20,6 +20,20 @@ type binder_kind =
       (** A dimension that is not declared ([E263], reported at the binder), so
           nothing can be said about where the variable is used. *)
 
+(** What a binder is bound to in one member of a family: a level of its own
+    dimension, or the compartment a [c in compartments] binder stands for. *)
+type value = private
+  | At of { level : Domain_registry.index_val; label : string }
+      (** [label] is the level's name. *)
+  | In_compartment of string
+
+val at_level : Domain_registry.t -> Domain_registry.index_val -> value
+
+val in_compartment : string -> value
+
+(** The value as it appears in an expanded name and in a message. *)
+val value_text : value -> string
+
 (** One active binder in lexical scope, with its declaration text and location
     for diagnostics. *)
 type binder_entry = {

@@ -3,6 +3,14 @@ type binder_kind =
   | BK_comp
   | BK_unknown
 
+type value =
+  | At of { level : Domain_registry.index_val; label : string }
+  | In_compartment of string
+
+let at_level reg level = At { level; label = Domain_registry.level_label reg level }
+let in_compartment c = In_compartment c
+let value_text = function At { label; _ } -> label | In_compartment c -> c
+
 type binder_entry = {
   var : string;
   kind : binder_kind;

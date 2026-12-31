@@ -1,0 +1,14 @@
+# invariant: a variable over a dimension does not stand for a compartment on an arrow, even when its levels are spelled like compartments
+# spec: §9.5
+# expect: E431 Error
+time_unit = 'days
+dimensions { age = [low, high]  risk = [low, high]  kind = [S, I] }
+compartments { S, I }
+stratify(by = risk)
+parameters { beta : rate in [0.01, 1.0] }
+transitions {
+  inf[r in risk] : S[r] --> I[r] @ beta * S[r]
+  mv[k in kind] : k[low] --> @ beta * S[low]
+}
+init { S[r in risk] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }

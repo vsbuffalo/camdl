@@ -137,6 +137,9 @@ let cell_at reg axes offset =
   List.map2 (fun (a : axis) ordinal -> { domain = a.domain; ordinal })
     axes (Row_major.indices (axis_sizes reg axes) offset)
 
+let levels reg id : index_val list =
+  List.init (level_count reg id) (fun ordinal -> { domain = id; ordinal })
+
 let lookup_level reg id label =
   let arr = (find_entry_by_id reg id).levels in
   let n = Array.length arr in

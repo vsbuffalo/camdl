@@ -1057,12 +1057,7 @@ let run_transition_rate ppf (model : Ir.model) ctx name =
         (* Expand the let binding at each index value *)
         let combos = Expander.cartesian_product lb.lindices ctx in
         List.iter (fun env ->
-          let idx_vals = List.filter_map (fun ib ->
-            match ib with
-            | IBind (v, _) -> List.assoc_opt v env
-            | IConsec (v, _, _) -> List.assoc_opt v env
-            | IComp v | IStages (v, _) -> List.assoc_opt v env
-          ) lb.lindices in
+          let idx_vals = Expander.name_parts_from_bindings lb.lindices env in
           let bound_name =
             if idx_vals = [] then lb.lname
             else lb.lname ^ "[" ^ String.concat ", " idx_vals ^ "]"
@@ -1200,12 +1195,7 @@ let run_let ppf ctx name =
       else List.filteri (fun i _ -> i < 3) combos
     in
     let render_combo env =
-      let idx_vals = List.filter_map (fun ib ->
-        match ib with
-        | IBind (v, _)      -> List.assoc_opt v env
-        | IConsec (v, _, _) -> List.assoc_opt v env
-        | IComp v | IStages (v, _)           -> List.assoc_opt v env
-      ) lb.lindices in
+      let idx_vals = Expander.name_parts_from_bindings lb.lindices env in
       let bound_name =
         if idx_vals = [] then lb.lname
         else

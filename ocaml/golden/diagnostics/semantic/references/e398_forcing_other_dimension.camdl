@@ -1,0 +1,16 @@
+# invariant: an indexed forcing is read at a variable of its own dimension
+# spec: §7
+# expect: E398 Error
+time_unit = 'days
+dimensions { age = [low, high]  risk = [low, high] }
+compartments { S, I }
+stratify(by = risk)
+parameters { beta : rate in [0.01, 1.0] }
+transitions {
+  inf[r in risk] : S[r] --> I[r] @ f[r] * S[r]
+}
+forcing {
+  f[a in age] : sinusoidal 'per_day { amplitude = 0.1  period = 365 'days  phase = 0 'days  baseline = 1 }
+}
+init { S[r in risk] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }

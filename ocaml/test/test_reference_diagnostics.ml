@@ -67,6 +67,11 @@ let scopes = [
   "two scopes are wrong for different reasons",
     model [ "sum(a in zone, k[a]) * sum(a in age, k[a])" ],
     [ wrong_binder "a" "zone"; wrong_binder "a" "age" ];
+  (* The declared name is refused where the sum is resolved, and the body is not
+     judged by it. *)
+  "a sum variable that takes a declared name",
+    model [ "sum(k in risk, k)" ],
+    [ "E283 reduction binder 'k' shadows the declared parameter 'k'" ];
   (* One source reference, read by two uses that give its index different
      meanings: an unbound name, and a binder of the wrong dimension. *)
   "a let body read under two scopes",

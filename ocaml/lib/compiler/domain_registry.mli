@@ -109,6 +109,9 @@ val level_names_opt : t -> string -> string list option
     index here. *)
 val level_names : t -> Domain_id.t -> string list
 
+(** The levels of [id], in order. *)
+val levels : t -> Domain_id.t -> index_val list
+
 (** Number of levels of [id]. *)
 val level_count : t -> Domain_id.t -> int
 

@@ -31,6 +31,9 @@ wrong name are refused:
   (**E263**) or the wrong number of indices (**E202**, **E299**);
 - a variable that ranges over a dimension, where a family is indexed by a
   compartment (**E398**);
+- a variable that ranges over a dimension, read as a number or as the name of a
+  compartment, parameter or table (**E431**). With `kind = [S, I]`,
+  `mv[k in kind] : k[low] --> …` read `S[low]` and `I[low]`;
 - an `advance(D)` declaration that breaks a rule of its own (**E429**), also
   when its `where` guard is false;
 - indices on a name that takes none (**E299**, or **E100** when the name is not
@@ -48,7 +51,8 @@ inf[p in patch, q in patch] : S[p] --> I[p] @ r * S[p] where lower[p, q] != 0
 ```
 
 Remove an empty dimension together with the declarations indexed by it, and
-write `gamma_child` where that is the declared name.
+write `gamma_child` where that is the declared name. To stand for several
+compartments, write one declaration for each or bind `c in compartments`.
 
 **Newly accepted.** A `level(D)` lookup may name the cell an initial condition
 sets: `init { S[mixing[a0]] = 100 }`.

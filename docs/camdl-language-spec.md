@@ -1416,6 +1416,12 @@ the wrong dimension is never reinterpreted as a matching literal. Literal level
 names not bound in scope remain contextual and resolve in the expected
 dimension; a name that is not one of its levels is **E263**.
 
+A variable that ranges over a dimension is written in an index slot or a `where`
+guard. Reading it as a number (`beta * a`) or as the name before the brackets
+(`a[low]`, on either side of an arrow or in an action) is **E431**, also when a
+level of the dimension is spelled like a parameter or a compartment. A variable
+that stands for each compartment in turn is bound by `c in compartments`.
+
 Two axes of the same dimension share the same nominal type `level(D)`, so a
 swap between repeated axes (such as origin and destination patches) is not a
 nominal mismatch; use named indices (`C[src = a, dst = b]`) to distinguish

@@ -1,0 +1,23 @@
+# invariant: a flow binding of an observation is indexed by a variable of its own dimension
+# spec: §12.1
+# expect: E398 Error
+time_unit = 'days
+dimensions { age = [low, high]  risk = [low, high] }
+compartments { S, I }
+stratify(by = risk)
+parameters { beta : rate in [0.01, 1.0] }
+transitions {
+  inf[r in risk] : S[r] --> I[r] @ beta * S[r]
+}
+observations {
+  cases[a in age] {
+    columns { t : time, age : dim, n : count }
+    let x[r in risk] = incidence(inf[r])
+    projected = x[a]
+    covers = closing_at(t, 1 'days)
+    emit_schedule = every 1 'days
+    n ~ poisson(rate = projected)
+  }
+}
+init { S[r in risk] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }
