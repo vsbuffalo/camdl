@@ -6,7 +6,9 @@
 // Refresh history:
 //   2026-12-30 — typed dimensions: level ranges (`k00..k44`), `order_by` on a
 //                dimension read, `level(DIM)` tables, guard comparisons over
-//                nested and named lookups, and `advance(DIM)`.
+//                nested and named lookups, and `advance(DIM)`. Also `noise`
+//                and `reparameterizations` blocks, shaped `let`s, flow `let`s
+//                in a stream, derived compartments and multi-binder sums.
 //   2026-12-01 — table declarations (`name[axis, ...] : kind 'unit? ([]|[N])? = expr`)
 //                and schedule list expressions (`at summer_start`, `at campaigns[p]`,
 //                `at date_range(...)`, `at = <schedule>`).
@@ -41,6 +43,7 @@ module.exports = grammar({
         $.tables_block,
         $.functions_block,
         $.forcing_block,
+        $.noise_block,
         $.transitions_block,
         $.observations_block,
         $.quantities_block,
@@ -57,6 +60,7 @@ module.exports = grammar({
         $.let_decl,
         $.scenarios_block,
         $.balance_block,
+        $.reparameterizations_block,
       ),
 
     // ── Top-level declarations ───────────────────────────────────────────
@@ -115,7 +119,16 @@ module.exports = grammar({
     compartment_decl: ($) =>
       seq(
         field("name", $.identifier),
-        optional(seq(":", field("kind", choice("real", "integer")))),
+        optional(
+          seq(
+            ":",
+            choice(
+              field("kind", choice("real", "integer")),
+              // `R : derived = N0 - S - I`: a named combination of the others.
+              seq(field("kind", "derived"), "=", field("value", $.expr)),
+            ),
+          ),
+        ),
       ),
 
     // ── Parameters ───────────────────────────────────────────────────────
@@ -237,6 +250,31 @@ module.exports = grammar({
       ),
 
     func_arg: ($) => seq(field("key", $.identifier), "=", field("value", $.expr)),
+
+    // ── Noise ────────────────────────────────────────────────────────────
+
+    noise_block: ($) => seq("noise", "{", repeat($.noise_decl), "}"),
+
+    // A driver (`env : ...`), a family of independent drivers
+    // (`env[g in group] : ...`) or a correlated process over its axes
+    // (`env[age] : gamma_white_noise(intensity = q, fractions = W)`).
+    noise_decl: ($) =>
+      seq(
+        field("name", $.identifier),
+        optional(field("indices", $.noise_indices)),
+        ":",
+        field("process", $.identifier),
+        "(",
+        commaSep($.kw_arg),
+        ")",
+      ),
+
+    noise_indices: ($) =>
+      seq(
+        "[",
+        commaSep1(choice($.index_binding, field("axis", $.identifier))),
+        "]",
+      ),
 
     // ── Transitions ──────────────────────────────────────────────────────
 
@@ -445,11 +483,22 @@ module.exports = grammar({
         // `emit_schedule = every N 'unit | at [...] 'unit` — simulate-only
         // cadence (note the literal `every N` / `at [...]`, no inner `=`).
         seq("emit_schedule", "=", $.emit_schedule_spec),
+        // accumulated flow: `let inc[a in age] = incidence(infection[a])`.
+        $.flow_let,
         // measurement model: `<scored_col> ~ Dist(kw = ..., ...)`.
         seq(field("scored", $.identifier), "~", field("likelihood", $.call_expr)),
         // projection (and any other `key = expr` field, e.g.
         // `projected = incidence(infection)`).
         seq(field("key", $.identifier), "=", field("value", $.expr)),
+      ),
+
+    flow_let: ($) =>
+      seq(
+        "let",
+        field("name", $.identifier),
+        optional(field("indices", $.index_bindings)),
+        "=",
+        field("body", $.expr),
       ),
 
     // One declared file column: `name : role`. role ∈ { time, dim, <value-kind> }.
@@ -579,7 +628,7 @@ module.exports = grammar({
           field("schedule", $.at_schedule),
           optional($.where_clause),
         ),
-        // transfer(...) { every = ..., from = ..., until = ... } — recurring
+        // transfer(...) { every = ..., from = ..., to = ... } — recurring
         seq(
           field("name", $.identifier),
           optional(field("indices", $.index_bindings)),
@@ -608,7 +657,7 @@ module.exports = grammar({
           field("schedule", $.at_schedule),
           optional($.where_clause),
         ),
-        // add(COMP, EXPR) { every = ..., from = ..., until = ... } — recurring
+        // add(COMP, EXPR) { every = ..., from = ..., to = ... } — recurring
         seq(
           field("name", $.identifier),
           optional(field("indices", $.index_bindings)),
@@ -686,7 +735,7 @@ module.exports = grammar({
       choice(
         seq("every", "=", $.expr),
         seq("from", "=", $.expr),
-        seq("until", "=", $.expr),
+        seq("to", "=", $.expr),
       ),
 
     // ── ODE block ────────────────────────────────────────────────────────
@@ -774,11 +823,24 @@ module.exports = grammar({
         "let",
         field("name", $.identifier),
         optional(field("indices", $.index_bindings)),
-        optional(seq(":", field("kind", $.param_kind),
-          optional(field("dimension", $.dim_clause)))),
+        optional(
+          seq(
+            ":",
+            choice(
+              seq(
+                field("kind", $.param_kind),
+                optional(field("dimension", $.dim_clause)),
+              ),
+              field("shape", $.let_shape),
+            ),
+          ),
+        ),
         "=",
         field("body", $.expr),
       ),
+
+    // The dimensions of a list-valued `let`: `let w : age * sex = [[...], ...]`.
+    let_shape: ($) => sep1(field("dim", $.identifier), choice("*", "×")),
 
     // ── Scenarios ────────────────────────────────────────────────────────
 
@@ -842,6 +904,39 @@ module.exports = grammar({
         "}",
       ),
 
+    // ── Reparameterizations ──────────────────────────────────────────────
+
+    // A change of coordinates for fitting: the parameters it replaces, the
+    // coordinates that stand for them, and the map in each direction.
+    reparameterizations_block: ($) =>
+      seq("reparameterizations", "{", repeat($.reparam_decl), "}"),
+
+    reparam_decl: ($) =>
+      seq(field("name", $.identifier), "{", repeat($.reparam_section), "}"),
+
+    reparam_section: ($) =>
+      choice(
+        seq("replaces", "=", "[", commaSep(field("param", $.identifier)), "]"),
+        seq("coordinates", "{", repeat($.reparam_coord), "}"),
+        seq(
+          field("direction", choice("to_model", "from_model")),
+          "{",
+          repeat($.reparam_assign),
+          "}",
+        ),
+      ),
+
+    reparam_coord: ($) =>
+      seq(
+        field("name", $.identifier),
+        ":",
+        field("kind", $.param_kind),
+        optional(field("dimension", $.dim_clause)),
+      ),
+
+    reparam_assign: ($) =>
+      seq(field("name", $.identifier), "=", field("value", $.expr)),
+
     // ── Expressions ──────────────────────────────────────────────────────
 
     expr: ($) =>
@@ -901,21 +996,25 @@ module.exports = grammar({
 
     unary_expr: ($) => prec(5, seq("-", $.expr)),
 
-    // `sum(v in dim, body)` or the filtered form `sum(v in dim where g, body)`
-    // — the `where` guard carves the reduction's support at compile time.
+    // `sum(v in dim, body)`, with any number of binders, each of which may carry
+    // a `where` guard on its support; or `sum(body)`, which pools a compartment.
     sum_expr: ($) =>
       seq(
         "sum",
         "(",
+        repeat(seq($._sum_binder, ",")),
+        field("body", $.expr),
+        ")",
+      ),
+
+    _sum_binder: ($) =>
+      seq(
         field("var", $.identifier),
         "in",
         choice(
           seq(field("dim", $.identifier), optional($.where_clause)),
           $.stages_domain,
         ),
-        ",",
-        field("body", $.expr),
-        ")",
       ),
 
     call_expr: ($) =>
@@ -947,6 +1046,8 @@ module.exports = grammar({
         "integer",
         "every",
         "to",
+        "dim",
+        "noise",
       ),
 
     index_expr: ($) =>

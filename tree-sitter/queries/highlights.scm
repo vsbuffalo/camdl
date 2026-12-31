@@ -10,6 +10,7 @@
   "tables"
   "functions"
   "forcing"
+  "noise"
   "transitions"
   "observations"
   "quantities"
@@ -26,6 +27,7 @@
   "let"
   "scenarios"
   "balance"
+  "reparameterizations"
 ] @keyword
 
 ; ── Scenario verbs / intervention verbs / schedule keywords ──────────────────
@@ -42,7 +44,6 @@
   "at"
   "at_day"
   "every"
-  "until"
   "tag"
   "transfer"
   "add"
@@ -59,6 +60,10 @@
   "action"
   "columns"
   "emit_schedule"
+  "replaces"
+  "coordinates"
+  "to_model"
+  "from_model"
 ] @keyword.operator
 
 ; ── Conditionals / reactive triggers ─────────────────────────────────────────
@@ -91,6 +96,7 @@
   "real"
   "integer"
   "level"
+  "derived"
 ] @type.builtin
 
 (dim_clause) @type             ; `dim 1`, `dim P`, `dim T^-1`, `dim P/T`, etc.
@@ -149,6 +155,13 @@
 (dim_entry        name: (identifier) @type)
 (scenario_block   name: (identifier) @variable.parameter)
 (balance_block    comp: (identifier) @variable.parameter)
+(noise_decl       name: (identifier) @variable.parameter)
+(noise_decl       process: (identifier) @function.builtin)
+(flow_let         name: (identifier) @variable.parameter)
+(reparam_decl     name: (identifier) @variable.parameter)
+(reparam_section  param: (identifier) @variable.parameter)
+(reparam_coord    name: (identifier) @variable.parameter)
+(reparam_assign   name: (identifier) @variable.parameter)
 
 (transition_decl  name: (identifier) @function)
 (branch_entry     name: (identifier) @variable.parameter)
@@ -181,6 +194,8 @@
 (table_axis dim:   (identifier) @type)
 
 (param_index dim: (identifier) @type)
+(noise_indices axis: (identifier) @type)
+(let_shape dim: (identifier) @type)
 (param_prior dist: (identifier) @function.builtin)
 (param_prior pool_over: (identifier) @type)
 

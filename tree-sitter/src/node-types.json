@@ -185,6 +185,10 @@
         "required": false,
         "types": [
           {
+            "type": "derived",
+            "named": false
+          },
+          {
             "type": "integer",
             "named": false
           },
@@ -200,6 +204,16 @@
         "types": [
           {
             "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "expr",
             "named": true
           }
         ]
@@ -330,6 +344,10 @@
           "named": true
         },
         {
+          "type": "noise_block",
+          "named": true
+        },
+        {
           "type": "observations_block",
           "named": true
         },
@@ -355,6 +373,10 @@
         },
         {
           "type": "reactive_interventions_block",
+          "named": true
+        },
+        {
+          "type": "reparameterizations_block",
           "named": true
         },
         {
@@ -672,6 +694,42 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "flow_let",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "expr",
+            "named": true
+          }
+        ]
+      },
+      "indices": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "index_bindings",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -1412,6 +1470,32 @@
             "named": true
           }
         ]
+      },
+      "shape": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "let_shape",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "let_shape",
+    "named": true,
+    "fields": {
+      "dim": {
+        "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
       }
     }
   },
@@ -1510,6 +1594,93 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "noise_block",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "noise_decl",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "noise_decl",
+    "named": true,
+    "fields": {
+      "indices": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "noise_indices",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "process": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "kw_arg",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "noise_indices",
+    "named": true,
+    "fields": {
+      "axis": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "index_binding",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -1639,6 +1810,10 @@
       "types": [
         {
           "type": "emit_schedule_spec",
+          "named": true
+        },
+        {
+          "type": "flow_let",
           "named": true
         },
         {
@@ -2170,6 +2345,153 @@
     "fields": {}
   },
   {
+    "type": "reparam_assign",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "expr",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "reparam_coord",
+    "named": true,
+    "fields": {
+      "dimension": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "dim_clause",
+            "named": true
+          }
+        ]
+      },
+      "kind": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "param_kind",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "reparam_decl",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "reparam_section",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "reparam_section",
+    "named": true,
+    "fields": {
+      "direction": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "from_model",
+            "named": false
+          },
+          {
+            "type": "to_model",
+            "named": false
+          }
+        ]
+      },
+      "param": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "reparam_assign",
+          "named": true
+        },
+        {
+          "type": "reparam_coord",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "reparameterizations_block",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "reparam_decl",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "scenario_block",
     "named": true,
     "fields": {
@@ -2582,7 +2904,7 @@
         ]
       },
       "dim": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -2592,8 +2914,8 @@
         ]
       },
       "var": {
-        "multiple": false,
-        "required": true,
+        "multiple": true,
+        "required": false,
         "types": [
           {
             "type": "identifier",
@@ -2603,7 +2925,7 @@
       }
     },
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": false,
       "types": [
         {
@@ -3254,11 +3576,19 @@
     "named": false
   },
   {
+    "type": "coordinates",
+    "named": false
+  },
+  {
     "type": "count",
     "named": false
   },
   {
     "type": "date",
+    "named": false
+  },
+  {
+    "type": "derived",
     "named": false
   },
   {
@@ -3314,6 +3644,10 @@
     "named": false
   },
   {
+    "type": "from_model",
+    "named": false
+  },
+  {
     "type": "functions",
     "named": false
   },
@@ -3359,6 +3693,10 @@
   },
   {
     "type": "level",
+    "named": false
+  },
+  {
+    "type": "noise",
     "named": false
   },
   {
@@ -3426,6 +3764,14 @@
     "named": false
   },
   {
+    "type": "reparameterizations",
+    "named": false
+  },
+  {
+    "type": "replaces",
+    "named": false
+  },
+  {
     "type": "scale",
     "named": false
   },
@@ -3478,6 +3824,10 @@
     "named": false
   },
   {
+    "type": "to_model",
+    "named": false
+  },
+  {
     "type": "transfer",
     "named": false
   },
@@ -3488,10 +3838,6 @@
   {
     "type": "unit_literal",
     "named": true
-  },
-  {
-    "type": "until",
-    "named": false
   },
   {
     "type": "values",

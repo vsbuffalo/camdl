@@ -1,0 +1,415 @@
+================================================================================
+Noise drivers
+================================================================================
+
+noise {
+  transmission : gamma_white_noise(intensity = q)
+  env[g in setting] : gamma_white_noise(intensity = sigma_env[g])
+  joint[age] : gamma_white_noise(intensity = q, fractions = W)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (noise_block
+      (noise_decl
+        (identifier)
+        (identifier)
+        (kw_arg
+          (arg_key
+            (identifier))
+          (expr
+            (identifier))))
+      (noise_decl
+        (identifier)
+        (noise_indices
+          (index_binding
+            (identifier)
+            (identifier)))
+        (identifier)
+        (kw_arg
+          (arg_key
+            (identifier))
+          (expr
+            (index_expr
+              (identifier)
+              (index_item
+                (expr
+                  (identifier)))))))
+      (noise_decl
+        (identifier)
+        (noise_indices
+          (identifier))
+        (identifier)
+        (kw_arg
+          (arg_key
+            (identifier))
+          (expr
+            (identifier)))
+        (kw_arg
+          (arg_key
+            (identifier))
+          (expr
+            (identifier)))))))
+
+================================================================================
+A shared noise driver passed to a transition
+================================================================================
+
+transitions {
+  infection[a in cohort] : S[a] --> I[a]
+    @ overdispersed(beta * S[a], noise = env[mixing[a]])
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (transitions_block
+      (transition_decl
+        (identifier)
+        (index_bindings
+          (index_binding
+            (identifier)
+            (identifier)))
+        (stoich_ref_list
+          (stoich_ref
+            (identifier)
+            (index_items
+              (index_item
+                (expr
+                  (identifier))))))
+        (stoich_ref_list
+          (stoich_ref
+            (identifier)
+            (index_items
+              (index_item
+                (expr
+                  (identifier))))))
+        (expr
+          (call_expr
+            (identifier)
+            (kw_arg
+              (expr
+                (binary_expr
+                  (expr
+                    (identifier))
+                  (expr
+                    (index_expr
+                      (identifier)
+                      (index_item
+                        (expr
+                          (identifier))))))))
+            (kw_arg
+              (arg_key)
+              (expr
+                (index_expr
+                  (identifier)
+                  (index_item
+                    (expr
+                      (index_expr
+                        (identifier)
+                        (index_item
+                          (expr
+                            (identifier)))))))))))))))
+
+================================================================================
+Indexed let with binders
+================================================================================
+
+let foi[a in age, (b, c) in consecutive(band)] = beta * I[a, b]
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (let_decl
+      (identifier)
+      (index_bindings
+        (index_binding
+          (identifier)
+          (identifier))
+        (index_binding
+          (identifier)
+          (identifier)
+          (identifier)))
+      (expr
+        (binary_expr
+          (expr
+            (identifier))
+          (expr
+            (index_expr
+              (identifier)
+              (index_item
+                (expr
+                  (identifier)))
+              (index_item
+                (expr
+                  (identifier))))))))))
+
+================================================================================
+Shaped let
+================================================================================
+
+let w : age = [0.1, 0.2]
+let m : age * sex = [[1, 2], [3, 4]]
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (let_decl
+      (identifier)
+      (let_shape
+        (identifier))
+      (expr
+        (list_expr
+          (expr
+            (number))
+          (expr
+            (number))))))
+  (declaration
+    (let_decl
+      (identifier)
+      (let_shape
+        (identifier)
+        (identifier))
+      (expr
+        (list_expr
+          (expr
+            (list_expr
+              (expr
+                (number))
+              (expr
+                (number))))
+          (expr
+            (list_expr
+              (expr
+                (number))
+              (expr
+                (number)))))))))
+
+================================================================================
+Flow let in an observation stream
+================================================================================
+
+observations {
+  cases {
+    let inc[a in age] = incidence(infection[a])
+    let all = incidence(infection)
+    projected = inc[child] / all
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (observations_block
+      (obs_decl
+        (identifier)
+        (obs_kv
+          (flow_let
+            (identifier)
+            (index_bindings
+              (index_binding
+                (identifier)
+                (identifier)))
+            (expr
+              (call_expr
+                (identifier)
+                (kw_arg
+                  (expr
+                    (index_expr
+                      (identifier)
+                      (index_item
+                        (expr
+                          (identifier))))))))))
+        (obs_kv
+          (flow_let
+            (identifier)
+            (expr
+              (call_expr
+                (identifier)
+                (kw_arg
+                  (expr
+                    (identifier)))))))
+        (obs_kv
+          (identifier)
+          (expr
+            (binary_expr
+              (expr
+                (index_expr
+                  (identifier)
+                  (index_item
+                    (expr
+                      (identifier)))))
+              (expr
+                (identifier)))))))))
+
+================================================================================
+Derived compartment
+================================================================================
+
+compartments { S, I, R : derived = N0 - S - I, W : real }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (compartments_block
+      (compartment_decl
+        (identifier))
+      (compartment_decl
+        (identifier))
+      (compartment_decl
+        (identifier)
+        (expr
+          (binary_expr
+            (expr
+              (binary_expr
+                (expr
+                  (identifier))
+                (expr
+                  (identifier))))
+            (expr
+              (identifier)))))
+      (compartment_decl
+        (identifier)))))
+
+================================================================================
+Sum with several binders
+================================================================================
+
+let x = sum(a in age where a != old, st in stages(E), E[a])
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (let_decl
+      (identifier)
+      (expr
+        (sum_expr
+          (identifier)
+          (identifier)
+          (where_clause
+            (guard_expr
+              (guard_atom
+                (identifier)
+                (relop)
+                (guard_operand
+                  (identifier)))))
+          (identifier)
+          (stages_domain
+            (identifier)
+            (identifier))
+          (expr
+            (index_expr
+              (identifier)
+              (index_item
+                (expr
+                  (identifier))))))))))
+
+================================================================================
+Sum of a bare compartment
+================================================================================
+
+let x = sum(I)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (let_decl
+      (identifier)
+      (expr
+        (sum_expr
+          (expr
+            (identifier)))))))
+
+================================================================================
+Recurring cohort advancement
+================================================================================
+
+events {
+  promote : advance(cohort) { every = 14 'days  from = 10 'days  to = 24 'days }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (events_block
+      (intervention_decl
+        (identifier)
+        (advance_action
+          (identifier))
+        (recurring_kv
+          (expr
+            (unit_number
+              (number)
+              (unit_literal))))
+        (recurring_kv
+          (expr
+            (unit_number
+              (number)
+              (unit_literal))))
+        (recurring_kv
+          (expr
+            (unit_number
+              (number)
+              (unit_literal))))))))
+
+================================================================================
+Reparameterization
+================================================================================
+
+reparameterizations {
+  total_and_share {
+    replaces = [d_E, d_I]
+    coordinates { total : duration  share : positive dim 1 }
+    to_model { d_E = total * share }
+    from_model { total = d_E + d_I }
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    (reparameterizations_block
+      (reparam_decl
+        (identifier)
+        (reparam_section
+          (identifier)
+          (identifier))
+        (reparam_section
+          (reparam_coord
+            (identifier)
+            (param_kind))
+          (reparam_coord
+            (identifier)
+            (param_kind)
+            (dim_clause
+              (dim_factor
+                (number)))))
+        (reparam_section
+          (reparam_assign
+            (identifier)
+            (expr
+              (binary_expr
+                (expr
+                  (identifier))
+                (expr
+                  (identifier))))))
+        (reparam_section
+          (reparam_assign
+            (identifier)
+            (expr
+              (binary_expr
+                (expr
+                  (identifier))
+                (expr
+                  (identifier))))))))))
