@@ -294,8 +294,54 @@ tables {
 }
 ```
 
-The compiler validates every table entry against the known dimension levels.
-Typos produce an error with a Levenshtein suggestion.
+The compiler checks every row of a table's file against the dimension's levels,
+and an unknown one is an error that names the row and lists the valid levels.
+
+Patches have no order, but age groups do: people leave one and enter the next.
+The rows of a file say nothing about order, so `order_by` names a numeric column
+that does, here the age at which each group starts:
+
+```camdl-doctest-preamble ordered-ages
+compartments { S, I }
+stratify(by = age_group)
+```
+
+<!-- camdl-doctest-data: data/age_groups.tsv
+age_group	youngest	years
+adult	18	62
+infant	0	1
+child	5	13
+toddler	1	4
+-->
+
+```
+age_group  youngest  years
+adult      18        62
+infant     0         1
+child      5         13
+toddler    1         4
+```
+
+```camdl preamble=ordered-ages
+dimensions {
+  age_group = read("data/age_groups.tsv", column = "age_group", order_by = "youngest")
+}
+
+tables {
+  years[age_group] : duration 'years = read("data/age_groups.tsv")
+}
+
+transitions {
+  # infant to toddler, toddler to child, child to adult
+  growing_up[(a, older) in consecutive(age_group)] : S[a] --> S[older]
+    @ S[a] / years[a]
+}
+```
+
+Without `order_by` the `consecutive` line is refused (E399), because the
+compiler would otherwise age adults into infants, the next row of the file. The
+whole model is
+[`sir_ordered_ages.camdl`](https://github.com/vsbuffalo/camdl/blob/main/ocaml/golden/sir_ordered_ages.camdl).
 
 ---
 
@@ -326,6 +372,116 @@ migration[c in compartments, src in patch, dst in patch]
 
 The compiler expands the Cartesian product and filters at compile time. 774² =
 599,076 candidate transitions, minus 774 self-loops, in one declaration.
+
+---
+
+## Parameters shared by a group of levels
+
+Many strata often share a few parameters. Suppose vaccination reaches people
+through routine clinics or through outreach, and the coverage depends on which,
+not on the region and age group themselves. A table of kind `level(tier)` states
+the tier of each stratum, and the model has one parameter per tier:
+
+```camdl-doctest-preamble tiers
+compartments { S, V }
+stratify(by = region)
+stratify(by = age)
+```
+
+```camdl preamble=tiers
+dimensions {
+  region = [north, south]
+  age    = [child, adult, elder]
+  tier   = [routine, outreach, none]
+}
+
+parameters {
+  coverage[tier] : rate in [0.0, 1.0]
+}
+
+tables {
+  tier_of[r: region, a: age] : level(tier) = [[routine, outreach, none],
+                                              [outreach, none, routine]]
+}
+
+transitions {
+  vaccination[r in region, a in age] : S[r, a] --> V[r, a]
+    @ coverage[tier_of[r, a]] * S[r, a]
+    where tier_of[r, a] != none
+}
+```
+
+The lookup `tier_of[r, a]` is evaluated when the model is compiled, so the rate
+for adults in the north reads `coverage_outreach` directly. The whole model is
+[`sir_vaccine_tiers.camdl`](https://github.com/vsbuffalo/camdl/blob/main/ocaml/golden/sir_vaccine_tiers.camdl).
+
+A lookup selects whatever has one member per group: a parameter, a table's row,
+or a shared noise driver. In a `where` guard it picks the levels of one group,
+such as the cohorts that mix in the same setting. The next section uses both.
+
+---
+
+## Cohorts that move up together
+
+School cohorts do not age at a constant rate. Every child moves up on the same
+day, which changes the mixture of immune and susceptible children in each class
+at once. `advance(cohort)` is that move: every compartment stratified by
+`cohort` moves up one level, and the people already in the oldest cohort stay
+there.
+
+```camdl-doctest-preamble termly
+compartments { S, I, R }
+dimensions {
+  cohort  = [k00..k03]
+  setting = [home, school]
+}
+stratify(by = cohort)
+parameters {
+  beta[setting] : rate in [0.0, 2.0]
+  gamma         : rate in [0.01, 1.0]
+  sigma_env     : positive dim T in [0.0, 1.0]
+}
+let N = S + I + R
+```
+
+```camdl preamble=termly
+tables {
+  mixing[cohort] : level(setting) = [home, home, school, school]
+}
+
+noise {
+  env[g in setting] : gamma_white_noise(intensity = sigma_env)
+}
+
+transitions {
+  infection[a in cohort] : S[a] --> I[a]
+    @ overdispersed(
+        beta[mixing[a]] * S[a]
+          * sum(b in cohort where mixing[b] == mixing[a], I[b]) / N,
+        noise = env[mixing[a]])
+  recovery[a in cohort] : I[a] --> R[a] @ gamma * I[a]
+}
+
+events {
+  promote : advance(cohort) { every = 365 'days  from = 250 'days  to = 1400 'days }
+}
+```
+
+The guard `mixing[b] == mixing[a]` sums over the cohorts that share a setting
+with `a`, and `env[mixing[a]]` gives those cohorts one draw of environmental
+noise. When the children of `k01` move to `k02`, their transmission rate and
+noise become those of the school. A compartment added later, such as a
+vaccinated class, moves up too. `camdlc inspect` lists what an `advance` moves:
+
+```
+advancement     promote: advance(cohort) -> 9 generated transfers
+                enrolled: [S, I, R]
+```
+
+The whole model, with an observation of the preschool cohorts, is
+[`sir_termly_cohorts.camdl`](https://github.com/vsbuffalo/camdl/blob/main/ocaml/golden/sir_termly_cohorts.camdl).
+The rules for other events on the day of promotion are in the language spec,
+§13.5.
 
 ---
 
@@ -644,7 +800,7 @@ error[E100]: parameter name 't' is reserved for simulation time
   = hint: choose a different name
 
 error[E332]: 'sex' is not a dimension of table 'C_age'
-  = hint: its dimensions are: age, age
+  = hint: its dimensions are: a, b
 
 error[E406]: periodic time function 'school': `on` range 7:100 does not line up with the forcing's bins, so it would switch on part of a bin
   = hint: bins are 7 days wide, so ranges start at 0, 7, 14, … and end at 6, 13, 20, …; the bins that hold this range are 7:104

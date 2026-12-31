@@ -179,15 +179,18 @@ Compile-time errors (from `camdlc`):
 > language-changes` for the migration (old → new) before "fixing"
 > the model.
 
-| Code                                                    | What it says                                                  | What it usually means                                                                                        | What to do                                                                                                                   |
-| ------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `E100`                                                  | undeclared name 'X'                                           | Typo, or use of a name not declared in compartments/parameters/let                                           | Add the declaration. Don't introduce a new symbol just to make the error go away.                                            |
-| `E107`                                                  | ambiguous unit literal after '/'                              | `20 / 100_000 'per_year` — unit binds to the adjacent number                                                 | Parenthesise: `(20 / 100_000) 'per_year`, or pre-compute a single literal.                                                   |
-| `E300`                                                  | transition rate has wrong dimension                           | Per-capita rate where population-level was needed (or vice versa)                                            | The rate must have dim `P·T⁻¹` (population per time). If you have a per-capita rate `T⁻¹`, multiply by `S` (the source pop). |
-| `E302`                                                  | dimension mismatch in addition                                | Adding incompatible quantities                                                                               | Check units of both sides; usually a missing `* N` or `/ N`.                                                                 |
-| `E300` with "the conflicting requirement comes from: …" | one parameter needs two dimensions                            | The same parameter is used as a rate in one place and a count (say) in another; the note names the other use | Decide which use is right and fix the other one; don't add a second parameter to silence it.                                 |
-| `E316`                                                  | a prior argument's unit literal has the wrong dimension       | A unit on a log-scale argument (`log_normal(mu = -2 'per_day)`) or on the wrong argument                     | Write `mu = log(0.2 'per_day)` for a median with a unit; bare numbers are in model units.                                    |
-| `L401`                                                  | rate expression `(1 - exp(-rate * 1 'days))` not dt-invariant | Discretization-correction shape that's only correct at dt=1 day                                              | Use the `dt` primitive: `(1 - exp(-rate * dt))/dt` — invariant across integrator steps.                                      |
+| Code                                                    | What it says                                                     | What it usually means                                                                                        | What to do                                                                                                                                  |
+| ------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `E100`                                                  | undeclared name 'X'                                              | Typo, or use of a name not declared in compartments/parameters/let                                           | Add the declaration. Don't introduce a new symbol just to make the error go away.                                                           |
+| `E107`                                                  | ambiguous unit literal after '/'                                 | `20 / 100_000 'per_year` — unit binds to the adjacent number                                                 | Parenthesise: `(20 / 100_000) 'per_year`, or pre-compute a single literal.                                                                  |
+| `E398`                                                  | an index expects `level(D)` but the variable has type `level(E)` | A binder over one dimension fills a slot of another; matching level names do not make them the same          | Bind over the slot's dimension, or declare a `level(D)` table from `E` to `D` and index with its lookup. Don't rename levels to silence it. |
+| `E399`                                                  | `consecutive(D)` or `advance(D)` requires an ordered dimension   | `D` is read from a file without `order_by`                                                                   | Add `order_by = "col"` naming a numeric column that orders the levels. Don't sort the file: row order is never used as an order.            |
+| `E383`                                                  | blank or duplicate column header in a data file                  | A CSV exported with an unnamed row-number column, or a repeated name                                         | Export without row names (`row.names = FALSE` in R, `index = False` in pandas), or name the column.                                         |
+| `E300`                                                  | transition rate has wrong dimension                              | Per-capita rate where population-level was needed (or vice versa)                                            | The rate must have dim `P·T⁻¹` (population per time). If you have a per-capita rate `T⁻¹`, multiply by `S` (the source pop).                |
+| `E302`                                                  | dimension mismatch in addition                                   | Adding incompatible quantities                                                                               | Check units of both sides; usually a missing `* N` or `/ N`.                                                                                |
+| `E300` with "the conflicting requirement comes from: …" | one parameter needs two dimensions                               | The same parameter is used as a rate in one place and a count (say) in another; the note names the other use | Decide which use is right and fix the other one; don't add a second parameter to silence it.                                                |
+| `E316`                                                  | a prior argument's unit literal has the wrong dimension          | A unit on a log-scale argument (`log_normal(mu = -2 'per_day)`) or on the wrong argument                     | Write `mu = log(0.2 'per_day)` for a median with a unit; bare numbers are in model units.                                                   |
+| `L401`                                                  | rate expression `(1 - exp(-rate * 1 'days))` not dt-invariant    | Discretization-correction shape that's only correct at dt=1 day                                              | Use the `dt` primitive: `(1 - exp(-rate * dt))/dt` — invariant across integrator steps.                                                     |
 
 Run-time errors from `camdl simulate` / `pfilter` / `fit`:
 
@@ -566,7 +569,18 @@ initial points from — without walling the search or truncating a prior — use
 `bounds` cut off more than 5% of a fixed prior's mass, `fit run` warns at
 startup with the tail shares below and above.
 
-**Use `from_fit` for multi-stage optimizer/IF2 refinement, `from_table` for analyst-chosen tables, and `from_posterior` for posterior starts.** To fan out the top-`k` endpoints of an upstream optimizer or IF2 fit while preserving stage-1 `origin` lineage across stages, write `starts = { from_fit = "@scout", top = 8, jitter = 0.05, distinct_origins = true }` (with optional `[method] starts_seed` / `--starts-seed` to keep starts fixed across inference seeds). To start chain `i` at row `i` of a TSV (e.g., an LHS or hand-built design for IF2), write `starts = { from_table = "starts.tsv" }` — it assigns row `i` to chain `i` without shuffling or silently replacing a failed row, requires at least as many rows as chains, and keys the run by the file's bytes. Reserve `starts = { from_posterior = ... }` for starting from a stored fit's posterior.
+**Use `from_fit` for multi-stage optimizer/IF2 refinement, `from_table` for
+analyst-chosen tables, and `from_posterior` for posterior starts.** To fan out
+the top-`k` endpoints of an upstream optimizer or IF2 fit while preserving
+stage-1 `origin` lineage across stages, write
+`starts = { from_fit = "@scout", top = 8, jitter = 0.05, distinct_origins = true }`
+(with optional `[method] starts_seed` / `--starts-seed` to keep starts fixed
+across inference seeds). To start chain `i` at row `i` of a TSV (e.g., an LHS or
+hand-built design for IF2), write `starts = { from_table = "starts.tsv" }` — it
+assigns row `i` to chain `i` without shuffling or silently replacing a failed
+row, requires at least as many rows as chains, and keys the run by the file's
+bytes. Reserve `starts = { from_posterior = ... }` for starting from a stored
+fit's posterior.
 
 **Reach for `camdl fit summary`, not eyeballed traces.** The summary already
 extracts R̂, ESS, the MLE table, and any fired diagnostics. Eyeballing trace TSVs
@@ -698,6 +712,60 @@ chain-binomial (`simulate`, `pfilter`, `if2`, `pmmh`); PGAS/NUTS supports
 independent shared drivers and refuses correlated joint processes. Shared noise
 also enables overdispersed competing exits out of `via erlang` compartments
 (where independent `overdispersed(rate, sigma)` is refused with `E361`).
+
+**Move school or birth cohorts with `advance(D)`, not with hand-written
+transfers.** When everyone in a dimension moves up one level on the same date,
+write one event:
+
+```camdl-doctest-preamble agents-cohorts
+compartments { S, I, R }
+dimensions { cohort = [k00..k05] }
+stratify(by = cohort)
+```
+
+```camdl preamble=agents-cohorts
+events {
+  promote : advance(cohort) { every = 365 'days  from = 250 'days  to = 1400 'days }
+}
+```
+
+It moves every integer compartment stratified by `cohort`, including one added
+later, which a written-out list of `transfer`s silently leaves behind. Run
+`camdlc inspect FILE` and check that the `enrolled` line lists what should move.
+Write indexed `transfer` events when only some compartments or levels move, when
+a fraction below 1 moves, or when the move depends on a condition: `advance`
+takes no indices and no `where` guard. For ageing at a constant rate, write a
+transition over `consecutive(D)`.
+
+- **Other events on the same date.** An `add` into the first level applies
+  before the move, so newborns added on the promotion date are promoted at once;
+  add them at a later date. A `transfer` out of any level but the last, or a
+  `set` on any of them, conflicts with the move. **The compiler does not report
+  this conflict.** The run stops with an error when it reaches the date, so
+  simulate past the first promotion before fitting. Put a vaccination at school
+  entry in `interventions {}`, which apply after events.
+- **Order.** `consecutive(D)` and `advance(D)` need an ordered dimension. An
+  inline list or a range is ordered as written. A dimension read from a file is
+  not, until `order_by` names a column of finite, distinct numbers:
+  `age = read("ages.tsv", column = "age", order_by = "youngest")`.
+- **One level.** `consecutive(D)` over a dimension with one level yields no
+  transitions and compiles, so a model generated for any number of age classes
+  needs no special case. `advance(D)` over one level is refused (`E429`); leave
+  the event out.
+
+**Select a shared parameter with a `level(D)` table.** To give many strata a few
+parameters, map each stratum to its group and index by the lookup, as in
+`beta[mixing[a]]` with `mixing[cohort] : level(setting) = [...]`. Do not write a
+0/1 membership table and a guard for this. `camdl docs user-features`
+("Parameters shared by a group of levels") has a worked example.
+
+**Data files are checked strictly.** Every file a model reads, for a table, a
+dimension or a forcing, has a header whose names are all present and distinct
+(`E383`) and rows as wide as the header (`E206`). Write a missing trailing cell
+as an empty field, not as a shorter row. In a dimension's level column every
+cell is filled (`E428`). A table's index columns are named by its axis labels
+and its value column by the table; an unread column named after a declared
+dimension must be listed in `ignore = ["col"]` (`E383`).
 
 **Don't reach for these escape hatches without understanding them:**
 

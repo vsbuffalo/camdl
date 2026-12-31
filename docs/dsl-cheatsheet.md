@@ -247,6 +247,63 @@ tables {
   legal; two in-window listed occurrences that share a step (discrete) or fall
   within `1e-10` (continuous) are refused at run start and fit pre-flight.
 
+## Dimensions, level tables and cohort advancement
+
+<!-- camdl-doctest-data: data/bands.tsv
+band	youngest
+b2	5
+b1	0
+-->
+
+```camdl
+compartments { S, I }
+dimensions {
+  cohort  = [k00..k03, adult]       # k00, k01, k02, k03, adult
+  setting = [home, school]
+  band    = read("data/bands.tsv", column = "band", order_by = "youngest")
+}
+stratify(by = cohort)
+stratify(by = band, only = [I])
+
+parameters {
+  beta[setting] : rate
+  aging         : rate
+}
+
+tables {
+  mixing[cohort] : level(setting) = [home, home, school, school, home]
+}
+
+transitions {
+  infection[c in cohort] : S[c] --> I[c, b1]
+    @ beta[mixing[c]] * S[c]
+    where mixing[c] == school and c != k03
+  growing[c in cohort, (b, older) in consecutive(band)] : I[c, b] --> I[c, older]
+    @ aging * I[c, b]
+}
+
+events {
+  promote : advance(cohort) at [250 'days, 615 'days]
+}
+```
+
+- **Ranges:** `[k00..k44]` counts up by one and keeps the zero padding; both
+  ends have the same prefix and width (`E428`).
+- **Order:** inline lists are ordered as written. `read(...)` gives an ordered
+  dimension only with `order_by = "numeric_column"`; `consecutive(D)` and
+  `advance(D)` refuse an unordered one (`E399`).
+- **Level tables:** `NAME[AXIS, ...] : level(D)` holds level names, inline or
+  from `read(...)`, with no unit, `[]`, `default` or `external` (`E430`). Its
+  lookups are indices, not numbers (`E431`).
+- **Index types:** a variable of one dimension never indexes another, even when
+  they share level names (`E398`).
+- **Guards:** a level `==`/`!=` a level of the same dimension (`p != q`,
+  `mixing[a] == mixing[b]`), or a constant table cell against a number
+  (`dist[p, q] < 50`). Join them with `and`/`or`.
+- **`advance(D)`:** in `events {}` only. Every integer compartment with `D`
+  moves up one level, and the last level keeps its people. No indices, no
+  `where`, one dimension, at least two levels (`E429`).
+
 ## Periodic forcings — already calendar-friendly
 
 ```camdl
@@ -525,10 +582,19 @@ The compiler issues E-codes with source locations and fix-hints.
 | E380 | table    | table kind/unit mismatch (`rate`/`duration` missing unit, unit on `count`/`probability`/`instant`, or wrong dimension)                                                                       |
 | E381 | table    | table axis label error (repeated dim without distinct labels, duplicate label, label equals table name, or explicit label shadows another dimension)                                         |
 | E382 | table    | constant table cell or `default` is non-finite (before/after scaling) or outside its declared kind's range                                                                                   |
-| E383 | table    | table file header or `ignore = [...]` error (blank/duplicate header, missing axis/value column, unread dimension-named column without `ignore`, or invalid/stale `ignore`)                   |
+| E383 | table    | data file header or `ignore = [...]` error (blank/duplicate header, missing axis/value column, unread dimension-named column without `ignore`, or invalid/stale `ignore`)                    |
 | E384 | table    | invalid `default = ...` for table cell cardinality (`[]` on scalar/unindexed table, scalar on list table, or non-constant)                                                                   |
 | E385 | table    | list table (`kind[]`) used where a scalar/dimension is expected, or a non-`instant[]` list passed to `at`                                                                                    |
 | E332 | indexing | a named index labels a dimension the thing indexed does not have                                                                                                                             |
+| E263 | indexing | an index that is not a level of its slot's dimension, or an undeclared dimension                                                                                                             |
+| E299 | indexing | a compartment, parameter, `let`, forcing or noise driver given the wrong number of indices (a table is E202)                                                                                 |
+| E398 | indexing | an index variable, or a `level(D)` lookup, of another dimension than the slot's; the level names play no part                                                                                |
+| E399 | dims     | `consecutive(D)` or `advance(D)` over a dimension read from a file without `order_by`                                                                                                        |
+| E428 | dims     | bad range, repeated or blank level, no levels, or an `order_by` key that is missing, not a number or tied                                                                                    |
+| E429 | event    | `advance(D)` outside `events {}`, with indices or a guard, over one level, or with nothing to move                                                                                           |
+| E430 | table    | `level(D)` table with a unit, `[]`, `default` or `external`, or a cell that is no level of `D`                                                                                               |
+| E431 | indexing | a level used as a number, a number used as an index, or a `where` comparison levels do not have                                                                                              |
+| E284 | guard    | a `where` guard compares a table cell with anything but a number, or reads a cell not known when compiling                                                                                   |
 | E347 | obs      | a stream declares its temporal columns twice or by half (`: time` plus window columns, half a pair)                                                                                          |
 | E348 | obs      | `covers` or window columns on a state-reading stream                                                                                                                                         |
 | E350 | obs      | an `incidence(...)` stream with neither `covers = …` nor `window_start`/`window_stop`                                                                                                        |
