@@ -54,15 +54,17 @@ remove the unused `let` it stands in.
 
 **Changed codes.** These were refused before and are refused with another code:
 
-| Mistake                                                  | Was         | Is                     |
-| -------------------------------------------------------- | ----------- | ---------------------- |
-| unknown source of a dimension, `age = load(...)`         | E275        | E428                   |
-| unknown level on an indexed parameter, `k[top]`          | E100        | E263                   |
-| a table cell in a guard with the wrong number of indices | E284        | E202                   |
-| a table cell in a guard compared with a level            | E284        | E431                   |
-| a table cell in a guard compared with another cell       | E001        | E284                   |
-| a numeric table cell as an index, `mu[w[a]]`             | E263        | E431                   |
-| rows missing from the file of a table                    | E211, a row | E211, once for a table |
+| Mistake                                                      | Was         | Is                     |
+| ------------------------------------------------------------ | ----------- | ---------------------- |
+| unknown source of a dimension, `age = load(...)`             | E275        | E428                   |
+| unknown level on an indexed parameter, `k[top]`              | E100        | E263                   |
+| a side of an arrow that leaves out a dimension, `--> R[a]`   | E503        | E287                   |
+| more indices than a compartment has dimensions, `S[a, s, s]` | E100        | E299                   |
+| a table cell in a guard with the wrong number of indices     | E284        | E202                   |
+| a table cell in a guard compared with a level                | E284        | E431                   |
+| a table cell in a guard compared with another cell           | E001        | E284                   |
+| a numeric table cell as an index, `mu[w[a]]`                 | E263        | E431                   |
+| rows missing from the file of a table                        | E211, a row | E211, once for a table |
 
 To compare two table cells in a guard, give the comparison a 0/1 table of its
 own and test that: `where lower[p, q] != 0`.
@@ -2789,3 +2791,4 @@ contents are unchanged (modulo the unit-kind tag added 2026-04-22, above).
 _This log is seeded with the breaking changes surfaced so far; older or smaller
 changes may not yet be backfilled. Add an entry (on top) whenever a breaking
 language change lands — see CLAUDE.md, "Breaking language changes must signpost
+the migration."_
