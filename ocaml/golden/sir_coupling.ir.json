@@ -26,7 +26,7 @@
 ],"lets":[
 {"name":"N_young","lowering":{"lowered":{"expr":{"pop_sum":["S_young","I_young","R_young"]}}}},
 {"name":"N_old","lowering":{"lowered":{"expr":{"pop_sum":["S_old","I_old","R_old"]}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"age","source":"inline","levels":["young","old"],"source_text":"age = [young, old]"}
 ],"compartments":[
 {"name":"S","kind":"integer","dims":["age"],"expands_to":["S_young","S_old"],"source_text":"S"},

@@ -98,7 +98,7 @@
 {"name":"lambda_H","lowering":{"lowered":{"expr":{"bin_op":{"op":"div","left":{"bin_op":{"op":"add","left":{"bin_op":{"op":"mul","left":{"param":"beta_BH"},"right":{"pop_sum":["I_B","I_R"]}}},"right":{"bin_op":{"op":"mul","left":{"param":"beta_AH"},"right":{"pop_sum":["I_A","I_r"]}}}}},"right":{"pop_sum":["S_H","E_H","I_H","R_H"]}}}}}},
 {"name":"lambda_B","lowering":{"lowered":{"expr":{"bin_op":{"op":"div","left":{"bin_op":{"op":"mul","left":{"param":"beta_HB"},"right":{"pop":"I_H"}}},"right":{"pop_sum":["S_H","E_H","I_H","R_H"]}}}}}},
 {"name":"lambda_A","lowering":{"lowered":{"expr":{"bin_op":{"op":"div","left":{"bin_op":{"op":"mul","left":{"param":"beta_HA"},"right":{"pop":"I_H"}}},"right":{"pop_sum":["S_H","E_H","I_H","R_H"]}}}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
 {"name":"L_B","kind":"integer","dims":[],"expands_to":["L_B"],"source_text":"L_B"},
 {"name":"S_B","kind":"integer","dims":[],"expands_to":["S_B"],"source_text":"S_B"},
 {"name":"E_B","kind":"integer","dims":[],"expands_to":["E_B"],"source_text":"E_B"},

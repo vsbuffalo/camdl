@@ -25,7 +25,7 @@
 {"name":"N","expr":{"pop_sum":["S","E_e1","E_e2","E_e3","I","R"]}}
 ],"lets":[
 {"name":"N","lowering":{"lowered":{"expr":{"pop_sum":["S","E_e1","E_e2","E_e3","I","R"]}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"latent_stage","source":"inline","levels":["e1","e2","e3"],"source_text":"latent_stage = [e1, e2, e3]"}
 ],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},

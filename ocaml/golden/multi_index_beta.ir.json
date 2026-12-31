@@ -38,7 +38,7 @@
 {"name":"N_north_adult","lowering":{"lowered":{"expr":{"pop_sum":["S_north_adult","I_north_adult","R_north_adult"]}}}},
 {"name":"N_south_child","lowering":{"lowered":{"expr":{"pop_sum":["S_south_child","I_south_child","R_south_child"]}}}},
 {"name":"N_south_adult","lowering":{"lowered":{"expr":{"pop_sum":["S_south_adult","I_south_adult","R_south_adult"]}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"region","source":"inline","levels":["north","south"],"source_text":"region = [north, south]"},
 {"name":"age","source":"inline","levels":["child","adult"],"source_text":"age    = [child, adult]"}
 ],"compartments":[

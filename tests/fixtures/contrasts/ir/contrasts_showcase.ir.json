@@ -22,7 +22,7 @@
 {"name":"total","body":{"reduced":{"source":{"state":{"pop":"D"}},"reduce":{"value":"final"}}},"dimension":[1,0]}
 ],"contrasts":[
 {"name":"averted","body":{"bin_op":{"op":"sub","left":{"run_member":{"run":"no_sia","ns":"quantities","member":"total"}},"right":{"run_member":{"run":"with_sia","ns":"quantities","member":"total"}}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":"2020-01-01","dimensions":[],"compartments":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":"2020-01-01","dimensions":[],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},
 {"name":"I","kind":"integer","dims":[],"expands_to":["I"],"source_text":"I"},
 {"name":"R","kind":"integer","dims":[],"expands_to":["R"],"source_text":"R"},

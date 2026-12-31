@@ -223,7 +223,7 @@
 {"name":"I_total_south","lowering":{"lowered":{"expr":{"pop_sum":["I_south_child","I_south_adult","I_south_elder"]}}}},
 {"name":"I_total_east","lowering":{"lowered":{"expr":{"pop_sum":["I_east_child","I_east_adult","I_east_elder"]}}}},
 {"name":"I_total_west","lowering":{"lowered":{"expr":{"pop_sum":["I_west_child","I_west_adult","I_west_elder"]}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[{"path":"data/seir_cross_dim_patch.tsv","sha256":"c4be23b1bed00cad6868ff5ada9f92541729c3de40a627188f0b30aa7628596d"},{"path":"data/seir_cross_dim_pop.tsv","sha256":"5c73b8fc734bba69971e15d8d9fa0f52a959acb753f6eaef6464cf1d1681fbc5"},{"path":"data/seir_cross_dim_adj.tsv","sha256":"a8105faa18555af2f539b04bcda226f042607d2742868ffe40b034a70834172d"}]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[{"path":"data/seir_cross_dim_patch.tsv","sha256":"c4be23b1bed00cad6868ff5ada9f92541729c3de40a627188f0b30aa7628596d"},{"path":"data/seir_cross_dim_pop.tsv","sha256":"5c73b8fc734bba69971e15d8d9fa0f52a959acb753f6eaef6464cf1d1681fbc5"},{"path":"data/seir_cross_dim_adj.tsv","sha256":"a8105faa18555af2f539b04bcda226f042607d2742868ffe40b034a70834172d"}]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"patch","source":{"read":{"path":"data/seir_cross_dim_patch.tsv","column":"patch"}},"levels":["north","south","east","west"],"source_text":"patch = read(\"data/seir_cross_dim_patch.tsv\", column = \"patch\")"},
 {"name":"age","source":"inline","levels":["child","adult","elder"],"source_text":"age   = [child, adult, elder]"}
 ],"compartments":[

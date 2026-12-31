@@ -74,7 +74,7 @@
 {"name":"N_local_age_15_50","lowering":{"lowered":{"expr":{"pop_sum":["S_age_15_50","I_age_15_50","R_age_15_50"]}}}},
 {"name":"N_local_age_50_65","lowering":{"lowered":{"expr":{"pop_sum":["S_age_50_65","I_age_50_65","R_age_50_65"]}}}},
 {"name":"N_local_age_65p","lowering":{"lowered":{"expr":{"pop_sum":["S_age_65p","I_age_65p","R_age_65p"]}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"age","source":"inline","levels":["age_0_5","age_5_15","age_15_50","age_50_65","age_65p"],"source_text":"age = [age_0_5, age_5_15, age_15_50, age_50_65, age_65p]"}
 ],"compartments":[
 {"name":"S","kind":"integer","dims":["age"],"expands_to":["S_age_0_5","S_age_5_15","S_age_15_50","S_age_50_65","S_age_65p"],"source_text":"S"},

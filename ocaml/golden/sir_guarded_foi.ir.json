@@ -32,7 +32,7 @@
 {"name":"N_urban","lowering":{"lowered":{"expr":{"pop_sum":["S_urban","I_urban","R_urban"]}}}},
 {"name":"N_rural","lowering":{"lowered":{"expr":{"pop_sum":["S_rural","I_rural","R_rural"]}}}},
 {"name":"N_outpost","lowering":{"lowered":{"expr":{"pop_sum":["S_outpost","I_outpost","R_outpost"]}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"patch","source":"inline","levels":["urban","rural","outpost"],"source_text":"patch = [urban, rural, outpost]"}
 ],"compartments":[
 {"name":"S","kind":"integer","dims":["patch"],"expands_to":["S_urban","S_rural","S_outpost"],"source_text":"S"},

@@ -43,7 +43,7 @@
 {"name":"private_child","lowering":{"lowered":{"expr":{"bin_op":{"op":"mul","left":{"bin_op":{"op":"sub","left":{"const":1.0},"right":{"param":"u"}}},"right":{"bin_op":{"op":"sub","left":{"const":1.0},"right":{"param":"r"}}}}}}}},
 {"name":"private_adult","lowering":{"lowered":{"expr":{"bin_op":{"op":"sub","left":{"const":1.0},"right":{"param":"u"}}}}}},
 {"name":"N","lowering":{"lowered":{"expr":{"pop_sum":["S_pre","S_school","S_adult","E_pre","E_school","E_adult","I_pre","I_school","I_adult","R_pre","R_school","R_adult"]}}}}
-]},"docs":{"noise":{"env":{"text":"Partially shared environmental transmission noise across age bands"}}},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+]},"docs":{"noise":{"env":{"text":"Partially shared environmental transmission noise across age bands"}}},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"age","source":"inline","levels":["pre","school","adult"],"source_text":"age   = [pre, school, adult]"},
 {"name":"shock","source":"inline","levels":["common","children","pre_only","school_only","adult_only"],"source_text":"shock = [common, children, pre_only, school_only, adult_only]"}
 ],"compartments":[

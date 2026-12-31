@@ -23,7 +23,7 @@
 ],"lets":[
 {"name":"N_north","lowering":{"lowered":{"expr":{"pop_sum":["S_north","I_north","V_north"]}}}},
 {"name":"N_south","lowering":{"lowered":{"expr":{"pop_sum":["S_south","I_south","V_south"]}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"patch","source":"inline","levels":["north","south"],"source_text":"patch = [north, south]"}
 ],"compartments":[
 {"name":"S","kind":"integer","dims":["patch"],"expands_to":["S_north","S_south"],"source_text":"S"},

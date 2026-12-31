@@ -22,7 +22,7 @@
 ],"lets":[
 {"name":"N_north","lowering":{"lowered":{"expr":{"pop_sum":["S_north","I_north"]}}}},
 {"name":"N_south","lowering":{"lowered":{"expr":{"pop_sum":["S_south","I_south"]}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[{"path":"data/weeks.tsv","sha256":"22d5675e845400ecb1dd30fd00e6fcd22447ea0f93fb7e012a872ee3f10677f7"},{"path":"data/contact_by_week.tsv","sha256":"c08050078210a014b8590d111b05398cd6b6e4d13ca8c8763f095b3bc1f8d1a9"}]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[{"path":"data/weeks.tsv","sha256":"22d5675e845400ecb1dd30fd00e6fcd22447ea0f93fb7e012a872ee3f10677f7"},{"path":"data/contact_by_week.tsv","sha256":"c08050078210a014b8590d111b05398cd6b6e4d13ca8c8763f095b3bc1f8d1a9"}]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"patch","source":"inline","levels":["north","south"],"source_text":"patch = [north, south]"},
 {"name":"week","source":{"read":{"path":"data/weeks.tsv","column":"week"}},"levels":["0","10","20"],"source_text":"week  = read(\"data/weeks.tsv\", column = \"week\")"}
 ],"compartments":[

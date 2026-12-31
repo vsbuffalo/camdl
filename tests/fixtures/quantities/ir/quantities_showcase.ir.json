@@ -59,7 +59,7 @@
 {"name":"beta_b","lowering":{"lowered":{"expr":{"bin_op":{"op":"mul","left":{"param":"R0_b"},"right":{"param":"gamma"}}}}}},
 {"name":"I_total","lowering":{"lowered":{"expr":{"pop_sum":["I_a","I_b"]}}}},
 {"name":"N_tot","lowering":{"lowered":{"expr":{"pop_sum":["S_a","I_a","R_a","S_b","I_b","R_b"]}}}}
-]},"docs":{"quantities":{"peak_prev":{"text":"Peak prevalence — the largest infectious fraction reached over the run.","symbol":"π_max"},"peak_cases":{"text":"Peak reported incidence — the largest simulated weekly case count.","symbol":"ŷ_peak","ref":"Keeling & Rohani (2008), Modeling Infectious Diseases, Ch. 6"}}},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+]},"docs":{"quantities":{"peak_prev":{"text":"Peak prevalence — the largest infectious fraction reached over the run.","symbol":"π_max"},"peak_cases":{"text":"Peak reported incidence — the largest simulated weekly case count.","symbol":"ŷ_peak","ref":"Keeling & Rohani (2008), Modeling Infectious Diseases, Ch. 6"}}},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"patch","source":"inline","levels":["a","b"],"source_text":"patch = [a, b]"}
 ],"compartments":[
 {"name":"S","kind":"integer","dims":["patch"],"expands_to":["S_a","S_b"],"source_text":"S"},

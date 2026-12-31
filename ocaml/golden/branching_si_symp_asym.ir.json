@@ -16,7 +16,7 @@
 {"name":"N","expr":{"pop_sum":["S","I_symp","I_asym"]}}
 ],"lets":[
 {"name":"N","lowering":{"lowered":{"expr":{"pop_sum":["S","I_symp","I_asym"]}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},
 {"name":"I_symp","kind":"integer","dims":[],"expands_to":["I_symp"],"source_text":"I_symp"},
 {"name":"I_asym","kind":"integer","dims":[],"expands_to":["I_asym"],"source_text":"I_asym"}

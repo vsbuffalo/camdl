@@ -14,7 +14,7 @@
 {"name":"N","expr":{"pop_sum":["A","B","C"]}}
 ],"lets":[
 {"name":"N","lowering":{"lowered":{"expr":{"pop_sum":["A","B","C"]}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
 {"name":"A","kind":"integer","dims":[],"expands_to":["A"],"source_text":"A"},
 {"name":"B","kind":"integer","dims":[],"expands_to":["B"],"source_text":"B"},
 {"name":"C","kind":"integer","dims":[],"expands_to":["C"],"source_text":"C"}

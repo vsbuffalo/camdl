@@ -57,7 +57,7 @@
 {"name":"beta_p2","lowering":{"lowered":{"expr":{"bin_op":{"op":"mul","left":{"param":"R0_p2"},"right":{"param":"gamma"}}}}}},
 {"name":"beta_p3","lowering":{"lowered":{"expr":{"bin_op":{"op":"mul","left":{"param":"R0_p3"},"right":{"param":"gamma"}}}}}},
 {"name":"beta_p4","lowering":{"lowered":{"expr":{"bin_op":{"op":"mul","left":{"param":"R0_p4"},"right":{"param":"gamma"}}}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"patch","source":"inline","levels":["p0","p1","p2","p3","p4"],"source_text":"patch = [p0, p1, p2, p3, p4]"}
 ],"compartments":[
 {"name":"S","kind":"integer","dims":["patch"],"expands_to":["S_p0","S_p1","S_p2","S_p3","S_p4"],"source_text":"S"},

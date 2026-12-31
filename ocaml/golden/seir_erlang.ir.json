@@ -18,7 +18,7 @@
 ],"reparameterizations":[],"initial_conditions":{"S":{"deterministic":{"const":990.0}},"E_e1":{"deterministic":{"const":5.0}},"I":{"deterministic":{"const":5.0}}},"output":{"times":{"regular":{"start":0.0,"step":1.0}},"trajectory":true,"observations":true},"simulation":{"t_start":0.0,"t_end":160.0,"dt":null,"rng_seed":null},"scenarios":[
 {"name":"baseline","label":"default  (latent ≈ 5d)","params":{"beta":0.3,"sigma":0.2,"gamma":0.1},"enable":[],"disable":[],"t_end":160.0},
 {"name":"slow_progression","label":"slow progression  (latent ≈ 10d)","params":{"beta":0.3,"sigma":0.1,"gamma":0.1},"enable":[],"disable":[],"t_end":160.0}
-],"model_structure":{"dimensions":[{"name":"latent_stage","values":["e1","e2","e3"]}],"compartment_dims":{"S":[],"E":["latent_stage"],"I":[],"R":[]},"base_compartments":["S","E","I","R"],"transmission_transitions":["infection"],"infectious_compartments":["I"]}},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+],"model_structure":{"dimensions":[{"name":"latent_stage","values":["e1","e2","e3"]}],"compartment_dims":{"S":[],"E":["latent_stage"],"I":[],"R":[]},"base_compartments":["S","E","I","R"],"transmission_transitions":["infection"],"infectious_compartments":["I"]}},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"latent_stage","source":"inline","levels":["e1","e2","e3"],"source_text":"latent_stage = [e1, e2, e3]"}
 ],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},

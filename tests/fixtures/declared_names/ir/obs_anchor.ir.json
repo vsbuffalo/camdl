@@ -20,7 +20,7 @@
 {"name":"infectious_at_week","body":{"reduced":{"source":{"state":{"pop":"I"}},"reduce":{"value":{"value_at":{"anchor":"first_obs","offset":7.0}}}}},"dimension":[1,0]}
 ],"lets":[
 {"name":"N","lowering":{"lowered":{"expr":{"pop_sum":["S","I","R"]}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},
 {"name":"I","kind":"integer","dims":[],"expands_to":["I"],"source_text":"I"},
 {"name":"R","kind":"integer","dims":[],"expands_to":["R"],"source_text":"R"}

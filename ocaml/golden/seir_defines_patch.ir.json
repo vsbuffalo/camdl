@@ -38,7 +38,7 @@
 {"name":"N_north","lowering":{"lowered":{"expr":{"pop_sum":["S_north","E_north","I_north","R_north"]}}}},
 {"name":"N_south","lowering":{"lowered":{"expr":{"pop_sum":["S_south","E_south","I_south","R_south"]}}}},
 {"name":"N_east","lowering":{"lowered":{"expr":{"pop_sum":["S_east","E_east","I_east","R_east"]}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[{"path":"data/seir_defines_pop.tsv","sha256":"945545812028602e568987ff44e948a65894113197fec4819616a27824a4efdc"}]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[{"path":"data/seir_defines_pop.tsv","sha256":"945545812028602e568987ff44e948a65894113197fec4819616a27824a4efdc"}]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"patch","source":{"read":{"path":"data/seir_defines_pop.tsv","column":"patch"}},"levels":["north","south","east"],"source_text":"patch = read(\"data/seir_defines_pop.tsv\", column = \"patch\")"}
 ],"compartments":[
 {"name":"S","kind":"integer","dims":["patch"],"expands_to":["S_north","S_south","S_east"],"source_text":"S"},

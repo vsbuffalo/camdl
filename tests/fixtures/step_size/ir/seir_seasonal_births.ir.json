@@ -25,7 +25,7 @@
 {"name":"N","expr":{"pop_sum":["S","E","I","R"]}}
 ],"lets":[
 {"name":"N","lowering":{"lowered":{"expr":{"pop_sum":["S","E","I","R"]}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[{"name":"beta","value":4.25},{"name":"sigma","value":0.2},{"name":"gamma","value":0.25},{"name":"mu","value":5.48e-05},{"name":"alpha","value":0.04},{"name":"N0","value":33000000000.0}],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[{"name":"beta","value":4.25},{"name":"sigma","value":0.2},{"name":"gamma","value":0.25},{"name":"mu","value":5.48e-05},{"name":"alpha","value":0.04},{"name":"N0","value":33000000000.0}],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},
 {"name":"E","kind":"integer","dims":[],"expands_to":["E"],"source_text":"E"},
 {"name":"I","kind":"integer","dims":[],"expands_to":["I"],"source_text":"I"},

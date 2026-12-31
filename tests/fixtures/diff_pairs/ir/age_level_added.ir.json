@@ -35,7 +35,7 @@
 {"name":"N_local_child","lowering":{"lowered":{"expr":{"pop_sum":["S_child","E_child","I_child","R_child"]}}}},
 {"name":"N_local_adult","lowering":{"lowered":{"expr":{"pop_sum":["S_adult","E_adult","I_adult","R_adult"]}}}},
 {"name":"N_local_elder","lowering":{"lowered":{"expr":{"pop_sum":["S_elder","E_elder","I_elder","R_elder"]}}}}
-]},"docs":{"parameters":{"beta":{"text":"transmission rate per infectious contact"},"sigma":{"text":"rate of becoming infectious; the mean latent period is 1/sigma"},"gamma":{"text":"recovery rate; the mean infectious period is 1/gamma"}}},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+]},"docs":{"parameters":{"beta":{"text":"transmission rate per infectious contact"},"sigma":{"text":"rate of becoming infectious; the mean latent period is 1/sigma"},"gamma":{"text":"recovery rate; the mean infectious period is 1/gamma"}}},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"age","source":"inline","levels":["child","adult","elder"],"source_text":"age = [child, adult, elder]"}
 ],"compartments":[
 {"name":"S","kind":"integer","dims":["age"],"expands_to":["S_child","S_adult","S_elder"],"source_text":"S"},

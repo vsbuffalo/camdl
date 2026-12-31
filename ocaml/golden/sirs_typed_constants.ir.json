@@ -24,7 +24,7 @@
 {"name":"omega","lowering":{"lowered":{"expr":{"const_ref":"omega"}}}},
 {"name":"w","lowering":{"lowered":{"expr":{"bin_op":{"op":"mul","left":{"const":2.0},"right":{"const_ref":"omega"}}}}}},
 {"name":"iota","lowering":{"lowered":{"expr":{"const_ref":"iota"}}}}
-]},"docs":{"constants":{"omega":{"text":"waning rate of immunity — mean 100-day protection","symbol":"ω"},"iota":{"text":"importation floor on the infectious pool"}}},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
+]},"docs":{"constants":{"omega":{"text":"waning rate of immunity — mean 100-day protection","symbol":"ω"},"iota":{"text":"importation floor on the infectious pool"}}},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},
 {"name":"I","kind":"integer","dims":[],"expands_to":["I"],"source_text":"I"},
 {"name":"R","kind":"integer","dims":[],"expands_to":["R"],"source_text":"R"}

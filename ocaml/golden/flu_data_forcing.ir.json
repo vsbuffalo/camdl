@@ -25,7 +25,7 @@
 {"name":"N","expr":{"pop_sum":["S","E","I","R"]}}
 ],"lets":[
 {"name":"N","lowering":{"lowered":{"expr":{"pop_sum":["S","E","I","R"]}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[{"path":"data/flu_forcing.tsv","sha256":"908fb5d7e89d7140b1858bd0c83773e14b3b5c40ff397d04c4031e217249f030"}]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[{"path":"data/flu_forcing.tsv","sha256":"908fb5d7e89d7140b1858bd0c83773e14b3b5c40ff397d04c4031e217249f030"}]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},
 {"name":"E","kind":"integer","dims":[],"expands_to":["E"],"source_text":"E"},
 {"name":"I","kind":"integer","dims":[],"expands_to":["I"],"source_text":"I"},

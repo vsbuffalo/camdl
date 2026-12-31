@@ -21,7 +21,7 @@
 ],"model_structure":{"dimensions":[{"name":"patch","values":["urban","rural"]}],"compartment_dims":{"S":["patch"],"I":["patch"],"R":["patch"]},"base_compartments":["S","I","R"],"transmission_transitions":["infection"],"infectious_compartments":["I"]},"lets":[
 {"name":"beta_urban","lowering":{"lowered":{"expr":{"bin_op":{"op":"mul","left":{"param":"R0_urban"},"right":{"param":"gamma"}}}}}},
 {"name":"beta_rural","lowering":{"lowered":{"expr":{"bin_op":{"op":"mul","left":{"param":"R0_rural"},"right":{"param":"gamma"}}}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":null,"description":null,"origin":null,"dimensions":[
+]},"declared":{"schema_version":2,"compile_inputs":{"set_values":[],"files":[]},"time_unit":null,"description":null,"origin":null,"dimensions":[
 {"name":"patch","source":"inline","levels":["urban","rural"],"source_text":"patch = [urban, rural]"}
 ],"compartments":[
 {"name":"S","kind":"integer","dims":["patch"],"expands_to":["S_urban","S_rural"],"source_text":"S"},
