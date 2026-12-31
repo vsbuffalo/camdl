@@ -988,7 +988,7 @@ table_decl:
       { { tname = name; taxes = []; tkind = Numeric_kind kind; tunit = u; tcell = cell; tvalue = v;
           tloc = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos(name);
           tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
-  (* 0-axis level(DIM): parsed so expander reports crisp E430 *)
+  (* A `level(DIM)` table without axes, parsed so that the expander refuses it (E430). *)
   | name = IDENT COLON kw = IDENT LPAREN out_dim = IDENT RPAREN u = table_unit_opt cell = table_cell_opt EQ v = expr
       { if kw <> "level" then
           Parser_errors.push_error ~sp:$startpos(kw) ~ep:$endpos(kw) ~code:"E128"
