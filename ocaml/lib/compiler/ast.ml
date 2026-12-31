@@ -591,6 +591,12 @@ type table_cell_decl =
   | TCellOne
   | TCellList
 
+(** What the cells of a table hold: numbers (or dates) of a parameter kind, or
+    levels of a dimension, declared as [: level(d)]. *)
+type table_kind =
+  | Numeric_kind of param_type
+  | Level_kind of string
+
 (** One entry of the [tables] block: indexed scalars or variable-length lists,
     written inline, read at compile time, or bound at run time.
 
@@ -603,10 +609,7 @@ type table_cell_decl =
 type table_decl = {
   tname      : string;
   taxes      : table_axis_decl list;
-  tkind      : param_type;
-  tlevel_dim : string option;
-      (** [Some d] when declared as [: level(d)] (compile-time symbolic level
-          map); [None] for numeric/time tables. *)
+  tkind      : table_kind;
   tunit      : unit_lit option;
   tcell      : table_cell_decl;
   tvalue     : expr;

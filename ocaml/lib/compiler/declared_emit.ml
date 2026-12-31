@@ -463,9 +463,9 @@ let definition env (lb : let_binding) : D.definition_decl =
 
 let table env (t : Ast.table_decl) : D.table_decl =
   let tb_kind, tb_value =
-    match t.tlevel_dim with
-    | Some dim -> (D.TkLevel dim, level_dexpr env top t.tvalue)
-    | None -> (D.TkValue (param_kind t.tkind), dexpr env top t.tvalue)
+    match t.tkind with
+    | Level_kind dim -> (D.TkLevel dim, level_dexpr env top t.tvalue)
+    | Numeric_kind kind -> (D.TkValue (param_kind kind), dexpr env top t.tvalue)
   in
   { tb_name = t.tname;
     tb_axes = List.map (fun (a : Ast.table_axis_decl) ->

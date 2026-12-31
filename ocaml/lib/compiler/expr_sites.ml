@@ -150,10 +150,10 @@ let of_param (pd : param_decl) : site list =
     site Parameter "parameter bound" ploc bound
     @ site Parameter (Printf.sprintf "prior on '%s'" pname) ploc prior
 
-let of_table { tname; taxes = _; tkind = _; tlevel_dim; tunit = _; tcell = _; tvalue;
+let of_table { tname; taxes = _; tkind; tunit = _; tcell = _; tvalue;
                tloc = _; tspan } =
   site Table (Printf.sprintf "table '%s'" tname) tspan
-    [ match tlevel_dim with None -> Value tvalue | Some _ -> Level_cells tvalue ]
+    [ match tkind with Numeric_kind _ -> Value tvalue | Level_kind _ -> Level_cells tvalue ]
 
 let of_forcing { fname; findices; fkind; funit = _; fargs; fspan = loc } =
   let arg (key, fv) =

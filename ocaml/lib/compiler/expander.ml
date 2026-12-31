@@ -1075,16 +1075,21 @@ let table_kind_range_desc = function
   | PProbability -> "[0, 1]"
   | PReal | PInstant -> "a finite number"
 
-let table_kind_label = function
+let param_type_label = function
   | PRate -> "rate" | PProbability -> "probability" | PPositive -> "positive"
   | PCount -> "count" | PReal -> "real" | PInstant -> "instant" | PDuration -> "duration"
+
+(** The kind of a table's cells as its declaration writes it. *)
+let table_kind_label = function
+  | Numeric_kind k -> param_type_label k
+  | Level_kind d -> Printf.sprintf "level(%s)" d
 
 (** Load a `read(path, ...)` long-format table file using header-based column
     matching (proposal 2026-11-30 §4). Matches each axis by its label and the
     value column by [td.tname], checks levels, kind range, finiteness before
     and after scaling, duplicate headers, row widths, and unread
     dimension-named columns (unless listed in [ignore_cols]). *)
-let load_table_file ctx path ~(td : table_decl) ~(loc : Diagnostics.loc)
+let load_table_file ctx path ~(td : table_decl) ~(kind : param_type) ~(loc : Diagnostics.loc)
     ~(scale : float) ~(default_val : float option) ~(default_empty_list : bool)
     ~(ignore_cols : string list) : Ir.table_values =
   let axis_info = List.map (fun (a : table_axis_decl) ->
@@ -1275,7 +1280,7 @@ let load_table_file ctx path ~(td : table_decl) ~(loc : Diagnostics.loc)
                       None
                     end else Some f
                   | None ->
-                    (match td.tkind, ctx.origin with
+                    (match kind, ctx.origin with
                      | PInstant, Some origin_str ->
                        (try Some (parse_date_to_float origin_str cell ctx.time_unit)
                         with Failure msg | Invalid_argument msg ->
@@ -1314,12 +1319,12 @@ let load_table_file ctx path ~(td : table_decl) ~(loc : Diagnostics.loc)
                 match raw_opt with
                 | None -> None
                 | Some raw_v ->
-                  if not (table_kind_accepts td.tkind raw_v) then begin
+                  if not (table_kind_accepts kind raw_v) then begin
                     Diagnostics.error ctx.diags ~code:"E382" ~loc
                       ~message:(Printf.sprintf
                         "%s row %d: value %g for table '%s' (kind '%s') is outside %s"
-                        path rnum raw_v td.tname (table_kind_label td.tkind)
-                        (table_kind_range_desc td.tkind)) ();
+                        path rnum raw_v td.tname (param_type_label kind)
+                        (table_kind_range_desc kind)) ();
                     None
                   end else begin
                     let scaled = raw_v *. scale in
@@ -3913,13 +3918,12 @@ let check_table_dimensions ctx =
 (** Validate a table's kind/unit pairing (E380) and axis labels (E381). *)
 let validate_table_header ctx (td : table_decl) =
   let loc = diag_loc_of_ast_ctx ctx td.tloc in
-  let kind_name = table_kind_label td.tkind in
   (* Unit rules (proposal §3):
      - rate: required, must be per_*
      - duration: required, must be days/weeks/months/years
      - positive, real: optional, any unit
      - count, probability, instant: forbidden *)
-  (match td.tkind, td.tunit with
+  let unit_rules kind = match kind, td.tunit with
    | PRate, None ->
      Diagnostics.error ctx.diags ~code:"E380" ~loc
        ~message:(Printf.sprintf "rate table '%s' requires a rate unit" td.tname)
@@ -3945,10 +3949,14 @@ let validate_table_header ctx (td : table_decl) =
    | (PCount | PProbability | PInstant), Some u ->
      Diagnostics.error ctx.diags ~code:"E380" ~loc
        ~message:(Printf.sprintf "table '%s' of kind '%s' cannot carry unit '%s'"
-                   td.tname kind_name (unit_lit_to_string u))
-       ~hint:(Printf.sprintf "drop '%s' — `%s` values have a fixed scale" (unit_lit_to_string u) kind_name) ()
+                   td.tname (param_type_label kind) (unit_lit_to_string u))
+       ~hint:(Printf.sprintf "drop '%s' — `%s` values have a fixed scale" (unit_lit_to_string u) (param_type_label kind)) ()
    | (PCount | PProbability | PInstant), None -> ()
-   | (PPositive | PReal), _ -> ());
+   | (PPositive | PReal), _ -> ()
+  in
+  (match td.tkind with
+   | Numeric_kind kind -> unit_rules kind
+   | Level_kind _ -> ());
 
   (* Axis label rules (proposal §3):
      - repeated dimension must have distinct explicit labels
@@ -6014,13 +6022,13 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
        linear index is: i1*n2*n3*... + i2*n3*... + ... + iN.
        The IR and Rust runtime always expect exactly one index. *)
     | Indexed_table td ->
-    if td.tlevel_dim <> None then begin
+    (match td.tkind with
+    | Level_kind out_dim ->
       refuse ctx ~loc:idx_loc ~written:(Index_resolver.format_ref name items)
-        [ level_value_error ~loc:idx_loc ~name:base_name ~items
-            ~out_dim:(Option.get td.tlevel_dim) ];
+        [ level_value_error ~loc:idx_loc ~name:base_name ~items ~out_dim ];
       Ir.Const 0.0
-    end
-    else if td.tcell = TCellList then begin
+    | Numeric_kind _ ->
+    if td.tcell = TCellList then begin
       Diagnostics.error ctx.diags ~code:"E385" ~loc:idx_loc
         ~message:(Printf.sprintf
           "table '%s' is a list (`%s[]`) and cannot be indexed as a scalar expression"
@@ -6042,7 +6050,7 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
      | Not_a_table | List_table _ | Level_table _ | Refused_table ->
        (* An axis over an undeclared dimension, reported at the declaration. *)
        refuse ctx ~loc:idx_loc ~written:(Index_resolver.format_ref name items) [];
-       Ir.Const 0.0)
+       Ir.Const 0.0))
     (* 2. Indexed let binding → inline body with index vars substituted.
        A `let` on a definition cycle is not inlined: descending would recurse
        without bound. [check_let_cycles] has already emitted E201
@@ -8018,8 +8026,7 @@ let expand_noise_processes ctx (resolved_tables : Ir.table list) : Ir.noise_proc
         let table_opt = match fractions_expr with
           | EIdent (tname, _) ->
             (match find_table_decl ctx tname with
-             | Some td when td.tlevel_dim <> None ->
-               let out_d = Option.get td.tlevel_dim in
+             | Some { tkind = Level_kind out_d; _ } ->
                Diagnostics.emit ctx.diags
                  (Index_resolver.level_consumer_error ~loc
                     ~message:(Printf.sprintf
@@ -10790,22 +10797,22 @@ let rec eval_const_ir_opt (e : Ir.expr) : float option =
      | _ -> None)
   | _ -> None
 
-let check_inline_const_values ctx ~loc (td : table_decl) (vals : Ir.expr list) =
+let check_inline_const_values ctx ~loc ~kind (td : table_decl) (vals : Ir.expr list) =
   List.iteri (fun i e ->
     match eval_const_ir_opt e with
     | Some f ->
-      if not (table_kind_accepts td.tkind f) then
+      if not (table_kind_accepts kind f) then
         Diagnostics.error ctx.diags ~code:"E382" ~loc
           ~message:(Printf.sprintf
             "table '%s' cell %d: value %g (kind '%s') is outside %s"
-            td.tname (i + 1) f (table_kind_label td.tkind)
-            (table_kind_range_desc td.tkind)) ()
+            td.tname (i + 1) f (param_type_label kind)
+            (table_kind_range_desc kind)) ()
     | None -> ()
   ) vals
 
 (** Parse `default = ...` kwarg on `read(...)` or `external(...)`.
     Returns `(scalar_default_opt, default_empty_list)`. *)
-let parse_table_default_arg ctx ~loc (td : table_decl) ~(scale : float) (args : (string * expr) list)
+let parse_table_default_arg ctx ~loc ~kind (td : table_decl) ~(scale : float) (args : (string * expr) list)
     : float option * bool =
   match List.find_map (fun (k, e) -> if k = "default" then Some e else None) args with
   | None -> (None, false)
@@ -10840,7 +10847,7 @@ let parse_table_default_arg ctx ~loc (td : table_decl) ~(scale : float) (args : 
          | EConst f -> Some f
          | EUnOp (Neg, EConst f) -> Some (-. f)
          | EFuncCall ("date", [("", EIdent (s, _))]) ->
-           if td.tkind <> PInstant then begin
+           if kind <> PInstant then begin
              Diagnostics.error ctx.diags ~code:"E384" ~loc
                ~message:(Printf.sprintf
                  "table '%s': `default = date(...)` is valid only on an `instant` table" td.tname)
@@ -10874,11 +10881,11 @@ let parse_table_default_arg ctx ~loc (td : table_decl) ~(scale : float) (args : 
        (match val_opt with
         | None -> (None, false)
         | Some v ->
-          if not (table_kind_accepts td.tkind v) then begin
+          if not (table_kind_accepts kind v) then begin
             Diagnostics.error ctx.diags ~code:"E382" ~loc
               ~message:(Printf.sprintf
                 "table '%s': `default = %g` (kind '%s') is outside %s"
-                td.tname v (table_kind_label td.tkind) (table_kind_range_desc td.tkind)) ();
+                td.tname v (param_type_label kind) (table_kind_range_desc kind)) ();
             (None, false)
           end else if not (Float.is_finite (v *. scale)) then begin
             Diagnostics.error ctx.diags ~code:"E382" ~loc
@@ -10931,7 +10938,7 @@ let parse_table_ignore_arg ctx ~loc (td : table_decl) (args : (string * expr) li
 
 (** Parse an inline jagged list table literal with exact nesting depth
     [List.length td.taxes + 1] (proposal §3). *)
-let parse_inline_list_table ctx ~loc (td : table_decl) (e : expr) : Ir.table_values =
+let parse_inline_list_table ctx ~loc ~kind (td : table_decl) (e : expr) : Ir.table_values =
   let dim_sizes = List.map (fun a -> List.length (dim_levels_or_empty ctx a.ta_dim)) td.taxes in
   let parse_leaf_cell (cell_expr : expr) : Ir.expr list =
     let items = match cell_expr with
@@ -10950,7 +10957,7 @@ let parse_inline_list_table ctx ~loc (td : table_decl) (e : expr) : Ir.table_val
             (List.length td.taxes) (List.length td.taxes)) ();
         []
     in
-    check_inline_const_values ctx ~loc td items;
+    check_inline_const_values ctx ~loc ~kind td items;
     match td.tunit with
     | Some u -> scale_table_values ctx ~loc ~table_name:td.tname ~unit:u items
     | None   -> items
@@ -10993,8 +11000,9 @@ let parse_inline_list_table ctx ~loc (td : table_decl) (e : expr) : Ir.table_val
 
 let expand_tables ctx =
   List.filter_map (fun (td : table_decl) ->
-    if td.tlevel_dim <> None then None
-    else begin
+    match td.tkind with
+    | Level_kind _ -> None
+    | Numeric_kind kind ->
     let loc = diag_loc_of_ast_ctx ctx td.tloc in
     validate_table_header ctx td;
     Option.iter (fun u ->
@@ -11004,7 +11012,7 @@ let expand_tables ctx =
       | Some u -> unit_to_model_time ctx 1.0 u
       | None   -> 1.0
     in
-    let ir_kind = ir_param_kind_of_ast td.tkind in
+    let ir_kind = ir_param_kind_of_ast kind in
     let ir_axes = List.map (fun (a : table_axis_decl) ->
       { Ir.axis_label = a.ta_label;
         Ir.axis_dim = a.ta_dim;
@@ -11018,7 +11026,7 @@ let expand_tables ctx =
           td.tname)
         ~hint:(Printf.sprintf
           "declare '%s' in `parameters { }` (or `let %s = …`), or add `[]` for a list (`%s : %s[] = …`)"
-          td.tname td.tname td.tname (table_kind_label td.tkind))
+          td.tname td.tname td.tname (param_type_label kind))
         ();
       None
     end else
@@ -11027,14 +11035,14 @@ let expand_tables ctx =
         (match extract_path_arg ctx "read" args with
          | None -> None
          | Some path ->
-           let default_val, default_empty_list = parse_table_default_arg ctx ~loc td ~scale args in
+           let default_val, default_empty_list = parse_table_default_arg ctx ~loc ~kind td ~scale args in
            let ignore_cols = parse_table_ignore_arg ctx ~loc td args in
-           Some (load_table_file ctx path ~td ~loc ~scale ~default_val ~default_empty_list ~ignore_cols))
+           Some (load_table_file ctx path ~td ~kind ~loc ~scale ~default_val ~default_empty_list ~ignore_cols))
       | EFuncCall ("external", args) ->
         (match extract_path_arg ctx "external" args with
          | None -> None
          | Some ext_name ->
-           let default_val, default_empty_list = parse_table_default_arg ctx ~loc td ~scale args in
+           let default_val, default_empty_list = parse_table_default_arg ctx ~loc ~kind td ~scale args in
            let ignore_cols = parse_table_ignore_arg ctx ~loc td args in
            let ext_cell = match td.tcell with TCellOne -> Ir.CellOne | TCellList -> Ir.CellMany in
            let ext_default = match default_val, default_empty_list with
@@ -11048,7 +11056,7 @@ let expand_tables ctx =
            Some (Ir.External { Ir.ext_name; ext_cell; ext_default; ext_scale = scale; ext_ignore = ignore_cols; ext_declared_dims }))
       | inline_expr ->
         (match td.tcell with
-         | TCellList -> Some (parse_inline_list_table ctx ~loc td inline_expr)
+         | TCellList -> Some (parse_inline_list_table ctx ~loc ~kind td inline_expr)
          | TCellOne ->
            let vals = flatten_expr_list ctx inline_expr in
            let dim_sizes = List.map (fun a -> List.length (dim_levels_or_empty ctx a.ta_dim)) td.taxes in
@@ -11066,7 +11074,7 @@ let expand_tables ctx =
                 ~hint:"an inline table must list exactly one value per cell, in \
                        row-major order (last axis varies fastest)"
                 ());
-           check_inline_const_values ctx ~loc td vals;
+           check_inline_const_values ctx ~loc ~kind td vals;
            let vals = match td.tunit with
              | Some u -> scale_table_values ctx ~loc ~table_name:td.tname ~unit:u vals
              | None   -> vals
@@ -11076,7 +11084,6 @@ let expand_tables ctx =
     Option.map (fun values ->
       { Ir.name = td.tname; Ir.axes = ir_axes; Ir.kind = ir_kind;
         Ir.values; Ir.out_of_bounds = Ir.Error }) values_opt
-    end
   ) ctx.table_decls
 
 (** Loads and validates compile-time [level(D)] tables into [ctx.level_tables].
@@ -11351,9 +11358,9 @@ let resolve_level_tables ctx : unit =
     end
   in
   List.iter (fun (td : table_decl) ->
-    match td.tlevel_dim with
-    | None -> ()
-    | Some out_dim_name ->
+    match td.tkind with
+    | Numeric_kind _ -> ()
+    | Level_kind out_dim_name ->
       let loc = diag_loc_of_ast_ctx ctx td.tloc in
       let ok = ref true in
       if td.taxes = [] then begin
@@ -12855,9 +12862,8 @@ let expand_time_function_one ctx fname (env : (string * string) list)
          match List.assoc_opt "table" fargs with
          | Some (FExpr (EIdent (tbl, l))) ->
            (match find_table_decl ctx tbl with
-            | Some td when td.tlevel_dim <> None ->
+            | Some { tkind = Level_kind out_d; _ } ->
               let floc = if l.line > 0 then diag_loc_of_ast_ctx ctx l else diag_loc_of_ast_ctx ctx fspan in
-              let out_d = Option.get td.tlevel_dim in
               Diagnostics.emit ctx.diags
                 (Index_resolver.level_consumer_error ~loc:floc
                    ~message:(Printf.sprintf
@@ -14642,7 +14648,7 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
          a declared list table, or `None` if it is not a list-table reference. *)
       let try_resolve_list_table_ref ~loc (e : expr) : (Ir.schedule_entry list * string list) option =
         let resolve_for_table (td : table_decl) (items : index_item list) =
-          if td.tkind <> PInstant then begin
+          if td.tkind <> Numeric_kind PInstant then begin
             Diagnostics.error ctx.diags ~code:"E385" ~loc
               ~message:(Printf.sprintf
                 "schedule of '%s' reads list table '%s' of kind '%s[]', but a schedule requires `instant[]`"
@@ -20418,7 +20424,7 @@ let check_value ctx ?(flows = []) ?(quantities = []) ~loc:default_loc env (e : e
     | EIdent (name, _) when Index_resolver.lookup_binder env name <> None -> ()
     | EIdent (name, l) ->
       (match find_table_decl ctx name, Hashtbl.find_opt ctx.let_tbl name with
-       | Some { tlevel_dim = Some out_dim; _ }, _ ->
+       | Some { tkind = Level_kind out_dim; _ }, _ ->
          let loc = loc_or_default l in
          emit_refusal ctx ~loc ~written:name [
            Index_resolver.level_consumer_error ~loc
@@ -20445,7 +20451,7 @@ let check_value ctx ?(flows = []) ?(quantities = []) ~loc:default_loc env (e : e
            check_indexed ctx env ~loc ~subject ~over name items)
            (head_declared_over ctx ~name ~items cls);
          match cls with
-         | Indexed_table { tlevel_dim = Some out_dim; _ } ->
+         | Indexed_table { tkind = Level_kind out_dim; _ } ->
            if table_class_of ctx name <> Refused_table then
              emit_refusal ctx ~loc ~written:(Index_resolver.format_ref name items)
                [ level_value_error ~loc ~name ~items ~out_dim ]

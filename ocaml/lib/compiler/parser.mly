@@ -588,8 +588,7 @@
     in
     { tname      = List.hd names;
       taxes      = recovered_axes;
-      tkind      = Option.value ~default:PReal kind_opt;
-      tlevel_dim = None;
+      tkind      = Numeric_kind (Option.value ~default:PReal kind_opt);
       tunit      = unit_opt;
       tcell      = TCellOne;
       tvalue     = v;
@@ -954,7 +953,7 @@ table_decl_sep:
 table_decl:
   (* Canonical form with axes: NAME[AXIS, ...] : KIND [UNIT]? ([] | [N])? = VALUE *)
   | name = IDENT LBRACKET axes = separated_nonempty_list(COMMA, table_axis) RBRACKET COLON kind = param_kind u = table_unit_opt cell = table_cell_opt EQ v = expr
-      { { tname = name; taxes = axes; tkind = kind; tlevel_dim = None; tunit = u; tcell = cell; tvalue = v;
+      { { tname = name; taxes = axes; tkind = Numeric_kind kind; tunit = u; tcell = cell; tvalue = v;
           tloc = Parser_errors.ast_loc_of ~sp:$startpos(axes) ~ep:$endpos(axes);
           tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
   (* Level table with axes: NAME[AXIS, ...] : level(DIM) [UNIT]? ([] | [N])? = VALUE (contextual `level`) *)
@@ -962,12 +961,12 @@ table_decl:
       { if kw <> "level" then
           Parser_errors.push_error ~sp:$startpos(kw) ~ep:$endpos(kw) ~code:"E128"
             ~msg:(Printf.sprintf "unknown table kind '%s(...)' — expected `level(<dimension>)` or a numeric kind" kw);
-        { tname = name; taxes = axes; tkind = PReal; tlevel_dim = Some out_dim; tunit = u; tcell = cell; tvalue = v;
+        { tname = name; taxes = axes; tkind = Level_kind out_dim; tunit = u; tcell = cell; tvalue = v;
           tloc = Parser_errors.ast_loc_of ~sp:$startpos(axes) ~ep:$endpos(axes);
           tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
   (* Canonical form with no axes (unindexed list): NAME : KIND [UNIT]? ([] | [N])? = VALUE *)
   | name = IDENT COLON kind = param_kind u = table_unit_opt cell = table_cell_opt EQ v = expr
-      { { tname = name; taxes = []; tkind = kind; tlevel_dim = None; tunit = u; tcell = cell; tvalue = v;
+      { { tname = name; taxes = []; tkind = Numeric_kind kind; tunit = u; tcell = cell; tvalue = v;
           tloc = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos(name);
           tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
   (* 0-axis level(DIM): parsed so expander reports crisp E430 *)
@@ -975,7 +974,7 @@ table_decl:
       { if kw <> "level" then
           Parser_errors.push_error ~sp:$startpos(kw) ~ep:$endpos(kw) ~code:"E128"
             ~msg:(Printf.sprintf "unknown table kind '%s(...)' — expected `level(<dimension>)` or a numeric kind" kw);
-        { tname = name; taxes = []; tkind = PReal; tlevel_dim = Some out_dim; tunit = u; tcell = cell; tvalue = v;
+        { tname = name; taxes = []; tkind = Level_kind out_dim; tunit = u; tcell = cell; tvalue = v;
           tloc = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos(name);
           tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
   (* Bracketed axes with missing `: KIND` — e.g. `pop[patch] = ...` *)
@@ -986,7 +985,7 @@ table_decl:
           ~msg:(Printf.sprintf "table '%s' is missing its cell kind after `:`" name)
           ~hint:(Printf.sprintf "write `%s%s : positive = …` (or `real`, `count`, `probability`, `rate 'per_day`, `duration 'days`, `instant`, `level(DIM)`) — see `camdl docs language-changes`"
                    name axes_str);
-        { tname = name; taxes = axes; tkind = PReal; tlevel_dim = None; tunit = None; tcell = TCellOne; tvalue = v;
+        { tname = name; taxes = axes; tkind = Numeric_kind PReal; tunit = None; tcell = TCellOne; tvalue = v;
           tloc = Parser_errors.ast_loc_of ~sp:$startpos(axes) ~ep:$endpos(axes);
           tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
   (* Old forms: refused with E128 naming the exact replacement. *)
@@ -1006,7 +1005,7 @@ table_decl:
       { (* Untyped 0-axis table (`x = read(...)` or `x = 5`): still flows to
            expander E222 / migration check so existing scalar-seam error fires
            or emits E128 for non-read scalars. *)
-        { tname = name; taxes = []; tkind = PReal; tlevel_dim = None; tunit = None; tcell = TCellOne; tvalue = v;
+        { tname = name; taxes = []; tkind = Numeric_kind PReal; tunit = None; tcell = TCellOne; tvalue = v;
           tloc = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos(name);
           tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
 
