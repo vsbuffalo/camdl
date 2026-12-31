@@ -11,7 +11,17 @@ root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root/tree-sitter" || exit 2
 
 expected_invalid="
+ocaml/golden/diagnostics/semantic/advance/e105_unknown_action_over_a_compartment.camdl
+ocaml/golden/diagnostics/semantic/advance/e105_unknown_reactive_action.camdl
+ocaml/golden/diagnostics/semantic/advance/e429_advance_keyword_argument.camdl
+ocaml/golden/diagnostics/semantic/advance/e429_advance_quoted_dimension.camdl
+ocaml/golden/diagnostics/semantic/advance/e429_advance_two_dimensions.camdl
+ocaml/golden/diagnostics/semantic/advance/e429_advance_without_a_dimension.camdl
 ocaml/golden/diagnostics/semantic/e115_bare_duration_word.camdl
+ocaml/golden/diagnostics/semantic/e428_dimension_source_unknown_function.camdl
+ocaml/golden/diagnostics/semantic/e428_order_by_after_inline_list.camdl
+ocaml/golden/diagnostics/semantic/e428_order_by_inside_inline_list.camdl
+ocaml/golden/diagnostics/semantic/e428_order_by_read_of_inline_list.camdl
 ocaml/test/errors/e001_lex_error.camdl
 ocaml/test/errors/e001_parse_error.camdl
 "
