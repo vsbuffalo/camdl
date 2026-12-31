@@ -253,8 +253,8 @@ the dimension's known levels:
   - With `default = 0.0` (one-value table) or `default = []` (indexed list
     table) → missing cells filled with default
   - Without `default` → **error** (**E211**):
-    `"missing entry for (borno_abadam) in adj.tsv"` (dense — every cell must
-    appear)
+    `"adj.tsv has no row for (patch=borno_abadam) of table 'adj'"` (dense —
+    every cell must appear)
 
 **3. Dimension levels are valid identifiers.**
 
