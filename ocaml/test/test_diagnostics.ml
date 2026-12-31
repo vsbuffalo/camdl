@@ -234,6 +234,36 @@ let fixture_cases () =
     Alcotest.test_case (fixture_name path) `Quick (test_fixture path)
   ) files
 
+(* The areas whose fixtures each hold one fault. The code set of [test_fixture]
+   cannot see a fault reported twice, or a message that names a recovery value
+   in place of what the modeller wrote. *)
+let single_fault_areas = ["advance"]
+
+let test_one_fault_one_diagnostic () =
+  List.iter (fun area ->
+    let faulty =
+      camdl_files_under ~skip_dirs:["data"]
+        (Filename.concat diagnostics_dir ("semantic/" ^ area))
+      |> List.filter (fun p -> starts_with ~prefix:"e" (Filename.basename p)) in
+    if faulty = [] then Alcotest.failf "no faulty fixture under semantic/%s" area;
+    List.iter (fun path ->
+      let out = Compiler.compile_outcome ~filename:path (read_file path) in
+      if out.value <> None then
+        Alcotest.failf "%s compiled to a model" (fixture_name path);
+      match out.diagnostics with
+      | [ d ] ->
+        if d.loc.line = 0 then
+          Alcotest.failf "%s: diagnostic has no location" (fixture_name path);
+        if String.contains d.message '?' then
+          Alcotest.failf "%s: message names a placeholder: %s"
+            (fixture_name path) d.message
+      | ds ->
+        Alcotest.failf "%s: expected one diagnostic, got %d:\n  %s"
+          (fixture_name path) (List.length ds)
+          (String.concat "\n  "
+             (List.map (fun (d : Diagnostics.diagnostic) ->
+                d.code ^ " " ^ d.message) ds))) faulty) single_fault_areas
+
 (* ── Clean corpus ────────────────────────────────────────────────────────── *)
 
 (* (file basename, code) pairs expected to fire on the corpus. Each entry
@@ -1093,6 +1123,10 @@ let () =
         `Quick test_dim_registry_single_lookup_site;
     ];
     "fixtures", fixture_cases ();
+    "single-fault", [
+      Alcotest.test_case "one fault, one located diagnostic, no model" `Quick
+        test_one_fault_one_diagnostic;
+    ];
     "corpus", [
       Alcotest.test_case "model corpus is diagnostic-clean" `Quick test_corpus_clean;
     ];

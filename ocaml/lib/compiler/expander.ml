@@ -14453,24 +14453,36 @@ let resolve_intervention_action ctx env ~name ~family ~loc ~binders (action : ac
        and refused in [expand_reactive]. *)
     []
 
-(** Lowers [advance(D)] in an [events {}] declaration into one simultaneous
-    [transfer(fraction = 1, from = F[..., a, ...], to = F[..., a_next, ...])]
-    per eligible integer compartment family, Cartesian tuple of its other
-    population dimensions, and adjacent pair of ordered dimension [D]. *)
-let lower_advance_action ctx ~(iv : intervention_decl) ~(kind : Ir.intervention_kind)
-    ~(dim : string) ~(aloc : loc) : Ir.action list =
+(** An [advance(D)] action whose declaration is valid: what it moves. *)
+type advancement = {
+  adv_dim : string;
+  adv_loc : loc;                          (** Where the action is written. *)
+  adv_pairs : (string * string) list;     (** Adjacent levels of [D], in order. *)
+  adv_enrolled : (string * string list) list;
+      (** Each integer compartment stratified by [D], with its population
+          dimensions. *)
+  adv_unaffected : string list;           (** Compartments [D] does not stratify. *)
+}
+
+(** Checks the declaration of [advance(D)]: only in [events {}], with no
+    binder, guard or [at_day] schedule, over an ordered declared dimension of
+    at least two levels that stratifies an integer compartment and no real or
+    [hyper_erlang] one. Reports the violations and returns [None] when there
+    are any. Called once per declaration, whatever its guard would decide. *)
+let validate_advance ctx ~(iv : intervention_decl) ~(kind : Ir.intervention_kind)
+    ~(dim : string) ~(aloc : loc) : advancement option =
   let iv_loc = diag_loc_of_ast_ctx ctx iv.ivloc in
   let act_loc = if aloc.line > 0 then diag_loc_of_ast_ctx ctx aloc else iv_loc in
-  let surface_ok = ref true in
   if kind <> Ir.Event then begin
-    surface_ok := false;
     Diagnostics.error ctx.diags ~code:"E429" ~loc:act_loc
       ~message:(Printf.sprintf
         "intervention '%s': `advance(%s)` is only allowed in `events {}`, not `interventions {}`"
         iv.ivname dim)
       ~hint:"move `advance(...)` into an `events {}` block — structural advancement always fires and cannot be toggled per scenario"
-      ()
-  end;
+      ();
+    None
+  end else
+  let surface_ok = ref true in
   if iv.ivindices <> [] then begin
     surface_ok := false;
     Diagnostics.error ctx.diags ~code:"E429" ~loc:iv_loc
@@ -14499,7 +14511,7 @@ let lower_advance_action ctx ~(iv : intervention_decl) ~(kind : Ir.intervention_
        ~hint:"use `at [...]`, `at <list_table>`, `at date_range(...)`, or `{ every = ... from = ... to = ... }`"
        ()
    | SAtTimes _ | SAtList _ | SRecurring _ -> ());
-  if not !surface_ok then []
+  if not !surface_ok then None
   else
     match Domain_registry.find_by_name ctx.domains dim with
     | None ->
@@ -14518,7 +14530,7 @@ let lower_advance_action ctx ~(iv : intervention_decl) ~(kind : Ir.intervention_
           | [] -> "declare the dimension in `dimensions { ... }`"
           | ds -> Printf.sprintf "declared dimensions: %s" (String.concat ", " ds))
         ();
-      []
+      None
     | Some info ->
       (match info.source with
        | Domain_registry.Src_synthesized_stage ->
@@ -14528,13 +14540,13 @@ let lower_advance_action ctx ~(iv : intervention_decl) ~(kind : Ir.intervention_
              iv.ivname dim)
            ~hint:"`advance(D)` applies only to declared population dimensions"
            ();
-         []
+         None
        | _ ->
          match Domain_registry.as_ordered ctx.domains info.id
                  ~use:act_loc ~use_construct:(Printf.sprintf "advance(%s)" dim) with
          | Error diag ->
            Diagnostics.emit ctx.diags diag;
-           []
+           None
          | Ok od ->
            let pairs = Domain_registry.adjacent_pairs od in
            if pairs = [] then begin
@@ -14544,7 +14556,7 @@ let lower_advance_action ctx ~(iv : intervention_decl) ~(kind : Ir.intervention_
                  iv.ivname dim dim (Domain_registry.level_count ctx.domains info.id))
                ~hint:"add at least two ordered levels to the dimension"
                ();
-             []
+             None
            end else begin
              (* Check hyper_erlang compartments carrying D (either already
                 lowered into ctx.hyper_staged or declared on orig_transitions). *)
@@ -14586,9 +14598,6 @@ let lower_advance_action ctx ~(iv : intervention_decl) ~(kind : Ir.intervention_
                else
                  unaffected := cd.cname :: !unaffected
              ) ctx.comp_decls;
-             let excluded_derived =
-               List.map (fun (dc : derived_compartment_decl) -> dc.dcname) ctx.derived_decls
-             in
              let real_conflicts = List.rev !real_conflicts in
              let enrolled = List.rev !enrolled in
              let unaffected = List.rev !unaffected in
@@ -14602,7 +14611,7 @@ let lower_advance_action ctx ~(iv : intervention_decl) ~(kind : Ir.intervention_
                    rname dim dim)
                  ()
              ) real_conflicts;
-             if real_conflicts <> [] || !hyper_on_dim then []
+             if real_conflicts <> [] || !hyper_on_dim then None
              else if enrolled = [] then begin
                Diagnostics.error ctx.diags ~code:"E429" ~loc:act_loc
                  ~message:(Printf.sprintf
@@ -14610,57 +14619,69 @@ let lower_advance_action ctx ~(iv : intervention_decl) ~(kind : Ir.intervention_
                    iv.ivname dim dim)
                  ~hint:(Printf.sprintf "stratify at least one integer compartment by `%s`" dim)
                  ();
-               []
-             end else begin
-               let level_pairs =
-                 List.map (fun (a, b) ->
+               None
+             end else
+               Some {
+                 adv_dim = dim;
+                 adv_loc = aloc;
+                 adv_pairs = List.map (fun (a, b) ->
                    (Domain_registry.level_label ctx.domains a,
-                    Domain_registry.level_label ctx.domains b)) pairs
-               in
-               let rec cart_dims = function
-                 | [] -> [ [] ]
-                 | d :: rest ->
-                   let lvls = dim_levels_or_empty ctx d in
-                   let tails = cart_dims rest in
-                   List.concat_map (fun lv ->
-                     List.map (fun tl -> (d, lv) :: tl) tails) lvls
-               in
-               let generated_actions =
-                 List.concat_map (fun (cname, pdims) ->
-                   let other_dims = List.filter (fun d -> d <> dim) pdims in
-                   let tuples = cart_dims other_dims in
-                   List.concat_map (fun other_assoc ->
-                     List.concat_map (fun (la, lb) ->
-                       let mk_items target_lvl =
-                         List.map (fun d ->
-                           let lv = if d = dim then target_lvl else List.assoc d other_assoc in
-                           IPosn (EIdent (lv, aloc))) pdims
-                       in
-                       let transfer_ast =
-                         ATransfer
-                           [ ("fraction", EConst 1.0);
-                             ("from", EIndex (cname, mk_items la, aloc));
-                             ("to", EIndex (cname, mk_items lb, aloc)) ]
-                       in
-                       resolve_intervention_action ctx [] ~name:iv.ivname ~family:iv.ivname
-                         ~loc:act_loc ~binders:[] transfer_ast
-                     ) level_pairs
-                   ) tuples
-                 ) enrolled
-               in
-               let enrolled_labels =
-                 List.map (fun (cname, _) ->
-                   match residence_of ctx cname with
-                   | Some _ -> cname ^ " (staged)"
-                   | None -> cname) enrolled
-               in
-               ctx.advance_reports <-
-                 ctx.advance_reports
-                 @ [ (iv.ivname, dim, enrolled_labels, excluded_derived, unaffected,
-                      List.length generated_actions) ];
-               generated_actions
-             end
+                    Domain_registry.level_label ctx.domains b)) pairs;
+                 adv_enrolled = enrolled;
+                 adv_unaffected = unaffected;
+               }
            end)
+
+(** Lowers a valid [advance(D)] of the event [iv] into one simultaneous
+    [transfer(fraction = 1, from = F[..., a, ...], to = F[..., a_next, ...])]
+    per enrolled compartment, tuple of its other population dimensions, and
+    adjacent pair of levels of [D]. *)
+let lower_advance_action ctx ~(iv : intervention_decl) (adv : advancement) : Ir.action list =
+  let { adv_dim = dim; adv_loc = aloc; _ } = adv in
+  let act_loc = diag_loc_of_ast_ctx ctx (if aloc.line > 0 then aloc else iv.ivloc) in
+  let rec cart_dims = function
+    | [] -> [ [] ]
+    | d :: rest ->
+      let tails = cart_dims rest in
+      List.concat_map (fun lv ->
+        List.map (fun tl -> (d, lv) :: tl) tails) (dim_levels_or_empty ctx d)
+  in
+  let generated_actions =
+    List.concat_map (fun (cname, pdims) ->
+      let tuples = cart_dims (List.filter (fun d -> d <> dim) pdims) in
+      List.concat_map (fun other_assoc ->
+        List.concat_map (fun (la, lb) ->
+          let mk_items target_lvl =
+            List.map (fun d ->
+              let lv = if d = dim then target_lvl else List.assoc d other_assoc in
+              IPosn (EIdent (lv, aloc))) pdims
+          in
+          let transfer_ast =
+            ATransfer
+              [ ("fraction", EConst 1.0);
+                ("from", EIndex (cname, mk_items la, aloc));
+                ("to", EIndex (cname, mk_items lb, aloc)) ]
+          in
+          resolve_intervention_action ctx [] ~name:iv.ivname ~family:iv.ivname
+            ~loc:act_loc ~binders:[] transfer_ast
+        ) adv.adv_pairs
+      ) tuples
+    ) adv.adv_enrolled
+  in
+  let enrolled_labels =
+    List.map (fun (cname, _) ->
+      match residence_of ctx cname with
+      | Some _ -> cname ^ " (staged)"
+      | None -> cname) adv.adv_enrolled
+  in
+  let excluded_derived =
+    List.map (fun (dc : derived_compartment_decl) -> dc.dcname) ctx.derived_decls
+  in
+  ctx.advance_reports <-
+    ctx.advance_reports
+    @ [ (iv.ivname, dim, enrolled_labels, excluded_derived, adv.adv_unaffected,
+         List.length generated_actions) ];
+  generated_actions
 
 (** Refuses (E421) an indexed effect family (scheduled intervention, event, or
     reactive policy) whose instances do not differ from one another. Two instances
@@ -14733,6 +14754,9 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
     end else begin
     let base_name = if iv.ivindices = [] then None else Some iv.ivname in
     let errors_before = count_errors ctx in
+    let actions = List.map (function
+      | AAdvance (dim, aloc) -> Either.Left (validate_advance ctx ~iv ~kind ~dim ~aloc)
+      | act -> Either.Right act) iv.ivaction in
     let combos =
       cartesian_product ~loc:(diag_loc_of_ast_ctx ctx iv.ivloc) iv.ivindices ctx in
     let instances = List.filter_map (fun env ->
@@ -15003,12 +15027,12 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
       let actions =
         List.concat_map (fun act ->
           match act with
-          | AAdvance (dim, aloc) ->
-            lower_advance_action ctx ~iv ~kind ~dim ~aloc
-          | _ ->
+          | Either.Left (Some adv) -> lower_advance_action ctx ~iv adv
+          | Either.Left None -> []   (* refused by [validate_advance] *)
+          | Either.Right act ->
             resolve_intervention_action ctx env ~name:iv_name ~family:iv.ivname
               ~loc:iv_loc ~binders:(loop_vars_of_indices iv.ivindices) act
-        ) iv.ivaction
+        ) actions
       in
       Some (env, { Ir.name = iv_name; Ir.base_name;
                    Ir.fire = Ir.Scheduled schedule; Ir.actions; Ir.kind;
@@ -15207,6 +15231,16 @@ let expand_reactive ctx decls =
         ();
     let base_name = if rx.rxindices = [] then None else Some rx.rxname in
     let errors_before = count_errors ctx in
+    (match rx.rxaction with
+     | AAdvance (dim, aloc) ->
+       Diagnostics.error ctx.diags ~code:"E429"
+         ~loc:(if aloc.line > 0 then diag_loc_of_ast_ctx ctx aloc else rx_loc)
+         ~message:(Printf.sprintf
+           "reactive intervention '%s': `advance(%s)` is only allowed in `events {}`, not `reactive_interventions {}`"
+           rx.rxname dim)
+         ~hint:"move `advance(...)` into an `events {}` block"
+         ()
+     | _ -> ());
     let combos = cartesian_product ~loc:rx_loc rx.rxindices ctx in
     let instances = List.filter_map (fun env ->
       let pass_guard = match rx.rxguard with
@@ -15265,15 +15299,7 @@ let expand_reactive ctx decls =
           ();
       let actions =
         match rx.rxaction with
-        | AAdvance (dim, aloc) ->
-          let act_loc = if aloc.line > 0 then diag_loc_of_ast_ctx ctx aloc else rx_loc in
-          Diagnostics.error ctx.diags ~code:"E429" ~loc:act_loc
-            ~message:(Printf.sprintf
-              "reactive intervention '%s': `advance(%s)` is only allowed in `events {}`, not `reactive_interventions {}`"
-              rx_name dim)
-            ~hint:"move `advance(...)` into an `events {}` block"
-            ();
-          []
+        | AAdvance _ -> []   (* refused above *)
         | act ->
           resolve_intervention_action ctx env ~name:rx_name ~family:rx.rxname
             ~loc:rx_loc ~binders:(loop_vars_of_indices rx.rxindices) act

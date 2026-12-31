@@ -5382,7 +5382,9 @@ explicitly ordered population dimension `DIM` (§5, §6.3; an unordered
 file-read dimension is **E399**) with at least two levels (**E429**). The
 declaration must be unindexed, have no `where` guard, and use an ordinary
 `transfer` schedule (`at [...]`, `at <list_table>`, `at date_range(...)`, or
-`{ every = ... }`; `every ... at_day ...` is **E429**).
+`{ every = ... }`; `every ... at_day ...` is **E429**). These rules are checked
+once per declaration, before a guard is evaluated, so a false guard does not
+hide a violation.
 
 ```camdl
 events {

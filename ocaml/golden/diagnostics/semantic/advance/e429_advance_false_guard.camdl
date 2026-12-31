@@ -1,0 +1,13 @@
+# invariant: a `where` guard on `advance(D)` is refused even when the guard is false
+# spec: §13.5
+# expect: E429 Error
+time_unit = 'days
+dimensions { age = [a0, a1, a2] }
+compartments { S, I }
+stratify(by = age)
+parameters { beta : rate in [0.01, 1.0] }
+tables { w[age] : real = [1, 2, 3] }
+transitions { inf[a in age] : S[a] --> I[a] @ beta * S[a] }
+init { S[a in age] = 10  I[a in age] = 1 }
+events { grow : advance(age) at [1] where w[a0] < 0 }
+simulate { from = 0 'days  to = 30 'days }
