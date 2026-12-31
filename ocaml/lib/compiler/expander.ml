@@ -14027,6 +14027,10 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
                   Lower.instant_list_expr ctx env ~context:(label ^ " at-time") ?bare:at_bare [p] in
                 let entries = List.map (fun ex -> Ir.SchedTime ex) resolved in
                 finalize_schedule_entries entries []
+              | EIdent (name, _) | EIndex (name, _, _) when Hashtbl.mem ctx.level_tables name ->
+                (* A level table read as a time is E431, reported before expansion. *)
+                refuse ctx ~loc:p_loc ~written:name [];
+                (Ir.AtTimes [], [])
               | _ ->
                 Diagnostics.error ctx.diags ~code:"E385" ~loc:p_loc
                   ~message:(Printf.sprintf
@@ -19663,7 +19667,7 @@ let check_value ctx (sc : check_scope) (e : expr) : unit =
              ~message:(Printf.sprintf
                "'%s' is a `level(%s)` table and cannot be used as a numeric value or schedule"
                name out_dim)
-             ~detail:"symbolic level tables cannot be used directly in numeric expressions, initial values, forcings, or schedules."
+             ~detail:"symbolic level tables cannot be used directly in numeric expressions, initial values, forcings, or schedules; `at` takes a bracketed list of times, an `instant[]` table or `date_range(...)`."
              ~hint:(Printf.sprintf "use `%s[...]` inside an index slot (e.g. `mu[%s[a]]`) or in a `where` equality guard" name name)
              ())
        | _ -> ())
