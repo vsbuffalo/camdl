@@ -1807,13 +1807,13 @@ let population_index_count ctx (comp : string) : int =
     match sd.sonly with None -> true | Some only -> List.mem comp only)
     ctx.stratifies)
 
-(* Whether [e] mentions compartment [comp] anywhere, indexed or bare. *)
-let rec mentions_compartment (comp : string) (e : expr) : bool =
-  let go = mentions_compartment comp in
+(* Whether [e] mentions the name [name] anywhere, indexed or bare. *)
+let rec mentions_name (name : string) (e : expr) : bool =
+  let go = mentions_name name in
   let go_item = function IPosn e | INamed (_, e) | IStage e -> go e in
   match e with
-  | EIdent (n, _) -> n = comp
-  | EIndex (n, items, _) -> n = comp || List.exists go_item items
+  | EIdent (n, _) -> n = name
+  | EIndex (n, items, _) -> n = name || List.exists go_item items
   | EBinOp (_, l, r) | ERange (l, r) -> go l || go r
   | EUnOp (_, a) | (ESum (_, _, _, a, _) | ESumStages (_, _, a, _)) -> go a
   | ECond (p, a, b) -> go p || go a || go b
@@ -1863,7 +1863,7 @@ let competing_stage_rate ~(src : string) ~(items : index_item list)
   in
   (* A divisor that does not read [src] scales the product like any other
      factor: `mu * E[a] / N_ref` is the product of `mu`, `E[a]` and `1 / N_ref`. *)
-  let source_free_divisor r = not (mentions_compartment src r) in
+  let source_free_divisor r = not (mentions_name src r) in
   let rec factors = function
     | EBinOp (Mul, l, r) -> factors l @ factors r
     | EBinOp (Div, l, r) when source_free_divisor r -> factors l @ [ r ]
@@ -1872,7 +1872,7 @@ let competing_stage_rate ~(src : string) ~(items : index_item list)
   let linear_term t =
     let fs = factors t in
     List.length (List.filter whole_cell fs) = 1
-    && List.for_all (fun f -> whole_cell f || not (mentions_compartment src f)) fs
+    && List.for_all (fun f -> whole_cell f || not (mentions_name src f)) fs
   in
   let rec terms = function
     | EBinOp ((Add | Sub), l, r) -> terms l @ terms r
@@ -13661,7 +13661,8 @@ type advance_families = {
   af_real : string list;
       (** Real compartments stratified by [D], which it refuses to move. *)
   af_derived : string list;
-      (** Derived compartments, which hold no individuals to move. *)
+      (** Derived compartments computed from one of the above, which hold no
+          individuals to move. *)
   af_unaffected : string list;
       (** Simulated compartments [D] does not stratify. *)
 }
@@ -13672,10 +13673,22 @@ let advance_families ctx (dim : string) : advance_families =
   let enrolled, real = List.partition (fun (cd : compartment_decl) ->
     match cd.ckind with Integer -> true | Real -> false) over_dim in
   let names = List.map (fun (cd : compartment_decl) -> cd.cname) in
+  let definitions =
+    List.map (fun (lb : let_binding) -> (lb.lname, lb.lbody)) ctx.let_bindings
+    @ List.map (fun (dc : derived_compartment_decl) -> (dc.dcname, dc.dcexpr))
+        ctx.derived_decls in
+  let derived = List.filter (fun (dc : derived_compartment_decl) ->
+    let visited = Hashtbl.create 8 in
+    let rec reads_family e =
+      List.exists (fun c -> mentions_name c e) (names over_dim)
+      || List.exists (fun (name, body) ->
+           (not (Hashtbl.mem visited name)) && mentions_name name e
+           && (Hashtbl.replace visited name (); reads_family body)) definitions
+    in
+    reads_family dc.dcexpr) ctx.derived_decls in
   { af_enrolled = names enrolled;
     af_real = names real;
-    af_derived = List.map (fun (dc : derived_compartment_decl) -> dc.dcname)
-      ctx.derived_decls;
+    af_derived = List.map (fun (dc : derived_compartment_decl) -> dc.dcname) derived;
     af_unaffected = names unaffected }
 
 (** An [advance(D)] whose declaration is valid: the dimension, where the

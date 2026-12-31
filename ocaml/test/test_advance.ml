@@ -141,7 +141,9 @@ let test_mixed_shapes_staged_derived_and_inspect () =
      - E[age] (via erlang 2 stages) -> 2 GroupedTransfers preserving s1->s1, s2->s2
      - I[age] -> 2 FractionTransfers
      - W[patch] -> unaffected vector (no age axis)
-     - R : derived = 1000 - S - E - I -> excluded derived compartment *)
+     - R : derived = 1000 - S - E - I -> excluded derived compartment
+     - Infected : derived, which reads E and I through a `let` -> excluded
+     - Mosquitoes : derived = W -> no part of the advancement *)
   let src = {|
 time_unit = 'days
 dimensions {
@@ -151,8 +153,11 @@ dimensions {
 }
 compartments {
   S, E, I, W,
-  R : derived = 1000 'count - S - E - I
+  R : derived = 1000 'count - S - E - I,
+  Infected : derived = ever_infectious,
+  Mosquitoes : derived = W
 }
+let ever_infectious = E + I
 stratify(by = age, only = [S, E, I])
 stratify(by = vax, only = [S])
 stratify(by = patch, only = [W])
@@ -191,7 +196,9 @@ simulate { from = 0 'days  to = 30 'days }
   let names = Alcotest.(list string) in
   Alcotest.check names "enrolled" [ "S"; "E"; "I" ] families.af_enrolled;
   Alcotest.check names "real" [] families.af_real;
-  Alcotest.check names "derived" [ "R" ] families.af_derived;
+  (* `Mosquitoes` is computed from `W`, which has no age. *)
+  Alcotest.check names "derived from an enrolled compartment" [ "R"; "Infected" ]
+    families.af_derived;
   Alcotest.check names "unaffected" [ "W" ] families.af_unaffected;
   let summary =
     Format.asprintf "%a" (fun ppf () -> Inspect.run_summary ppf d.model d.ctx d.summary) () in
@@ -199,7 +206,7 @@ simulate { from = 0 'days  to = 30 'days }
     if not (List.mem line (List.map String.trim (String.split_on_char '\n' summary))) then
       Alcotest.failf "inspect summary: no line %S in:\n%s" line summary)
     [ "advancement     promote: advance(age) -> 8 generated transfers";
-      "enrolled: [S, E (staged), I]; excluded derived: [R]; unaffected: [W]" ]
+      "enrolled: [S, E (staged), I]; excluded derived: [R, Infected]; unaffected: [W]" ]
 
 let test_contextual_non_reserved_and_schedule_sharing () =
   (* `advance` is NOT globally reserved: a parameter named `advance` still compiles *)
