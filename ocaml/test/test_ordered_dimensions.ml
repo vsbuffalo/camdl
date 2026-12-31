@@ -160,6 +160,9 @@ transitions { inf[c in cohort] : S[c] --> I[c] @ beta * S[c] }
 init { S[c in cohort] = 100  I[c in cohort] = 1 }
 simulate { from = 0 'days  to = 10 'days }
 |} rhs in
+  expect_error_with_parts ~code:"E428" ~label:"a list inside an unknown function"
+    ~parts:[ "unknown dimension source function 'load'"; "read(...)" ]
+    (compile_mem (mk {|load([a, b], order_by = "ord")|}));
   expect_error_with_parts ~code:"E428" ~label:"padding mismatch a01..a9"
     ~parts:[ "a01..a09" ] (compile_mem (mk "[a01..a9]"));
   expect_error_with_parts ~code:"E428" ~label:"padding mismatch a1..a09"
