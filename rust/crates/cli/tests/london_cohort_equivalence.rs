@@ -7,11 +7,30 @@
 mod compiled_model;
 mod sim_store_cells;
 
-use compiled_model::{compile, model_hash, model_of, simulate, BACKENDS};
+use compiled_model::{camdl, compile, model_hash, model_of, simulate, Table, BACKENDS};
+use std::collections::BTreeSet;
+use std::path::Path;
 
-/// One value per cohort: the first 15 are below school age.
+/// The number of cohorts, and how many of them, the first, are below school age.
+const COHORTS: usize = 45;
+const BELOW_SCHOOL: usize = 15;
+
+/// One value per cohort.
 fn by_school_age(below: &str, at: &str) -> String {
-    (0..45).map(|i| if i < 15 { below } else { at }).collect::<Vec<_>>().join(", ")
+    (0..COHORTS).map(|i| if i < BELOW_SCHOOL { below } else { at }).collect::<Vec<_>>().join(", ")
+}
+
+/// The name in the explicit model of what the lifted model calls `lifted`: a
+/// cell, a transition or its `flow_` column. The names differ only for the
+/// children's infections, which the explicit model divides into two families by
+/// the cohort's stage.
+fn explicit_name(lifted: &str) -> String {
+    let cohort = lifted.strip_prefix("flow_").unwrap_or(lifted).strip_prefix("infection_k");
+    match cohort.map(|digits| digits.parse::<usize>().expect("a cohort number")) {
+        Some(c) if c < BELOW_SCHOOL => lifted.replace("infection_", "infection_pre_"),
+        Some(_) => lifted.replace("infection_", "infection_sch_"),
+        None => lifted.to_string(),
+    }
 }
 
 /// A rate, or that rate multiplied by the noise `driver`.
@@ -22,6 +41,14 @@ fn rate(noisy: bool, expression: &str, driver: &str) -> String {
         expression.to_string()
     }
 }
+
+const PARAMS: [&str; 10] = [
+    "--param", "beta_sch=0.6",
+    "--param", "beta_hom=0.2",
+    "--param", "sigma=0.125",
+    "--param", "gamma=0.2",
+    "--param", "waning=0.005",
+];
 
 /// What distinguishes the two spellings of the model.
 struct Spelling {
@@ -174,9 +201,8 @@ fn lifted(noisy: bool) -> String {
 }
 
 /// Runs both spellings and asserts that every compartment is equal on every
-/// recorded day, and every flow whose transition has one name in both within
-/// `flow_bound`. The trajectory file prints compartments as whole numbers and
-/// flows to four decimals.
+/// recorded day, and every flow within `flow_bound`. The trajectory file prints
+/// compartments as whole numbers and flows to four decimals.
 fn assert_run_alike(noisy: bool, backend: &str, dt: &str, flow_bound: f64) {
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = (
@@ -189,13 +215,7 @@ fn assert_run_alike(noisy: bool, backend: &str, dt: &str, flow_bound: f64) {
     assert_eq!(model_of(&a).interventions.len(), 5 * 44 + 5 + 4);
     assert_eq!(model_of(&b).interventions.len(), 1 + 5);
 
-    let mut params = vec![
-        "--param", "beta_sch=0.6",
-        "--param", "beta_hom=0.2",
-        "--param", "sigma=0.125",
-        "--param", "gamma=0.2",
-        "--param", "waning=0.005",
-    ];
+    let mut params = PARAMS.to_vec();
     if noisy {
         params.extend(["--param", "sd_se=0.15"]);
     }
@@ -203,22 +223,110 @@ fn assert_run_alike(noisy: bool, backend: &str, dt: &str, flow_bound: f64) {
         simulate(&a, backend, dt, &params).trajectory,
         simulate(&b, backend, dt, &params).trajectory,
     );
-    assert_eq!(a.column("time"), b.column("time"));
     for leaver in ["M_k44", "R_k44"] {
         assert!(a.at(9.0, leaver) > 0.0, "{leaver} has someone to promote on day 10");
     }
 
-    let by_cohort = |name: &str| (0..45).map(|i| format!("{name}_k{i:02}")).collect::<Vec<_>>();
-    let cells = ["M", "S", "E", "I", "R"].map(by_cohort).concat();
-    for cell in cells.iter().map(String::as_str).chain(["SA", "EA", "IA", "RA"]) {
-        assert_eq!(a.column(cell), b.column(cell), "{backend}: {cell}, by day");
+    // Every column of either file is compared: the names agree as sets once the
+    // lifted model's are translated.
+    let translated: BTreeSet<String> = b.header.iter().map(|h| explicit_name(h)).collect();
+    assert_eq!(translated.len(), b.header.len(), "no two columns translate to one");
+    assert_eq!(translated, a.header.iter().cloned().collect(), "{backend}: the columns");
+    let (flows, others): (Vec<&String>, Vec<&String>) = b
+        .header
+        .iter()
+        .filter(|h| !["replicate", "scenario", "seed"].contains(&h.as_str()))
+        .partition(|h| h.starts_with("flow_"));
+    assert_eq!(flows.len(), 4 * COHORTS + 4);
+    assert_eq!(others.len(), 5 * COHORTS + 4 + ["time", "t_start", "t_stop"].len());
+    for column in others {
+        assert_eq!(a.column(column), b.column(column), "{backend}: {column}, by day");
     }
-    let flows = ["flow_latency", "flow_recovery", "flow_wane"].map(by_cohort).concat();
-    for flow in flows.iter().map(String::as_str).chain(["flow_infection_adu", "flow_birth"]) {
-        for (day, (x, y)) in a.column(flow).into_iter().zip(b.column(flow)).enumerate() {
+    for flow in flows {
+        let explicit = a.column(&explicit_name(flow));
+        for (day, (x, y)) in explicit.into_iter().zip(b.column(flow)).enumerate() {
             assert!((x - y).abs() <= flow_bound, "{backend}: {flow} on day {day}: {x} and {y}");
         }
     }
+}
+
+/// The transitions of the lifted model, each a name and how a reference to it
+/// is written.
+fn lifted_transitions() -> Vec<(String, String)> {
+    let by_cohort = ["infection", "latency", "recovery", "wane"]
+        .into_iter()
+        .flat_map(|t| (0..COHORTS).map(move |c| (format!("{t}_k{c:02}"), format!("{t}[k{c:02}]"))));
+    let adult = ["infection_adu", "latency_adu", "recovery_adu", "birth"]
+        .into_iter()
+        .map(|t| (t.to_string(), t.to_string()));
+    by_cohort.chain(adult).collect()
+}
+
+/// The daily flow of every transition from the ODE solution at full precision,
+/// one table per transition of the lifted model, in its order. Each transition
+/// is the projection of an observation stream, which `--projected-out` writes
+/// without rounding. Nothing is stored, so no value comes from another run.
+fn unrounded_flows(dir: &Path, spelling: &str, source: &str, references: &[String]) -> Vec<Table> {
+    let days = 45;
+    let mut streams = String::new();
+    let mut bound = String::new();
+    for (i, reference) in references.iter().enumerate() {
+        streams += &format!(
+            "  s{i} {{
+    columns   {{ day : time, n : count }}
+    covers    = closing_at(day, 1 'days)
+    projected = incidence({reference})
+    n ~ poisson(rate = projected)
+  }}\n"
+        );
+        bound += &format!("s{i} = \"days.tsv\"\n");
+    }
+    let ir = compile(dir, spelling, &format!("{source}\nobservations {{\n{streams}}}\n"));
+    let rows: String = (1..=days).map(|day| format!("{day}\t0\n")).collect();
+    std::fs::write(dir.join("days.tsv"), format!("day\tn\n{rows}")).unwrap();
+    let design = dir.join(format!("{spelling}.toml"));
+    std::fs::write(
+        &design,
+        format!(
+            "[model]
+camdl = \"{spelling}.ir.json\"
+
+[data.observations]
+{bound}
+[estimate]
+beta_sch = {{ bounds = [0.01, 2.0], prior = {{ uniform = {{}} }} }}
+
+[fixed]
+beta_hom = 0.2
+sigma = 0.125
+gamma = 0.2
+waning = 0.005
+
+[method]
+algorithm = \"mh\"
+backend = \"ode\"
+chains = 1
+iterations = 10
+burn_in = 5
+"
+        ),
+    )
+    .unwrap();
+    let (store, projections) = (dir.join("store"), dir.join(format!("{spelling}_projections")));
+    let mut args = vec!["simulate", ir.to_str().unwrap(), "--backend", "ode", "--dt", "0.25"];
+    args.extend(PARAMS);
+    args.extend(["--design-from", design.to_str().unwrap()]);
+    args.extend(["--projected-out", projections.to_str().unwrap()]);
+    args.extend(["--store", store.to_str().unwrap()]);
+    let out = camdl(&args);
+    assert!(out.status.success(), "{spelling}:\n{}", String::from_utf8_lossy(&out.stderr));
+    (0..references.len())
+        .map(|i| {
+            let table = Table::read(&projections.join(format!("s{i}.tsv")));
+            assert_eq!(table.rows.len(), days);
+            table
+        })
+        .collect()
 }
 
 /// One seed gives one trajectory: the noise drivers and the order of the draws
@@ -228,11 +336,49 @@ fn the_two_spellings_draw_one_stochastic_trajectory() {
     assert_run_alike(true, "chain-binomial", "1", 0.0);
 }
 
-/// The rates add the same terms in another order, so a flow may differ in the
-/// last printed digit.
+/// A flow may differ by rounding error, and so in the last printed digit.
 #[test]
 fn the_two_spellings_have_one_deterministic_solution() {
     assert_run_alike(false, "ode", "0.25", 1.01e-4);
+}
+
+/// Every daily flow of the ODE solution agrees before rounding. No output gives
+/// an ODE compartment unrounded; each is its initial value and these flows,
+/// moved by the events. The explicit model adds the last cohort's R and M to RA
+/// in one sum and the lifted model in two transfers, so the total population,
+/// and with it a flow, may differ by rounding error. The bound is 1e-12 of the
+/// largest flow, some 4500 times the relative spacing of `f64`.
+#[test]
+fn the_two_deterministic_solutions_agree_before_rounding() {
+    let dir = tempfile::tempdir().unwrap();
+    let transitions = lifted_transitions();
+    let names: BTreeSet<&String> = transitions.iter().map(|(name, _)| name).collect();
+    let model = model_of(&compile(dir.path(), "names", &lifted(false)));
+    assert_eq!(names, model.transitions.iter().map(|t| &t.name).collect(), "every transition");
+
+    let references: Vec<String> = transitions.iter().map(|(_, r)| r.clone()).collect();
+    let in_explicit: Vec<String> = transitions
+        .iter()
+        .map(|(name, reference)| match explicit_name(name).rsplit_once("_k") {
+            Some((family, cohort)) => format!("{family}[k{cohort}]"),
+            None => reference.clone(),
+        })
+        .collect();
+    let a = unrounded_flows(dir.path(), "explicit", &explicit(false), &in_explicit);
+    let b = unrounded_flows(dir.path(), "lifted", &lifted(false), &references);
+
+    let values = |tables: &[Table]| -> Vec<Vec<f64>> {
+        tables.iter().map(|t| t.column("projected")).collect()
+    };
+    let (a, b) = (values(&a), values(&b));
+    let largest = a.iter().flatten().fold(0.0, |m: f64, x| m.max(x.abs()));
+    assert!(largest > 1.0 && a.iter().flatten().any(|x| x.fract() != 0.0));
+    let bound = 1e-12 * largest;
+    for ((name, _), (xs, ys)) in transitions.iter().zip(a.iter().zip(&b)) {
+        for (day, (x, y)) in xs.iter().zip(ys).enumerate() {
+            assert!((x - y).abs() <= bound, "{name} on day {}: {x:e} and {y:e}", day + 1);
+        }
+    }
 }
 
 /// An advancement keeps each Erlang stage; a `transfer` into another family
