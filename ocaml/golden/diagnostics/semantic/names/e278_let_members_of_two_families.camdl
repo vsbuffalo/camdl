@@ -1,0 +1,17 @@
+# invariant: members of two indexed lets may not share a name
+# spec: §26.10
+# expect: E278 Error
+time_unit = 'days
+dimensions { grp = [young_a, plain]  sub = [a, c] }
+compartments { S, I }
+stratify(by = grp)
+stratify(by = sub)
+parameters { b : rate in [0.0, 1.0] }
+let x[g in grp] = sum(s in sub, S[g, s])
+let x_young[s in sub] = sum(g in grp, I[g, s])
+transitions {
+  t1 : S[young_a, a] --> I[young_a, a] @ b * x[young_a]
+  t2 : S[plain, c] --> I[plain, c] @ b * x_young[a]
+}
+init { S[g in grp, s in sub] = 100  I[g in grp, s in sub] = 1 }
+simulate { from = 0 'days  to = 10 'days }

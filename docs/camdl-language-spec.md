@@ -8707,6 +8707,11 @@ tables, is **E278**, so no reference is ambiguous and there is no resolution
 order between namespaces. Two parameters named `beta`, two compartments named
 `S`, and a parameter and a `let` both named `beta` are all **E278**.
 
+A declaration with indices also claims the expanded name of each of its members,
+which is what the compiled model calls them: `x_young` for `x[young]`. So
+`let x[a in age] = S[a]` and `let x_young = I` are **E278** when `young` is a
+level of `age`, and so are two indexed declarations with a member of one name.
+
 A reserved identifier (`t`, `t_start`, `t_end`, `dt`, `pi`, `e`; §14.2) used as
 the name of a parameter or `let` is **E100**. A keyword (`compartments`, `sum`,
 `consecutive`, `origin`, …) used as a name is a syntax error, **E001**. A `let`

@@ -1,0 +1,16 @@
+# invariant: a scalar let may take a name that no member of an indexed let has
+# spec: §26.10
+# expect: (none)
+time_unit = 'days
+dimensions { age = [young, old] }
+compartments { S, I }
+stratify(by = age)
+parameters { b : rate in [0.0, 1.0] }
+let x[(a, nx) in consecutive(age)] = S[a]
+let x_old = sum(k in age, I[k])
+transitions {
+  t1 : S[young] --> I[young] @ b * x[young]
+  t2 : S[old] --> I[old] @ b * x_old
+}
+init { S[a in age] = 100  I[a in age] = 1 }
+simulate { from = 0 'days  to = 10 'days }

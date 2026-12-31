@@ -1,0 +1,16 @@
+# invariant: a member of an indexed let and a scalar let may not share a name, also when neither is a shared binding
+# spec: §26.10
+# expect: E278 Error
+time_unit = 'days
+dimensions { age = [young, old] }
+compartments { S, I }
+stratify(by = age)
+parameters { b : rate in [0.0, 1.0] }
+let x[a in age] = b * S[a]
+let x_young = b * I[old]
+transitions {
+  t1 : S[young] --> I[young] @ x[young]
+  t2 : S[old] --> I[old] @ x_young
+}
+init { S[a in age] = 100  I[a in age] = 1 }
+simulate { from = 0 'days  to = 10 'days }

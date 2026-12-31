@@ -3135,6 +3135,12 @@ let expand_compartment_name ctx cname =
 let all_expanded_compartments ctx =
   List.concat_map (fun cd -> expand_compartment_name ctx cd.cname) ctx.comp_decls
 
+(** One element of each list, in row-major order: none when a list is empty. *)
+let level_combinations (lists : string list list) : string list list =
+  List.fold_right (fun vs tails ->
+    List.concat_map (fun v -> List.map (fun t -> v :: t) tails) vs)
+    lists [[]]
+
 (** Expand an indexed-declaration's `<base>_<level>...` names over the
     cartesian product of its declared dims' levels, in row-major order —
     the same name-mangling `resolve_ident_name` / `build_lookup_tables`
@@ -3146,16 +3152,31 @@ let all_expanded_compartments ctx =
 let expand_indexed_decl_names ctx base dims =
   if dims = [] then [base]
   else
-    let level_lists = List.map (dim_levels_or_empty ctx) dims in
-    if List.exists (fun l -> l = []) level_lists then []
-    else
-      let rec cart = function
-        | [] -> [[]]
-        | vs :: rest ->
-          let tails = cart rest in
-          List.concat_map (fun v -> List.map (fun t -> v :: t) tails) vs
-      in
-      List.map (fun combo -> String.concat "_" (base :: combo)) (cart level_lists)
+    List.map (fun levels -> String.concat "_" (base :: levels))
+      (level_combinations (List.map (dim_levels_or_empty ctx) dims))
+
+(** What each binder of a [let] family gives a member of it: the levels of a
+    dimension, the first level of each pair of [consecutive(D)], or the
+    compartments a [c in compartments] binder ranges over. *)
+let let_member_labels ctx : index_binding -> string list = function
+  | IBind (_, d) -> dim_levels_or_empty ctx d
+  | IConsec (_, _, d) ->
+    let levels = dim_levels_or_empty ctx d in
+    List.filteri (fun i _ -> i < List.length levels - 1) levels
+  | IComp _ ->
+    List.filter_map (fun (cd : compartment_decl) ->
+      match cd.ckind with
+      | Integer -> Some cd.cname
+      | Real -> None) ctx.comp_decls
+  | IStages _ -> []
+
+(** The members of an indexed [let], each as the labels it is read with and the
+    name it expands to ([x\[young\]] is [x_young]); none for a scalar one. *)
+let let_members ctx (lb : let_binding) : (string list * string) list =
+  if lb.lindices = [] then []
+  else
+    List.map (fun labels -> (labels, String.concat "_" (lb.lname :: labels)))
+      (level_combinations (List.map (let_member_labels ctx) lb.lindices))
 
 (** Refuses a name declared twice, in one namespace or in two (E278,
     spec §26.10).
@@ -3170,15 +3191,19 @@ let expand_indexed_decl_names ctx base dims =
     its expanded cell names, across the namespaces [resolve_ident_name]
     consults (compartments, parameters, lets, forcings, tables). Comparing
     base names only would miss a compartment [R0] stratified to [R0_a] and an
-    indexed parameter [R0[g]] that also expands to [R0_a]. Each name claimed
-    by two declarations is reported once, naming every declaration. The
-    compartments and parameters are given their source locations; lets,
-    forcings and tables are named without one. *)
+    indexed parameter [R0[g]] that also expands to [R0_a]. A member of an
+    indexed [let] is a shared binding of the IR under its expanded name
+    ([register_hoisted_binding]), so a second declaration of that name would
+    be read as the first. Each name claimed by two declarations is reported
+    once, naming every declaration. Forcings are named without a source
+    location. *)
 let check_declaration_names ctx =
-  (* Each entry: (identifier, namespace-label, source-loc).  We record one
-     entry per *occurrence*; a name with >1 entry is the collision. *)
-  let entries : (string * string * Diagnostics.loc) list ref = ref [] in
-  let add name ns loc = entries := (name, ns, loc) :: !entries in
+  (* Each entry: (identifier, namespace-label, what declares it, source-loc).
+     We record one entry per *occurrence*; a name with >1 entry is the
+     collision. *)
+  let entries : (string * string * string * Diagnostics.loc) list ref = ref [] in
+  let add ?what name ns loc =
+    entries := (name, ns, Option.value what ~default:ns, loc) :: !entries in
   (* Compartments — the stratified cells, plus (for a stratified compartment)
      the bare base name: a stratified `R` answers to `R` (a PopSum aggregate) as
      well as `R_north`/`R_south`, so a `let` or parameter named like the base
@@ -3204,8 +3229,15 @@ let check_declaration_names ctx =
       List.iter (fun n -> add n "parameter" loc)
         (expand_indexed_decl_names ctx p.pname p.pdims)
   ) ctx.param_decls;
-  (* Let bindings, by name, without a location. *)
-  List.iter (fun lb -> add lb.lname "let" Diagnostics.no_loc) ctx.let_bindings;
+  (* Let bindings: the name, and each member of an indexed one. *)
+  List.iter (fun (lb : let_binding) ->
+    let loc = diag_loc_of_ast_ctx ctx lb.lloc in
+    add lb.lname "let" loc;
+    List.iter (fun (labels, name) ->
+      add name "let" loc
+        ~what:(Printf.sprintf "let member `%s[%s]`" lb.lname (String.concat ", " labels)))
+      (let_members ctx lb))
+    ctx.let_bindings;
   (* Forcings / time functions — base + expanded over declared indices. *)
   List.iter (fun (fd : func_decl) ->
     let dims = List.filter_map (function
@@ -3235,17 +3267,17 @@ let check_declaration_names ctx =
   (* Group occurrences by identifier, preserving first-seen order for
      deterministic diagnostics. *)
   let order = ref [] in
-  let groups : (string, (string * Diagnostics.loc) list ref) Hashtbl.t =
+  let groups : (string, (string * string * Diagnostics.loc) list ref) Hashtbl.t =
     Hashtbl.create 64 in
-  List.iter (fun (name, ns, loc) ->
+  List.iter (fun (name, ns, what, loc) ->
     match Hashtbl.find_opt groups name with
-    | Some r -> r := (ns, loc) :: !r
-    | None -> Hashtbl.add groups name (ref [(ns, loc)]); order := name :: !order
+    | Some r -> r := (ns, what, loc) :: !r
+    | None -> Hashtbl.add groups name (ref [(ns, what, loc)]); order := name :: !order
   ) (List.rev !entries);
   List.iter (fun name ->
     let occs = List.rev !(Hashtbl.find groups name) in
     if List.length occs > 1 then begin
-      let nss = List.sort_uniq compare (List.map fst occs) in
+      let nss = List.sort_uniq compare (List.map (fun (ns, _, _) -> ns) occs) in
       let message =
         if List.length nss = 1 then
           Printf.sprintf
@@ -3257,16 +3289,16 @@ let check_declaration_names ctx =
              reference to it would be ambiguous"
             name (String.concat ", " nss)
       in
-      let related = List.map (fun (ns, (loc : Diagnostics.loc)) ->
+      let related = List.map (fun (_, what, (loc : Diagnostics.loc)) ->
         if loc.Diagnostics.line > 0
-        then (loc, Printf.sprintf "declared here as %s" ns)
+        then (loc, Printf.sprintf "declared here as %s" what)
         else (Diagnostics.no_loc,
-              Printf.sprintf "also declared as %s '%s'" ns name)
+              Printf.sprintf "also declared as %s '%s'" what name)
       ) occs in
       (* Point the primary span at the first occurrence that has a real loc. *)
-      let primary = match List.find_opt (fun (_, (l : Diagnostics.loc)) ->
+      let primary = match List.find_opt (fun (_, _, (l : Diagnostics.loc)) ->
           l.Diagnostics.line > 0) occs with
-        | Some (_, l) -> l | None -> Diagnostics.no_loc in
+        | Some (_, _, l) -> l | None -> Diagnostics.no_loc in
       Diagnostics.error ctx.diags ~code:"E278" ~loc:primary ~message
         ~hint:"declaration names must be unique across compartments, \
                parameters, lets, forcings, noise drivers, and tables (including after \
@@ -19841,6 +19873,9 @@ let lower_define ctx (lb : let_binding) : (Ir.let_entry, Diagnostics.diagnostic 
     match classify_name ctx ~obs_aux_cols:[] ~suppress_hoist:true lb.lname with
     | Name_unresolved ->
       List.exists (fun (q : quantity_decl) -> q.qd_name = lb.lname) ctx.quantity_decls
+      || List.exists (fun member_of ->
+           List.exists (fun (_, name) -> name = lb.lname) (let_members ctx member_of))
+           ctx.let_bindings
     | _ -> true
   in
   if taken then

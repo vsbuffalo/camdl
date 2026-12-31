@@ -13,6 +13,28 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## 2026-12-30 — A member of an indexed `let` may not share its name with another declaration
+
+**What.** The members of an indexed `let` are named by joining the `let`'s name
+and the levels: `x[young]` is `x_young`. A second declaration of that name (a
+scalar `let`, a member of another indexed `let`, a parameter, a derived
+compartment, a table or a forcing) is **E278**. These models compiled, and where
+both were expressions of the state alone, both references read whichever the
+model used first:
+
+```
+let x[a in age] = S[a]
+let x_young = sum(a in age, I[a])   # x[young] and x_young had one value
+```
+
+`camdl eval --define 'x_young = ...'` over such a `let` is **E278** too. It
+printed the value of `x[young]`.
+
+**Migration.** Rename one of the two, and compare results from a model that
+**E278** names, since its rates may have read the wrong expression.
+
+---
+
 ## 2026-12-30 — Malformed references and guards are errors, not dropped terms
 
 **What.** Constructs that compiled to a missing transition, a zero term or a

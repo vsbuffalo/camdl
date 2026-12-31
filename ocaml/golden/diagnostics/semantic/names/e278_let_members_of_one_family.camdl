@@ -1,0 +1,15 @@
+# invariant: two members of one indexed let may not share a name
+# spec: §26.10
+# expect: E278 Error
+time_unit = 'days
+dimensions { grp = [a, a_b]  sub = [c, b_c] }
+compartments { S, I }
+parameters { b : rate in [0.0, 1.0] }
+tables { w[grp, sub] : real = [[1, 2], [3, 4]] }
+let x[g in grp, s in sub] = w[g, s] * S
+transitions {
+  t1 : S --> I @ b * x[a, b_c]
+  t2 : I --> S @ b * x[a_b, c]
+}
+init { S = 100  I = 1 }
+simulate { from = 0 'days  to = 10 'days }

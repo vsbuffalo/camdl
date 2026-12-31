@@ -148,12 +148,15 @@ let test_define () =
       Yojson.Safe.(Util.to_list (from_string text))
       |> List.map (fun d -> Yojson.Safe.Util.(to_string (member "code" d)))
       |> List.sort compare in
-  let check name define expected =
-    Alcotest.(check (list string)) name expected (codes (with_define define (model []))) in
+  let check ?(src = model []) name define expected =
+    Alcotest.(check (list string)) name expected (codes (with_define define src)) in
   check "resolves" "q = sum(a in age, xs[a])" [];
   check "each fault once" "q = k[z1] + k[nosuch] + S[z1]" [ "E263"; "E263"; "E263" ];
   check "wrong binder" "q = sum(a in age, k[a])" [ "E398" ];
-  check "guard" "q = sum(a in age where rk[z1] == high, xs[a])" [ "E263" ]
+  check "guard" "q = sum(a in age where rk[z1] == high, xs[a])" [ "E263" ];
+  let src = model ~lets:"let y[a in age] = xs[a]" [] in
+  check ~src "the name of a let member" "y_low = 3" [ "E278" ];
+  check ~src "no member's name" "y_mid = 3" []
 
 let cases = List.map (fun (name, src, expected) ->
   Alcotest.test_case name `Quick (refused name src expected))
