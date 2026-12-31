@@ -1,0 +1,17 @@
+# invariant: a `level(D)` lookup is not an instant in a list table
+# spec: §6.1
+# expect: E431 Error
+time_unit = 'days
+dimensions { age = [low, high]  risk = [low, high] }
+compartments { S, I }
+stratify(by = risk)
+parameters { beta : rate in [0.01, 1.0] }
+tables {
+  rk[age] : level(risk) = [high, low]
+  w[age] : instant[] = [[rk[low]], [3 'days]]
+}
+transitions {
+  inf[r in risk] : S[r] --> I[r] @ beta * S[r]
+}
+init { S[r in risk] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }

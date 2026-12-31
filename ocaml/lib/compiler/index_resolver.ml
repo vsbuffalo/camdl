@@ -79,9 +79,15 @@ and format_index_item = function
   | Ast.IPosn e | Ast.IStage e -> format_index_expr e
   | Ast.INamed (lbl, e) -> Printf.sprintf "%s = %s" lbl (format_index_expr e)
 
+(* The stage index the `via` lowering appends has no location. It is left out,
+   so that a diagnostic quotes the reference as the model writes it. *)
 and format_ref base items =
-  Printf.sprintf "%s[%s]" base
-    (String.concat ", " (List.map format_index_item items))
+  let written = List.filter (function
+    | Ast.IPosn (EIdent (_, l)) | INamed (_, EIdent (_, l)) -> l <> Ast.dummy_loc
+    | IPosn _ | INamed _ | IStage _ -> true) items in
+  if written = [] && items <> [] then base
+  else Printf.sprintf "%s[%s]" base
+         (String.concat ", " (List.map format_index_item written))
 
 let level_consumer_error ~loc ~message ?detail ?hint () =
   Diagnostics.mk_error ~code:"E431" ~loc ~message ?detail ?hint ()

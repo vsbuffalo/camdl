@@ -1,0 +1,19 @@
+# invariant: a forcing argument is checked against the axes of the table it indexes
+# spec: §7
+# expect: E398 Error
+time_unit = 'days
+dimensions { age = [low, high]  risk = [low, high] }
+compartments { S, I }
+stratify(by = risk)
+parameters { beta : rate in [0.01, 1.0] }
+tables {
+  mu[age] : rate 'per_day = [0.3, 0.4]
+}
+transitions {
+  inf[r in risk] : S[r] --> I[r] @ beta * S[r]
+}
+init { S[r in risk] = 100  I[r in risk] = 1 }
+forcing {
+  f[r in risk] : sinusoidal 'per_day { amplitude = 0.1  period = 365 'days  phase = 0 'days  baseline = mu[r] }
+}
+simulate { from = 0 'days  to = 10 'days }

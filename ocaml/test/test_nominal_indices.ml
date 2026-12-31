@@ -531,6 +531,49 @@ simulate { from = 0 'days  to = 10 'days }
     in
     Alcotest.(check bool) "define produces E398" true contains_e398
 
+(* The `via` lowering appends a stage index to every reference to the staged
+   compartment. The diagnostic quotes the reference without it. *)
+let test_via_reference_quoted_as_written () =
+  let src = base_header ^ {|
+parameters { beta : rate in [0.01, 1.0] }
+transitions {
+  inf[r in risk] : S[r] --> I[r] @ beta * S[r]
+  rec[a in age] : I[a] --> R[a] via erlang(stages = 3, rate = beta)
+}
+init { S[r in risk] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }
+|} in
+  match compile_result src with
+  | Ok _ -> Alcotest.fail "a wrong-dimension source on a `via` transition compiled"
+  | Error diags ->
+    let quoted = List.filter_map (fun (d : Diagnostics.diagnostic) ->
+      if d.code = "E398" then Some (List.hd (String.split_on_char ' ' d.message))
+      else None) diags in
+    Alcotest.(check (list string)) "references quoted by E398" ["I[a]"; "R[a]"]
+      (List.sort_uniq compare quoted)
+
+(* Under `c in compartments` one reference stands for every compartment, and
+   only those declared over the axis draw the diagnostic. *)
+let test_compartment_binder_names_the_compartments () =
+  let src = {|
+time_unit = 'days
+dimensions {
+  age  = [low, high]
+  risk = [low, high]
+}
+compartments { S, I, W }
+stratify(by = age, only = [W])
+stratify(by = risk, only = [S, I])
+parameters { mu : rate in [0.01, 1.0] }
+transitions {
+  out[c in compartments, r in risk] : c[r] --> @ mu * c[r]
+}
+init { S[r in risk] = 100  I[r in risk] = 1  W[a in age] = 3 }
+simulate { from = 0 'days  to = 10 'days }
+|} in
+  expect_e398_with_parts ~label:"c[r] under c in compartments"
+    ~parts:[ "c[r] expects level(age)"; "this holds for W." ] src
+
 let () =
   Alcotest.run "Nominal_indices"
     [ ( "A1 nominal checking",
@@ -546,5 +589,9 @@ let () =
             test_nested_and_shadowed_binders;
           Alcotest.test_case "positive controls" `Quick
             test_positive_controls;
+          Alcotest.test_case "via reference quoted as written" `Quick
+            test_via_reference_quoted_as_written;
+          Alcotest.test_case "compartment binder names the compartments" `Quick
+            test_compartment_binder_names_the_compartments;
           Alcotest.test_case "--define nominal check" `Quick
             test_define_nominal_check ] ) ]

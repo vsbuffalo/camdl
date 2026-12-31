@@ -1,0 +1,17 @@
+# invariant: a reduction in a list cell indexes each table by a binder of its own dimension
+# spec: §6.1
+# expect: E398 Error
+time_unit = 'days
+dimensions { age = [low, high]  risk = [low, high] }
+compartments { S, I }
+stratify(by = risk)
+parameters { beta : rate in [0.01, 1.0] }
+tables {
+  ti[age] : instant = [1 'days, 2 'days]
+  w[age] : instant[] = [[sum(r in risk, ti[r])], [3 'days]]
+}
+transitions {
+  inf[r in risk] : S[r] --> I[r] @ beta * S[r]
+}
+init { S[r in risk] = 100  I[r in risk] = 1 }
+simulate { from = 0 'days  to = 10 'days }
