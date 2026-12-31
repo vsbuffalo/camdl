@@ -27,11 +27,16 @@ const PUBLISHED: [(&str, &str); 3] = [
 ];
 
 fn golden_section(name: &str) -> String {
+    section(&format!("ocaml/golden/{name}.ir.json"))
+}
+
+/// The `declared` member of a compiled model, by its path in the repository.
+fn section(path: &str) -> String {
     #[derive(serde::Deserialize)]
     struct OnlyDeclared {
         declared: Box<serde_json::value::RawValue>,
     }
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../../ocaml/golden/{name}.ir.json"));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(path);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     serde_json::from_str::<OnlyDeclared>(&text).expect("an envelope with a declared member").declared.get().to_string()
 }
@@ -44,6 +49,25 @@ fn a_published_document_reads_as_its_recompilation_does() {
         let new = DeclaredModel::from_json_str(&golden_section(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(!old.transitions.is_empty(), "{name}: the document has transitions");
         assert_eq!(old, new, "{name}");
+    }
+}
+
+/// The compiled models that the simulator's constant-folding tests keep hold
+/// version 1 sections. No make target regenerates them.
+#[test]
+fn the_simulator_fixtures_of_version_1_read() {
+    for name in [
+        "fold_empty_patch_folded",
+        "fold_empty_patch_unfolded",
+        "fold_empty_patch_coupled_folded",
+        "fold_empty_patch_coupled_unfolded",
+        "sparse_coupling_ab_div_folded",
+        "sparse_coupling_ab_div_unfolded",
+    ] {
+        let text = section(&format!("rust/crates/sim/tests/fixtures/{name}.ir.json"));
+        assert!(text.starts_with("{\"schema_version\":1,"), "{name}: {text:.40}");
+        let model = DeclaredModel::from_json_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(!model.transitions.is_empty(), "{name}: the document has transitions");
     }
 }
 
