@@ -1,0 +1,64 @@
+# Base: none — root model
+# Adds: nothing
+# Changes: nothing
+#
+# What this model is. An SIR epidemic in four age groups. People leave an age
+# group at the rate that gives it its width in years and enter the next older
+# one. The groups and their widths are read from
+# data/sir_ordered_ages_groups.tsv, whose rows are in no particular order: the
+# age at which a group starts orders them.
+#
+# What it is fitted to. Nothing: the model is compiled and simulated only.
+time_unit = 'days
+
+dimensions {
+  age_group = read("data/sir_ordered_ages_groups.tsv", column = "age_group", order_by = "youngest")
+}
+
+compartments { S, I, R }
+stratify(by = age_group)
+
+parameters {
+  #' transmission rate
+  beta  : rate in [0.0, 2.0]
+  #' recovery rate
+  gamma : rate in [0.01, 1.0]
+  S0    : count
+  I0    : count
+}
+
+tables {
+  years[age_group] : positive = read("data/sir_ordered_ages_groups.tsv", ignore = ["youngest"])
+}
+
+let N = S + I + R
+
+transitions {
+  infection[a in age_group] : S[a] --> I[a] @ beta * S[a] * I / N
+  recovery[a in age_group]  : I[a] --> R[a] @ gamma * I[a]
+
+  age_S[(a, older) in consecutive(age_group)] : S[a] --> S[older] @ S[a] / (years[a] * 1 'years)
+  age_I[(a, older) in consecutive(age_group)] : I[a] --> I[older] @ I[a] / (years[a] * 1 'years)
+  age_R[(a, older) in consecutive(age_group)] : R[a] --> R[older] @ R[a] / (years[a] * 1 'years)
+}
+
+init {
+  S[a in age_group] = S0
+  I[a in age_group] = I0
+}
+
+simulate {
+  from = 0 'days
+  to   = 60 'days
+}
+
+scenarios {
+  baseline {
+    set = {
+      beta  = 0.3
+      gamma = 0.1
+      S0    = 1000
+      I0    = 5
+    }
+  }
+}

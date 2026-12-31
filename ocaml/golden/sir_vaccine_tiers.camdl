@@ -1,0 +1,72 @@
+# Base: none — root model
+# Adds: nothing
+# Changes: nothing
+#
+# What this model is. An SIR epidemic in two regions and three age groups,
+# with vaccination of the susceptible. How fast a group is vaccinated depends
+# only on its delivery tier, and the table `tier_of` gives the tier of each
+# region and age group. The parameters are therefore one rate per tier, not
+# one per region and age group.
+#
+# What it is fitted to. Nothing: the model is compiled and simulated only.
+time_unit = 'days
+
+dimensions {
+  region = [north, south]
+  age    = [child, adult, elder]
+  tier   = [routine, outreach, none]
+}
+
+compartments { S, I, R, V }
+stratify(by = region)
+stratify(by = age)
+
+parameters {
+  #' transmission rate within a region
+  beta           : rate in [0.0, 2.0]
+  #' recovery rate
+  gamma          : rate in [0.01, 1.0]
+  #' vaccination rate of the susceptible, by delivery tier
+  coverage[tier] : rate in [0.0, 1.0]
+  S0             : count
+  I0             : count
+}
+
+tables {
+  tier_of[r: region, a: age] : level(tier) = [[routine, outreach, none], [outreach, none, routine]]
+}
+
+let N[r in region] = sum(a in age, S[r, a] + I[r, a] + R[r, a] + V[r, a])
+
+transitions {
+  infection[r in region, a in age]   : S[r, a] --> I[r, a]
+    @ beta * S[r, a] * sum(b in age, I[r, b]) / N[r]
+  recovery[r in region, a in age]    : I[r, a] --> R[r, a] @ gamma * I[r, a]
+  vaccination[r in region, a in age] : S[r, a] --> V[r, a]
+    @ coverage[tier_of[a = a, r = r]] * S[r, a]
+    where tier_of[a = a, r = r] != none
+}
+
+init {
+  S[r in region, a in age] = S0
+  I[r in region, a in age] = I0
+}
+
+simulate {
+  from = 0 'days
+  to   = 60 'days
+}
+
+scenarios {
+  baseline {
+    set = {
+      beta              = 0.3
+      gamma             = 0.1
+      coverage_routine  = 0.02
+      coverage_outreach = 0.005
+      coverage_none     = 0.0
+      S0                = 1000
+      I0                = 5
+    }
+  }
+}

@@ -1,0 +1,99 @@
+# Base: none — root model
+# Adds: nothing
+# Changes: nothing
+#
+# What this model is. Four school-entry cohorts of children, each susceptible
+# (S), infectious (I) or recovered (R). At the start of each term every cohort
+# takes the place of the next older one; the oldest stays. Cohorts mix at home
+# or at school, and all cohorts in one setting share the random variation of
+# its transmission rate. Which setting and school stage a cohort belongs to is
+# read from data/sir_termly_cohorts_groups.tsv.
+#
+# What it is fitted to. One stream, the weekly count of recoveries among
+# preschool cohorts, written as a Poisson count of the modelled recoveries.
+# There are no data: the model is compiled and simulated only.
+time_unit = 'days
+
+dimensions {
+  cohort  = [k00..k03]
+  setting = [home, school]
+  stage   = [preschool, primary, secondary]
+  band    = [low, high]
+}
+
+compartments { S, I, R }
+stratify(by = cohort)
+
+parameters {
+  #' transmission rate within a setting
+  beta[setting] : rate in [0.0, 2.0]
+  #' transmission rate between any two cohorts
+  beta_all      : rate in [0.0, 2.0]
+  #' recovery rate, by band of the school stage
+  gamma[band]   : rate in [0.01, 1.0]
+  #' size of the shared variation in transmission
+  sigma_env     : positive dim T in [0.0, 1.0]
+  S0            : count
+  I0            : count
+}
+
+tables {
+  mixing[cohort]   : level(setting) = read("data/sir_termly_cohorts_groups.tsv", ignore = ["stage_of"])
+  stage_of[cohort] : level(stage)   = read("data/sir_termly_cohorts_groups.tsv", ignore = ["mixing"])
+  band_of[stage]   : level(band)    = [high, low, low]
+}
+
+noise {
+  env[g in setting] : gamma_white_noise(intensity = sigma_env)
+}
+
+let N = S + I + R
+
+transitions {
+  infection[a in cohort] : S[a] --> I[a]
+    @ overdispersed(
+        S[a] * (beta_all * I
+                + beta[mixing[a]] * sum(b in cohort where mixing[b] == mixing[a], I[b])) / N,
+        noise = env[mixing[a]])
+  recovery[a in cohort] : I[a] --> R[a] @ gamma[band_of[stage_of[a]]] * I[a]
+}
+
+events {
+  promote : advance(cohort) { every = 14 'days  from = 10 'days  to = 24 'days }
+}
+
+init {
+  S[a in cohort] = S0
+  I[a in cohort] = I0
+}
+
+observations {
+  preschool_recoveries {
+    columns       { time : time, n : count }
+    projected     = sum(a in cohort where stage_of[a] == preschool, incidence(recovery[a]))
+    n             ~ poisson(rate = projected)
+    covers        = closing_at(time, 7 'days)
+    emit_schedule = every 7 'days
+  }
+}
+
+simulate {
+  from = 0 'days
+  to   = 35 'days
+  dt   = 1 'days
+}
+
+scenarios {
+  baseline {
+    set = {
+      beta_home   = 0.2
+      beta_school = 0.4
+      beta_all    = 0.05
+      gamma_low   = 0.1
+      gamma_high  = 0.2
+      sigma_env   = 0.05
+      S0          = 1000
+      I0          = 10
+    }
+  }
+}

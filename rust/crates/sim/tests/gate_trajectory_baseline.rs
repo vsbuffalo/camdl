@@ -346,6 +346,15 @@ const BASELINES: &[(&str, &str, u64)] = &[
     ("sir_spatial_where", "gillespie", 0x093f980c2089c00c),
     ("sir_spatial_where", "chain_binomial", 0x3a8c0b0bb6dd86ac),
     ("sir_spatial_where", "ode", 0x414139babb1ed18a),
+    // Level tables and an ordered dimension: cohorts promoted by `advance`, age
+    // groups ordered by a file, vaccination rates chosen by a two-axis table.
+    ("sir_termly_cohorts", "chain_binomial", 0x4d57dbdf5caa9f39),
+    ("sir_ordered_ages", "gillespie", 0xe505de9fe597e7d1),
+    ("sir_ordered_ages", "chain_binomial", 0xcf8b5293164a8997),
+    ("sir_ordered_ages", "ode", 0x4fb352c4bcdfc5f0),
+    ("sir_vaccine_tiers", "gillespie", 0xb9e851849851e564),
+    ("sir_vaccine_tiers", "chain_binomial", 0xb2a3460c884baacd),
+    ("sir_vaccine_tiers", "ode", 0x4d84364f5d2accca),
     // Zero-inflated NB observation golden (gh#433). ZI is an observation model,
     // orthogonal to the forward dynamics, so these pin the plain SIR trajectory.
     ("zinb_vector_catch", "gillespie", 0x5ea758b8d07767bb),
@@ -432,6 +441,7 @@ const ODE_STATE_BASELINES: &[(&str, u64)] = &[
     ("sir_five_age", 0xca5a77e2fcbfc66f),
     ("sir_guarded_foi", 0xf61bb2663c7f6d65),
     ("sir_init_table", 0x8f76471fa24057b2),
+    ("sir_ordered_ages", 0x6dddd7407bc89741),
     ("sir_patches_5", 0x64d27ef986e34fc9),
     ("sir_priors", 0xbfe29deac5a25942),
     ("sir_reservoir", 0x68ce5f90016f7ae7),
@@ -440,6 +450,7 @@ const ODE_STATE_BASELINES: &[(&str, u64)] = &[
     ("sir_spatial_where", 0x416cb8b9aa0f7f83),
     ("sir_two_patch", 0xa589042453cfa6bc),
     ("sir_two_patch_long_obs", 0x84dd19dfc276b148),
+    ("sir_vaccine_tiers", 0x05ce2c73554c4e42),
     ("sirs_typed_constants", 0x4dd554af946ab2e7),
     ("sirv_anchored_calendar", 0x59095d189f6f3b42),
     ("surveillance_likelihoods", 0x1797802b02ef6f71),
