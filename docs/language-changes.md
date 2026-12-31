@@ -90,10 +90,9 @@ compartments and unaffected families are excluded and reported by
 `camdlc inspect`. `advance` is contextual (not globally reserved). Invalid
 placements (in `interventions {}` or `reactive_interventions {}`, indexed,
 guarded, `at_day`, `< 2` levels, unknown dim, real family carrying `D`, no
-eligible families) and provable static simultaneous drain conflicts (> 1.0 at
-the same in-window time) are refused with **E429**; unordered file-read
-dimensions are refused with **E399**; `hyper_erlang` families carrying `D` are
-refused with **E368**. No breaking changes to existing models.
+eligible families) are refused with **E429**; unordered file-read dimensions are
+refused with **E399**; `hyper_erlang` families carrying `D` are refused with
+**E368**. No breaking changes to existing models.
 
 ---
 

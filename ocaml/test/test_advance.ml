@@ -1,8 +1,7 @@
 (* Milestone C: Scheduled cohort advancement (`advance(D)` in `events {}`).
    Verifies lowering to simultaneous full-fraction transfers, same-family Erlang
    stage preservation, mixed population shapes, excluded derived & unaffected
-   families, schedule sharing (no IR blowup), static vs runtime drain conflict
-   checks, inspection metadata, contextual non-reservation of `advance`, and
+   families, schedule sharing (no IR blowup), inspection metadata, contextual non-reservation of `advance`, and
    every refusal (E429, E399, E368). *)
 
 let with_temp_dir f =
@@ -230,7 +229,7 @@ simulate { from = 0 'days  to = 120 'days }
   let iv = List.hd d.model.interventions in
   Alcotest.(check int) "4 * 44 = 176 transfers in 1 event" 176 (List.length iv.actions)
 
-let test_all_refusals_and_conflicts () =
+let test_refusals_and_accepted_drains () =
   (* 1. In interventions {} -> E429 *)
   expect_error_code ~code:"E429" ~label:"advance in interventions"
     (compile_mem {|
@@ -370,23 +369,7 @@ events { promote : advance(age) at [1] }
 simulate { from = 0 'days  to = 2 'days }
 |}));
 
-  (* 11. Static provable drain conflict (§6.4: sum 1.5 > 1.0 at t=1) -> E429 *)
-  expect_error_with_parts ~code:"E429" ~label:"static drain conflict sum 1.5"
-    ~parts:[ "S_young"; "1.5"; "promote"; "vacc" ]
-    (compile_mem {|
-time_unit = 'days
-dimensions { age = [young, middle, old] }
-compartments { S }
-stratify(by = age)
-init { S[young] = 100  S[middle] = 80  S[old] = 50 }
-events {
-  promote : advance(age) at [1, 2]
-  vacc    : transfer(fraction = 0.5, from = S[young], to = S[old]) at [1]
-}
-simulate { from = 0 'days  to = 2 'days }
-|});
-
-  (* 12. Disjoint / terminal drain on day 1 is ALLOWED *)
+  (* 11. A drain of the terminal cell on a promotion date compiles. *)
   ignore
     (expect_ok ~label:"terminal drain allowed on promotion day"
        (compile_mem {|
@@ -402,9 +385,9 @@ events {
 simulate { from = 0 'days  to = 2 'days }
 |}));
 
-  (* 13. Out-of-window or distinct continuous times compile cleanly (runtime handles grid snap) *)
+  (* 12. So does a drain of a promoted cell: the run checks drain conflicts. *)
   ignore
-    (expect_ok ~label:"distinct continuous times compile (grid collision left to runtime)"
+    (expect_ok ~label:"drain of a promoted cell on a promotion date"
        (compile_mem {|
 time_unit = 'days
 dimensions { age = [young, middle, old] }
@@ -413,7 +396,7 @@ stratify(by = age)
 init { S[young] = 100  S[middle] = 80  S[old] = 50 }
 events {
   promote : advance(age) at [1]
-  vacc    : transfer(fraction = 0.5, from = S[young], to = S[old]) at [1.2]
+  vacc    : transfer(fraction = 0.5, from = S[young], to = S[old]) at [1]
 }
 simulate { from = 0 'days  to = 2 'days }
 |}))
@@ -427,5 +410,5 @@ let () =
             test_mixed_shapes_staged_derived_and_inspect;
           Alcotest.test_case "contextual non-reserved advance & schedule sharing" `Quick
             test_contextual_non_reserved_and_schedule_sharing;
-          Alcotest.test_case "all refusals and static drain conflicts" `Quick
-            test_all_refusals_and_conflicts ] ) ]
+          Alcotest.test_case "all refusals, and drains on a promotion date" `Quick
+            test_refusals_and_accepted_drains ] ) ]

@@ -5437,12 +5437,12 @@ Eligibility and timing rules:
   eligible integer family carrying `DIM` (**E429**).
 - **Simultaneous semantics (§13.10).** All generated transfers read the same
   snapshot after inflows (`add`) and (on discrete steps) after transitions.
-  Because `advance(DIM)` drains 100% of every nonterminal source cell, another
-  positive event drain from any nonterminal source at the same provable
-  in-window time is refused at compile time (**E429**); external, out-of-window,
-  parameter-dependent, and discrete-grid-snapped collisions remain checked at
-  preflight and runtime. Optional destination policies (such as school-entry
-  vaccination) belong in `interventions {}`, which run after `events {}`.
+  `advance(DIM)` drains 100% of every nonterminal source cell, so another
+  positive event drain from one of those cells at the same instant overdraws
+  it, and the run stops with an error when it reaches that instant (§13.10).
+  The compiler does not check for such conflicts. Optional destination policies
+  (such as school-entry vaccination) belong in `interventions {}`, which run
+  after `events {}`.
 
 ### 13.6 The `add` Action
 
@@ -8426,7 +8426,7 @@ information.
 | E426 | Error   | A derived compartment used in a prohibited state-mutating or unsupported position: transition source, `via` dwell source, `transfer` `from`, `init` LHS, `ode` LHS, `balance` target, `set`/`add` target, or explicit `stratify(..., only = [...])` (§3.1) |
 | E427 | Error   | A transition or `transfer(..., to = R)` names a derived compartment `R` as a destination, but `R`'s defining expression is not statically affine in simulated state or its algebraic change under the event's simulated stoichiometry disagrees with the declared multiplicity (§3.1) |
 | E428 | Error   | Invalid symbolic range (`[a0..a9]`) or `order_by` file ordering on a dimension declaration: mismatched prefix/padding, descending endpoints, duplicate level, a blank level in a `read(...)` column, missing/non-finite/inconsistent/tied `order_by` key, or `order_by` on an inline list (§5, §6.3) |
-| E429 | Error   | Invalid `advance(dim)` action: used outside `events {}`, unsupported schedule form, dimension with fewer than two levels, no eligible integer compartment family, real or hyper-Erlang compartment carrying `dim`, or statically provable concurrent drain conflict (> 100%) on a promoted source cell (§13.5) |
+| E429 | Error   | Invalid `advance(dim)` action: used outside `events {}`, indexed, guarded, `at_day` schedule, undeclared dimension, dimension with fewer than two levels, no eligible integer compartment family, or real compartment carrying `dim` (§13.5) |
 | E430 | Error   | Invalid compile-time `level(dim)` table declaration: zero axes, physical unit, list cells, undeclared output dimension, `external(...)`, `default = ...`, or a cell that is blank, not a literal level or no level of the output dimension (§6.1). Faults shared with numeric tables have the codes of §6.2 |
 | E431 | Error   | Symbolic `level(dim)` consumer boundary violation: symbolic level used as a numeric value, `init` RHS, `forcing` table, `noise` allocation `fractions`, schedule instant, ordering comparison (`<`, `<=`, `>`, `>=`), comparison with a number, untyped bare-literal guard, or non-level table used inside an index slot (§6.1, §8.2.1, §9.3) |
 | W103 | Warning | Let binding name shadows a stratum value in some dimension                                |
